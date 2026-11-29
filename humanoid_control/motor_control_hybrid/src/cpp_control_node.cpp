@@ -49,7 +49,7 @@ public:
     this->declare_parameter<double>("state_timeout_s", 0.2);
     this->declare_parameter<bool>("auto_append_new_joints", false);
     this->declare_parameter<double>("cmd_timeout_s", 0.5);
-    this->declare_parameter<double>("supervisor_warning_timeout_s", 0.5);
+    this->declare_parameter<double>("supervisor_warning_timeout_s", 2.5);
     this->declare_parameter<double>("supervisor_warning_startup_grace_s", 3.0);
     supervisor_timeout_s_ = this->get_parameter("supervisor_warning_timeout_s").as_double();
     supervisor_grace_s_ = this->get_parameter("supervisor_warning_startup_grace_s").as_double();
@@ -187,7 +187,7 @@ public:
           operation_status_pub_->publish(rejected_status(*msg, reason));
         }
       });
-    feedback_timer_ = create_wall_timer(std::chrono::milliseconds(50),
+    feedback_timer_ = create_wall_timer(std::chrono::milliseconds(20),
       std::bind(&CppControlNode::poll_management_feedback, this));
     publish_action_status();
 
@@ -270,8 +270,15 @@ private:
       } else ++it;
     }
     if (!feedback_client_->service_is_ready()) return;
-    for (const auto& name : joint_order_) {
+    // Limit concurrent in-flight service requests below DDS KEEP_LAST(10) service queue depth.
+    constexpr size_t kMaxInFlightFeedback = 8;
+    const size_t n_joints = joint_order_.size();
+    const size_t start = feedback_cursor_;
+    for (size_t offset = 0; offset < n_joints && feedback_pending_.size() < kMaxInFlightFeedback; ++offset) {
+      const size_t idx = (start + offset) % n_joints;
+      const auto& name = joint_order_[idx];
       if (feedback_pending_.count(name)) continue;
+      feedback_cursor_ = (idx + 1) % n_joints;
       auto req = std::make_shared<FeedbackService::Request>(); req->joint_name = name;
       auto future = feedback_client_->async_send_request(req, [this, name](rclcpp::Client<FeedbackService>::SharedFuture result) {
         feedback_pending_.erase(name);
@@ -1169,6 +1176,7 @@ private:
   double minimum_command_source_{0};
   Steady::time_point action_tick_{};
   int64_t backend_pending_id_{0};
+  size_t feedback_cursor_{0};
   std::unordered_map<std::string, std::pair<bool, Steady::time_point>> enabled_evidence_;
   std::unordered_map<std::string, std::pair<int64_t, Steady::time_point>> feedback_pending_;
   rclcpp::Client<BackendOperation>::SharedPtr backend_client_;
@@ -1190,7 +1198,7 @@ private:
   rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr supervisor_sub_;
   rclcpp::TimerBase::SharedPtr supervisor_warning_timer_;
   rclcpp::Clock warning_clock_{RCL_STEADY_TIME};
-  double supervisor_timeout_s_{0.5}, supervisor_grace_s_{3.0};
+  double supervisor_timeout_s_{2.5}, supervisor_grace_s_{3.0};
   bool supervisor_seen_{false};
   double supervisor_source_stamp_{0};
   uint8_t supervisor_level_{0};
