@@ -77,7 +77,7 @@ public:
     if (!std::isfinite(damp_max_duration_s_) || damp_max_duration_s_ <= 0.0) {
       throw std::invalid_argument("damp_max_duration_s must be finite and positive");
     }
-    this->declare_parameter<double>("supervisor_warning_timeout_s", 0.5);
+    this->declare_parameter<double>("supervisor_warning_timeout_s", 2.5);
     this->declare_parameter<double>("supervisor_warning_startup_grace_s", 3.0);
     supervisor_timeout_s_ = this->get_parameter("supervisor_warning_timeout_s").as_double();
     supervisor_grace_s_ = this->get_parameter("supervisor_warning_startup_grace_s").as_double();

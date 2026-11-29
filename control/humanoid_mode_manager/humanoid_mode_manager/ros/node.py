@@ -140,7 +140,7 @@ class ModeManagerNode(Node):
         self.create_subscription(DiagnosticArray, '/safety/status', self._on_supervisor, BEST_EFFORT)
         self.create_subscription(JointState, '/joint_states', self._on_joints, qos_profile_sensor_data)
         self.create_subscription(Imu, '/imu/data_raw', self._on_imu, qos_profile_sensor_data)
-        self.create_subscription(String, status_topic, self._on_controller, 10)
+        self.create_subscription(String, status_topic, self._on_controller, BEST_EFFORT)
         self.create_subscription(String, '/sim/status', self._on_sim, 10)
         self.create_subscription(Bool, '/safety/fall_warning', self._on_fall_warning, LATCHED)
         self.create_subscription(TwistStamped, self.cfg['cmd_vel_in_topic'], self._on_cmd_vel, BEST_EFFORT)

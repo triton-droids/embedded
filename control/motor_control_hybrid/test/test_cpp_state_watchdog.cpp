@@ -226,7 +226,7 @@ struct CppControlNodeTestPeer {
     heartbeat->status.push_back(status);
     node.supervisor_callback(heartbeat);
     EXPECT_TRUE(node.supervisor_warning_reason().empty());
-    node.supervisor_received_ -= std::chrono::seconds(1);
+    node.supervisor_received_ -= std::chrono::seconds(3);
     EXPECT_NE(node.supervisor_warning_reason().find("expired"), std::string::npos);
     const auto original_receipt = node.supervisor_received_;
     node.supervisor_callback(heartbeat); // Replaying a stamp cannot renew liveness.
