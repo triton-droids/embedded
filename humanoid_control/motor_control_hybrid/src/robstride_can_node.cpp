@@ -19,7 +19,8 @@
 //   pub  motor_telemetry (String JSON)   {schema_version: 1, motors: [...]}
 //   pub  can_timing      (String JSON)   1 Hz TX/RX counters
 //   srv  motor_backend/get_feedback       cached raw motor-coordinate sample
-//   srv  motor_backend/execute_operation  zero admission; always rejected
+//   srv  motor_backend/execute_operation  verified SET_MECHANICAL_ZERO transaction
+//                                         (robstride_zero.hpp), run by the TX owner
 #include <linux/can.h>
 #include <linux/can/raw.h>
 #include <net/if.h>
@@ -62,6 +63,7 @@
 
 #include "motor_control_hybrid/robstride_codec.hpp"
 #include "motor_control_hybrid/robstride_registry.hpp"
+#include "motor_control_hybrid/robstride_zero.hpp"
 
 namespace {
 using MotorCommand = motor_control_interfaces::msg::MotorCommand;
@@ -345,6 +347,11 @@ class RobstrideCanNode : public rclcpp::Node {
     if (!(feedback_timeout_s_ > 0 && feedback_timeout_s_ <= 1.0)) {
       throw std::invalid_argument("feedback_timeout_s must be in (0, 1]");
     }
+    // SET_MECHANICAL_ZERO verification bounds (raw motor coordinates).
+    zero_limits_.settled_velocity = declare_parameter<double>("zero_settled_velocity_rad_s", 0.02);
+    zero_limits_.position_tolerance = declare_parameter<double>("zero_position_tolerance_rad", 0.01);
+    zero_limits_.fresh_s = feedback_timeout_s_;
+    zero_limits_.validate();
     const double publish_rate = get_parameter("publish_rate_hz").as_double();
     if (!std::isfinite(publish_rate) || publish_rate <= 0) {
       throw std::invalid_argument("publish_rate_hz must be finite and positive");
@@ -367,10 +374,15 @@ class RobstrideCanNode : public rclcpp::Node {
         "motor_backend/get_feedback",
         [this](const std::shared_ptr<GetMotorFeedback::Request> req,
                std::shared_ptr<GetMotorFeedback::Response> res) { get_feedback(*req, *res); });
+    // The zero service waits (< 2 s) for the TX-owned transaction. Its own
+    // callback group plus the multithreaded executor in main() keep
+    // joint_states, commands and the feedback service running meanwhile.
+    operation_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     operation_service_ = create_service<ExecuteMotorOperation>(
         "motor_backend/execute_operation",
         [this](const std::shared_ptr<ExecuteMotorOperation::Request> req,
-               std::shared_ptr<ExecuteMotorOperation::Response> res) { operation(*req, *res); });
+               std::shared_ptr<ExecuteMotorOperation::Response> res) { operation(*req, *res); },
+        rclcpp::ServicesQoS(), operation_group_);
     estop_sub_ = create_subscription<std_msgs::msg::Bool>(
         "/safety/estop", rclcpp::QoS(1).reliable().transient_local(),
         [this](std_msgs::msg::Bool::SharedPtr msg) { estop_callback(msg->data); });
@@ -429,6 +441,7 @@ class RobstrideCanNode : public rclcpp::Node {
     RCLCPP_INFO(get_logger(), "Loading motor config from: %s", path.c_str());
     const robstride::Registry reg = robstride::parse_registry(YAML::LoadFile(path));
     max_vel_rad_s_ = reg.max_vel_rad_s;
+    hardware_verified_ = reg.hardware_verified;
     for (const auto& cfg : reg.joints) {
       for (const auto& w : cfg.firmware_writes) {
         if (w.index == robstride::kCanTimeoutIndex &&
@@ -579,14 +592,35 @@ class RobstrideCanNode : public rclcpp::Node {
         if (age <= feedback_timeout_s_) {
           std::optional<RawSample> previous;
           const double received = mono() - age;
+          bool reanchor = false;
+          std::string zero_id;
           {
             std::lock_guard<std::mutex> lock(state_lock_);
             const auto it = raw_feedback_.find(j.cfg.name);
             if (it != raw_feedback_.end()) previous = it->second;
             raw_feedback_[j.cfg.name] = RawSample{fb, received, now_ros() - age};
+            if (zero_txn_ && zero_txn_->joint() == j.cfg.name) {
+              // Only the authorized zero of this joint may move its raw
+              // baseline, once, to the verified post-write zero.
+              reanchor = zero_txn_->may_reanchor(received, fb.position);
+              if (reanchor) {
+                zero_txn_->mark_anchored();
+                zero_id = zero_txn_->request_id();
+              }
+              tx_wakeup_.set();
+            }
           }
-          // Throws (latching the transport fault) on an impossible step.
-          if (previous) {
+          if (reanchor) {
+            {
+              std::lock_guard<std::mutex> lock(j.ankle_lock);
+              j.ankle.last_time.reset();  // no finite-difference spike across the zero
+            }
+            RCLCPP_INFO(get_logger(),
+                        "%s: feedback baseline re-anchored at post-zero raw position %+.4f rad "
+                        "(authorized zero %s)",
+                        j.cfg.name.c_str(), fb.position, zero_id.c_str());
+          } else if (previous) {
+            // Throws (latching the transport fault) on an impossible step.
             j.cfg.settings.check_feedback_step(previous->fb.position, previous->received_at,
                                                fb.position, received);
           }
@@ -630,6 +664,7 @@ class RobstrideCanNode : public rclcpp::Node {
       drain_command_queue();
       process_firmware_readback();
       process_enable_reports();
+      process_zero_transaction();
       if (estop_active_ || transport_fault_) {
         enforce_estop();
       } else {
@@ -883,6 +918,9 @@ class RobstrideCanNode : public rclcpp::Node {
         if (estop_active_ || transport_fault_ || mono() >= cmd.deadline) {
           continue;
         }
+        if (zero_owns(cmd.joint)) {
+          continue;  // the zero transaction owns this joint; only DISABLE passes
+        }
         if (mode == MotorCommand::MODE_ENABLE) {
           if (pending_disable_.count(cmd.joint)) {
             continue;
@@ -982,7 +1020,8 @@ class RobstrideCanNode : public rclcpp::Node {
   void send_active_command(const Command& active) {
     // Host scheduling may exhaust the deadline after the active snapshot.
     expire_commands();
-    if (estop_active_ || transport_fault_ || inhibited_since_.count(active.joint)) {
+    if (estop_active_ || transport_fault_ || inhibited_since_.count(active.joint) ||
+        zero_owns(active.joint)) {
       return;
     }
     const auto found = joint_by_name_.find(active.joint);
@@ -1190,23 +1229,158 @@ class RobstrideCanNode : public rclcpp::Node {
                                           : "Fresh raw feedback";
   }
 
+  // Static admission only (no CAN I/O); "" means the TX-owned transaction may start.
+  std::string zero_admission_error(const ExecuteMotorOperation::Request& req) {
+    if (req.request_id.empty() || req.request_id.size() > 128) {
+      return "request_id must contain 1–128 characters";
+    }
+    {
+      std::lock_guard<std::mutex> lock(zero_admission_lock_);
+      if (zero_request_ids_.count(req.request_id)) return "Duplicate request_id: replay refused";
+      if (zero_request_ids_.size() >= 256) {
+        return "Zero request_id history exhausted; restart the backend after review";
+      }
+    }
+    if (req.operation != ExecuteMotorOperation::Request::SET_MECHANICAL_ZERO) {
+      return "Unsupported operation; use typed ROS constants, not CAN frame numbers";
+    }
+    if (!joint_by_name_.count(req.joint_name)) {
+      return "Unknown joint (exactly one registry joint is required)";
+    }
+    if (!hardware_verified_) {
+      return "Registry hardware_verified is not true: zero requires a hardware-verified motor "
+             "registry";
+    }
+    if (estop_active_ || transport_fault_) return "Safety estop or CAN transport fault is active";
+    return "";
+  }
+
+  // Typed SET_MECHANICAL_ZERO. REJECTED promises no type-6 frame was sent;
+  // COMPLETED/FAILED (accepted=true) mean it was. This callback only waits;
+  // the TX thread performs every CAN frame of the transaction.
   void operation(const ExecuteMotorOperation::Request& req, ExecuteMotorOperation::Response& res) {
-    // Typed zero admission is reserved; never offer an unguarded type-6 send.
     res.request_id = req.request_id;
     res.accepted = false;
     res.state = ExecuteMotorOperation::Response::REJECTED;
-    if (req.request_id.empty() || req.request_id.size() > 128) {
-      res.message = "request_id must contain 1–128 characters";
-    } else if (!joint_by_name_.count(req.joint_name)) {
-      res.message = "Unknown joint";
-    } else if (req.operation != ExecuteMotorOperation::Request::SET_MECHANICAL_ZERO) {
-      res.message = "Unsupported operation; use typed ROS constants, not CAN frame numbers";
-    } else if (estop_active_ || transport_fault_) {
-      res.message = "Safety estop or CAN transport fault is active";
+    const std::string reason = zero_admission_error(req);
+    if (!reason.empty()) {
+      res.message = reason + "; no CAN command sent";
+      return;
+    }
+    auto txn = std::make_shared<robstride::ZeroTransaction>(req.request_id, req.joint_name, mono(),
+                                                            zero_limits_);
+    {
+      std::lock_guard<std::mutex> admission(zero_admission_lock_);
+      std::lock_guard<std::mutex> lock(state_lock_);
+      if (zero_txn_) {
+        res.message = "Another zero transaction is active; no CAN command sent";
+        return;
+      }
+      if (!zero_request_ids_.insert(req.request_id).second) {
+        res.message = "Duplicate request_id: replay refused; no CAN command sent";
+        return;
+      }
+      zero_txn_ = txn;
+    }
+    RCLCPP_WARN(get_logger(), "%s: SET_MECHANICAL_ZERO %s admitted; TX owner verifying stop, "
+                "run_mode and readback", req.joint_name.c_str(), req.request_id.c_str());
+    tx_wakeup_.set();
+    const auto& l = txn->limits();
+    const double deadline = mono() + l.precheck_s + 2 * l.parameter_s + l.verify_s + 1.0;
+    while (mono() < deadline && running_ && rclcpp::ok()) {
+      {
+        std::lock_guard<std::mutex> lock(state_lock_);
+        if (txn->done()) break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));  // TX steps it
+    }
+    robstride::ZeroResult result;
+    {
+      std::lock_guard<std::mutex> lock(state_lock_);
+      if (!txn->done()) txn->abandon("Backend service deadline passed");
+      if (zero_txn_ == txn) zero_txn_.reset();
+      result = txn->result();
+      res.message = txn->message();
+    }
+    if (result == robstride::ZeroResult::kCompleted) {
+      res.accepted = true;
+      res.state = ExecuteMotorOperation::Response::COMPLETED;
+      RCLCPP_INFO(get_logger(), "%s: SET_MECHANICAL_ZERO %s completed: %s", req.joint_name.c_str(),
+                  req.request_id.c_str(), res.message.c_str());
     } else {
-      res.message =
-          "Not ready: control_core pause/exclusive lease, verified firmware/run_mode profile and "
-          "zero readback transaction are not implemented; no CAN command sent";
+      if (result == robstride::ZeroResult::kFailed) {
+        res.accepted = true;
+        res.state = ExecuteMotorOperation::Response::FAILED;
+      }
+      RCLCPP_ERROR(get_logger(), "%s: SET_MECHANICAL_ZERO %s %s: %s", req.joint_name.c_str(),
+                   req.request_id.c_str(),
+                   result == robstride::ZeroResult::kFailed ? "failed" : "rejected",
+                   res.message.c_str());
+    }
+  }
+
+  bool zero_owns(const std::string& joint) {
+    std::lock_guard<std::mutex> lock(state_lock_);
+    return zero_txn_ && zero_txn_->joint() == joint && !zero_txn_->done();
+  }
+
+  // TX-thread view: nothing enabled, pending or active for this joint.
+  bool zero_host_disabled(const std::string& joint) {
+    {
+      std::lock_guard<std::mutex> lock(active_command_lock_);
+      if (active_commands_.count(joint)) return false;
+    }
+    return !enable_pending_.count(joint) && !firmware_pending_.count(joint) &&
+           !enabled_at_.count(joint) && !pending_disable_.count(joint);
+  }
+
+  // Step the active zero transaction; all of its CAN I/O happens here (TX thread).
+  void process_zero_transaction() {
+    std::shared_ptr<robstride::ZeroTransaction> txn;
+    {
+      std::lock_guard<std::mutex> lock(state_lock_);
+      txn = zero_txn_;
+    }
+    if (!txn) return;
+    JointRuntime& j = *joint_by_name_.at(txn->joint());
+    robstride::ZeroContext ctx;
+    ctx.host_disabled = zero_host_disabled(j.cfg.name);
+    ctx.blocked = estop_active_ ? "Safety estop" : transport_fault_ ? "CAN transport fault" : "";
+    std::vector<robstride::ZeroStep> actions;
+    {
+      std::lock_guard<std::mutex> lock(state_lock_);
+      if (txn->done()) return;
+      const auto it = raw_feedback_.find(j.cfg.name);
+      if (it != raw_feedback_.end()) {
+        ctx.sample = robstride::ZeroSample{it->second.fb.position, it->second.fb.velocity,
+                                           it->second.fb.mode, it->second.fb.fault_bits,
+                                           it->second.received_at};
+      }
+      for (const uint16_t index : {robstride::kParamRunMode, robstride::kParamMechPos}) {
+        const auto found = param_readback_.find({j.cfg.name, index});
+        if (found != param_readback_.end()) ctx.params[index] = found->second;
+      }
+      // Under the lock: the service may abandon concurrently and RX reads the
+      // write time for re-anchoring. A write is decided at most once.
+      actions = txn->step(mono(), ctx);
+    }
+    try {
+      std::lock_guard<std::mutex> lock(j.bus->lock);
+      const int host = j.bus->host_id, id = j.cfg.motor_id;
+      for (const auto& a : actions) {
+        if (a.action == robstride::ZeroAction::kZero) {
+          send(j, robstride::set_zero_frame(host, id));
+          RCLCPP_WARN(get_logger(), "%s: type-6 SET_MECHANICAL_ZERO transmitted (%s); verifying "
+                      "readback", j.cfg.name.c_str(), txn->request_id().c_str());
+        } else if (a.action == robstride::ZeroAction::kRead) {
+          send(j, robstride::read_parameter(host, id, a.index));
+        } else {
+          send(j, robstride::disable_frame(host, id));
+        }
+      }
+    } catch (const std::exception& exc) {
+      std::lock_guard<std::mutex> lock(state_lock_);
+      txn->io_failed(exc.what());
     }
   }
 
@@ -1296,6 +1470,15 @@ class RobstrideCanNode : public rclcpp::Node {
   double feedback_timeout_s_{0.1};
   double tx_period_s_{0.02};
   double max_vel_rad_s_{4.5};
+  bool hardware_verified_{false};
+
+  // SET_MECHANICAL_ZERO: the active transaction (state_lock_) and every
+  // admitted request_id (zero_admission_lock_), so a replay never re-zeroes.
+  robstride::ZeroLimits zero_limits_;
+  std::shared_ptr<robstride::ZeroTransaction> zero_txn_;
+  std::mutex zero_admission_lock_;
+  std::set<std::string> zero_request_ids_;
+  rclcpp::CallbackGroup::SharedPtr operation_group_;
 
   std::map<std::string, std::unique_ptr<Bus>> buses_;
   std::vector<std::unique_ptr<JointRuntime>> joints_;  // registry order
@@ -1360,7 +1543,12 @@ int main(int argc, char** argv) {
   int rc = 0;
   try {
     auto node = std::make_shared<RobstrideCanNode>();
-    rclcpp::spin(node);
+    // Default-group callbacks stay mutually exclusive; only the zero service
+    // (own group) runs beside them while it waits for the TX-owned transaction.
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 2);
+    executor.add_node(node);
+    executor.spin();
+    executor.remove_node(node);
   } catch (const std::exception& exc) {
     RCLCPP_FATAL(rclcpp::get_logger("robstride_can_node"), "%s", exc.what());
     rc = 1;

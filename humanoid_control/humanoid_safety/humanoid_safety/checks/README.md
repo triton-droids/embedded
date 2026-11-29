@@ -9,7 +9,7 @@ motor command publisher. They do not start a second safety supervisor implicitly
 | `mode` | Processes |
 |---|---|
 | `supervisor` (unchanged default) | Safety supervisor |
-| `web` | Read-only HTTP status node |
+| `web` | HTTP status and `control_core` Web action console (`motor_web_node`) |
 | `rviz` | JointState relay, robot_state_publisher, RViz2 |
 | `monitor` | Web and RViz views |
 | `all` | Supervisor and both views; only use where this robot's supervisor belongs |
@@ -70,11 +70,11 @@ decelerating body motion, verifying the zero write, rebinding coordinates and
 resuming previously authorized control. ROS joint position is not raw encoder
 position and cannot verify a mechanical zero write.
 
-These action panels are currently **preview only**. Execute remains disabled:
-the HTTP node still serves read-only feedback and rejects POST requests. No
-action is submitted, and no motor enable or calibration state is inferred from
-telemetry. The [command design](../../docs/robstride_abstract_command_design.md)
-describes the backend integration that remains to be implemented.
+The review dialogs submit real requests through `POST /api/action` to
+`/control_core/submit_abstract_command` (enable, disable, home, zero, cancel,
+reset); see the package README section "Web action admission" for the Set Zero
+transaction and its default-off gate. No motor enable or calibration state is
+inferred from telemetry.
 
 If installed, `motor_control_hybrid/config/motors.yaml` supplies expected names
 and CAN identities. Override using `motor_config_file:=/absolute/path/motors.yaml`.
@@ -233,12 +233,14 @@ Start the full body stack from a sourced workspace:
 ros2 launch motor_control_hybrid control_test.launch.py
 ```
 
-This starts exactly one safety supervisor, the read-only motor Web UI, the
-Python CAN backend, the C++ control node, this package's joint-state relay,
-`robot_state_publisher` and RViz. It starts no policy, legacy command gateway or
-manual joint-state GUI, and does not automatically enable, home or zero motors.
-The usual hardware-verification gates remain in force. Provide real body IMU
-feedback on `/imu/data_raw`; without it, safety latches after its startup grace.
+This starts exactly one safety supervisor, the motor Web UI (`POST /api/action`
+routed through `control_core`), the Python CAN backend, the C++ control node,
+this package's joint-state relay, `robot_state_publisher` and RViz. It starts
+no policy, legacy command gateway or manual joint-state GUI, and does not
+automatically enable, home or zero motors. The usual hardware-verification
+gates (`hardware_verified: false`, `abstract_actions_enabled:=false`) remain in
+force. Provide real body IMU feedback on `/imu/data_raw`; without it, safety
+latches after its startup grace.
 
 For a hardware-free smoke test:
 

@@ -29,8 +29,11 @@ def make_cpp_control(context):
         parameters=[{
             'joint_names': registry_joint_names(context),
             'simulation_zero_enabled': LaunchConfiguration('enable_fake_motor').perform(context).lower() == 'true',
+            # SET_MECHANICAL_ZERO admission (fake or real CAN) is an explicit opt-in.
+            'abstract_actions_enabled': LaunchConfiguration('abstract_actions_enabled').perform(context).lower() == 'true',
             'home_joint_lower': [float(cfg.get('min_position', float('nan'))) for cfg in motors.values()],
             'home_joint_upper': [float(cfg.get('max_position', float('nan'))) for cfg in motors.values()],
+            'home_disable_on_complete': LaunchConfiguration('home_disable_on_complete').perform(context).lower() == 'true',
             'control_rate_hz': float(LaunchConfiguration('control_rate_hz').perform(context)),
             'cmd_timeout_s': float(LaunchConfiguration('cmd_timeout_s').perform(context)),
             'control_rt_enabled': ParameterValue(LaunchConfiguration('control_rt_enabled'), value_type=bool),
@@ -70,6 +73,11 @@ def generate_launch_description():
         'control_rate_hz',
         default_value='50.0',
         description='Control loop rate in Hz'
+    )
+
+    home_disable_on_complete_arg = DeclareLaunchArgument(
+        'home_disable_on_complete', default_value='true', choices=['true', 'false'],
+        description='Disable HOME-selected joints after verified completion'
     )
 
     feedback_poll_rate_arg = DeclareLaunchArgument(
@@ -274,8 +282,14 @@ def generate_launch_description():
         DeclareLaunchArgument('can_rx_rt_priority', default_value='21'),
         DeclareLaunchArgument('control_rt_enabled', default_value='false'),
         DeclareLaunchArgument('control_rt_priority', default_value='10'),
+        DeclareLaunchArgument(
+            'abstract_actions_enabled', default_value='false', choices=['true', 'false'],
+            description='Admit SET_MECHANICAL_ZERO in cpp_control_node. Real CAN additionally '
+                        'requires hardware_verified: true in the registry; keep false on hardware '
+                        'unless commissioning'),
         motor_config_arg,
         control_rate_arg,
+        home_disable_on_complete_arg,
         feedback_poll_rate_arg,
         cmd_timeout_arg,
         can_cmd_timeout_arg,

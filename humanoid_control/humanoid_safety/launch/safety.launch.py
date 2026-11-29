@@ -1,4 +1,4 @@
-"""Safety supervisor and read-only ROS network monitoring modes."""
+"""Safety supervisor and ROS network Web/RViz operator/monitoring modes."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -86,7 +86,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='supervisor',
             choices=['supervisor', 'web', 'rviz', 'monitor', 'all'],
-            description='supervisor; read-only web/rviz; monitor=both views; all=supervisor+views'),
+            description='supervisor; web/rviz (RViz is visualization-only; Web actions go through control_core); monitor=both views; all=supervisor+views'),
         DeclareLaunchArgument('ros_domain_id', default_value=EnvironmentVariable('ROS_DOMAIN_ID', default_value='0')),
         SetEnvironmentVariable('ROS_DOMAIN_ID', LaunchConfiguration('ros_domain_id')),
         DeclareLaunchArgument('source_topic', default_value='/joint_states'),

@@ -74,8 +74,36 @@ const actions = {
       'Write the selected motor zero and verify fresh raw position feedback; an acknowledgement alone is insufficient.',
       'Rebind coordinate-dependent targets, offsets and limits; discard pre-zero commands.',
       'Resume previously authorized control only after verification. On failure, remain paused and report the reason.']
-  }
+  },
+  cancel: {title: 'Cancel operation', description: 'Cancel the tracked Home or Set Zero operation. All motors stay disabled.',
+    steps: ['Submit CANCEL with the operation\'s own request ID (allowed with stale feedback or an asserted estop).',
+      'If a zero write may already have been sent, zero_may_have_changed stays true and Set Zero Reset will be refused.']},
+  reset: {title: 'Reset operation', description: 'Recover from a failed or cancelled Home or Set Zero. Motors stay disabled; enable again explicitly.',
+    steps: ['Requires a released estop and a failed/cancelled operation.',
+      'A Set Zero reset is refused while zero_may_have_changed is true.',
+      'Pre-reset commands are discarded; fresh commands and explicit Enable are required.']}
 };
+const zeroTerminal = ['failed', 'cancelled'];
+const zeroActive = ['queued', 'decelerating', 'settling', 'waiting_backend', 'waiting_rebind', 'resuming'];
+function zeroOp() { return control.recovery ?? control.zero ?? null; }
+function canRecover(action) {
+  const zero = zeroOp();
+  if (!zero || !control.connected || !transportLive || submitting) return false;
+  if (action === 'cancel') return zeroActive.includes(zero.stage_name);
+  return zeroTerminal.includes(zero.stage_name) && zero.zero_may_have_changed === false && !control.busy;
+}
+function renderZero() {
+  const zero = zeroOp();
+  el('zeroStageBadge').textContent = zero ? zero.stage_name : 'none';
+  el('zeroOpTarget').textContent = zero ? `${zero.joint_name} · ${zero.request_id}` : '—';
+  el('zeroOpStage').textContent = zero ? `${zero.stage_name}${zero.stage == null ? '' : ` (${zero.stage})`}` : '—';
+  el('zeroOpEpoch').textContent = zero?.calibration_epoch ?? '—';
+  el('zeroOpChanged').textContent = zero?.zero_may_have_changed == null ? 'unknown' :
+    zero.zero_may_have_changed ? 'YES · coordinate state unknown' : 'no';
+  el('zeroOpMessage').textContent = zero ? `${zero.operation ?? 'zero'} · ${zero.message || '—'}` : 'No Home or Set Zero submitted from this UI.';
+  el('zeroCancelButton').disabled = !canRecover('cancel');
+  el('zeroResetButton').disabled = !canRecover('reset');
+}
 function selectedMotor() { return motors.find(m => m.joint_name === selectedJoint); }
 function updateSelection() {
   const motor = selectedMotor();
@@ -99,10 +127,14 @@ function updateSelection() {
   el('allHomeButton').disabled = !motors.length || control.busy || submitting;
   el('allZeroButton').disabled = !motors.length || control.busy || submitting;
   const disabling = reviewAction === 'disable';
-  const selectionValid = reviewAll ? motors.length > 0 : motor && selectedJoint === reviewJoint;
+  const recovery = ['cancel', 'reset'].includes(reviewAction);
+  const selectionValid = recovery ? zeroOp()?.joint_name === reviewJoint :
+    reviewAll ? motors.length > 0 : motor && selectedJoint === reviewJoint;
   const canSubmit = transportLive && control.connected && !submitting && selectionValid &&
-    (disabling || !control.busy && estopReleased && (reviewAll ? allOnline : motor?.online)) &&
-    ['zero', 'home', 'enable', 'disable'].includes(reviewAction);
+    (recovery ? canRecover(reviewAction) :
+      disabling || !control.busy && estopReleased && (reviewAll ? allOnline : motor?.online)) &&
+    ['zero', 'home', 'enable', 'disable', 'cancel', 'reset'].includes(reviewAction);
+  renderZero();
   el('executeButton').disabled = !canSubmit;
   el('backendStatus').textContent = control.connected ? 'ROS control service connected; admission checks still apply.' : 'ROS control service unavailable';
   el('executionStatus').textContent = canSubmit ? 'Ready to request ROS admission. Acceptance is not completion.' :
@@ -112,6 +144,21 @@ function updateSelection() {
   }
 }
 function selectJoint(name) { selectedJoint = name; updateSelection(); }
+function reviewRecovery(action) {
+  const zero = zeroOp();
+  if (!zero) return;
+  const config = actions[action];
+  reviewAll = false; reviewAction = action; reviewJoint = zero.joint_name;
+  el('reviewTitle').textContent = config.title;
+  el('reviewJoint').textContent = `${zero.joint_name} · request ${zero.request_id} · stage ${zero.stage_name} · epoch ${zero.calibration_epoch ?? '—'}`;
+  el('reviewDescription').textContent = config.description;
+  el('reviewSteps').replaceChildren(...config.steps.map(step => {
+    const item = document.createElement('li'); item.textContent = step; return item;
+  }));
+  el('actionStatus').textContent = `${config.title} reviewed for ${zero.joint_name}. No action sent.`;
+  updateSelection();
+  el('actionDialog').showModal();
+}
 function review(action, all = false) {
   const motor = selectedMotor();
   if (!all && !motor) return;
@@ -151,6 +198,8 @@ el('homeButton').addEventListener('click', () => review('home'));
 el('zeroButton').addEventListener('click', () => review('zero'));
 el('allHomeButton').addEventListener('click', () => review('home', true));
 el('allZeroButton').addEventListener('click', () => review('zero', true));
+el('zeroCancelButton').addEventListener('click', () => reviewRecovery('cancel'));
+el('zeroResetButton').addEventListener('click', () => reviewRecovery('reset'));
 for (const action of ['enable', 'disable']) {
   el(`${action}Button`).addEventListener('click', () => review(action));
   el(`all${action[0].toUpperCase()}${action.slice(1)}Button`).addEventListener('click', () => review(action, true));
@@ -163,7 +212,11 @@ function render(data) {
   el('actionResults').replaceChildren(...(control.result?.results ?? []).map(result => {
     const item = document.createElement('li'); item.textContent = `${result.joint_name}: ${result.state} · ${result.message}`; return item;
   }));
-  if (control.result) el('actionStatus').textContent = `${control.result.request_id} · ${control.result.state} · ${control.result.completed ?? 0}/${control.result.total ?? 1} completed · ${control.result.current_joint ?? ''}: ${control.result.message}`;
+  if (control.result) {
+    const r = control.result;
+    const stage = r.stage == null ? '' : ` · core stage ${r.stage}`;
+    el('actionStatus').textContent = `${r.action ?? 'action'} ${r.request_id} · ${r.state}${stage} · ${r.completed ?? 0}/${r.total ?? 1} completed · ${r.current_joint ?? ''}: ${r.message}`;
+  }
   motors = data.motors;
   transportLive = true;
   el('subtitle').textContent = `ROS_DOMAIN_ID=${data.domain_id} · ${data.source_topic}`;

@@ -9,7 +9,7 @@ motor command publisher. They do not start a second safety supervisor implicitly
 | `mode` | Processes |
 |---|---|
 | `supervisor` (unchanged default) | Safety supervisor |
-| `web` | Read-only HTTP status node |
+| `web` | HTTP status and `control_core` Web action console (`motor_web_node`) |
 | `rviz` | JointState relay, robot_state_publisher, RViz2 |
 | `monitor` | Web and RViz views |
 | `all` | Supervisor and both views; only use where this robot's supervisor belongs |
@@ -70,11 +70,14 @@ decelerating body motion, verifying the zero write, rebinding coordinates and
 resuming previously authorized control. ROS joint position is not raw encoder
 position and cannot verify a mechanical zero write.
 
-These action panels are currently **preview only**. Execute remains disabled:
-the HTTP node still serves read-only feedback and rejects POST requests. No
-action is submitted, and no motor enable or calibration state is inferred from
-telemetry. The [command design](../../docs/robstride_abstract_command_design.md)
-describes the backend integration that remains to be implemented.
+The review dialogs submit real requests: after review, **Submit to ROS** sends a
+same-origin JSON `POST /api/action` (`enable`, `disable`, `home`, `zero`,
+`cancel`, `reset`), which the node forwards to
+`/control_core/submit_abstract_command` (see [Web action admission](#web-action-admission)).
+Every other POST path (for example `/api/command`) is still rejected with 405,
+and no motor enable or calibration state is inferred from telemetry. The
+[command design](../../docs/robstride_abstract_command_design.md) describes the
+control_core operation model.
 
 If installed, `motor_control_hybrid/config/motors.yaml` supplies expected names
 and CAN identities. Override using `motor_config_file:=/absolute/path/motors.yaml`.
@@ -162,7 +165,8 @@ ROS_DOMAIN_ID=184 ROS_LOCALHOST_ONLY=1 ROS_LOG_DIR=/tmp/safety-monitor-test-logs
 Use an unused domain for integration. It publishes only synthetic JointState
 feedback, runs `mode:=monitor use_rviz:=false`, checks HTTP values/expiry, the
 source-preserving relay and expected hip TF rotation, and asserts that no motor
-command publisher exists. It also verifies that HTTP command POST is rejected.
+command publisher exists. It also verifies that POST to `/api/command` is
+rejected (only `/api/action` accepts typed, bounded requests).
 This tests headless TF, not the graphical RViz renderer or cross-host discovery.
 
 
@@ -250,7 +254,7 @@ Start the full body stack from a sourced workspace:
 ros2 launch motor_control_hybrid control_test.launch.py
 ```
 
-This starts exactly one safety supervisor, the read-only motor Web UI, the
+This starts exactly one safety supervisor, the motor Web UI, the
 Python CAN backend, the C++ control node, this package's joint-state relay,
 `robot_state_publisher` and RViz. It starts no policy, legacy command gateway or
 manual joint-state GUI, and does not automatically enable, home or zero motors.
@@ -305,10 +309,47 @@ timeout, stale feedback or estop. Completion requires measured position within
 0.01 rad and speed within 0.02 rad/s for 0.3 s. Missing registry limits reject
 Home. Validate gains and physical behavior before hardware use.
 
-Set Zero uses the existing abstract operation and retains its commissioning,
-firmware, exclusive-lease and readback admission checks. The current backend
-still rejects unimplemented zero transactions; the UI shows the reason rather
-than treating submission as successful zeroing. `/api/command` remains disabled.
+Set Zero is **off by default**: `cpp_control_node` rejects it ("... disabled by
+default") unless started with `abstract_actions_enabled:=true` (launch argument
+of `hybrid_control.launch.py` and `control_test.launch.py`, default `false`).
+When enabled, control_core pauses and decelerates all core-owned joints, waits
+for a measured stop, disables every output and asks the backend for one
+`SET_MECHANICAL_ZERO`. The RobStride backends (`python_can_node` and
+`robstride_can_node`) then run the zero entirely inside their CAN TX/RX owner:
+
+1. Static admission: 1–128 character `request_id`, never seen before (replays
+   are refused), exactly one registry joint, registry `hardware_verified: true`,
+   no estop and no latched CAN transport fault. The tracked
+   `config/motors.yaml` ships `hardware_verified: false`, so real hardware
+   rejects zero until the registry is verified.
+2. Fresh raw type-2 status received after the request: status mode 0
+   (reset/disabled), |velocity| <= `zero_settled_velocity_rad_s` (0.02), no
+   fault bits, and the joint host-disabled.
+3. Type-17 read of `run_mode` (0x7005): only 0 (motion/MIT) or 5 (CSP) are
+   admitted; 1 (PP), other values or a read timeout reject without any write.
+4. One type-6 frame `(6<<24)|(host<<8)|device`, data `01 00 00 00 00 00 00 00`.
+   The feedback-jump guard re-anchors this joint's raw baseline once, on the
+   first post-write sample within `zero_position_tolerance_rad` (0.01) of zero;
+   all other joints and samples keep the jump check.
+5. Fresh post-write type-2 feedback near zero (mode 0, no faults) and a type-17
+   `mechPos` (0x7019) readback near zero. Success replies `COMPLETED`; any
+   timeout/mismatch after the write replies `FAILED` and is never retried.
+
+Before the write, failures reply `REJECTED` (no zero frame sent; the operation
+can be Reset and retried explicitly). After `COMPLETED`, control_core rebinds
+only on its own fresh evidence stamped after the reply (complete `/joint_states`
+and a raw `GetMotorFeedback` sample at zero, disabled, stopped and fault-free),
+discards all pre-zero commands, increments `calibration_epoch` and completes
+(`WAITING_REBIND -> RESUMING -> COMPLETED`). Motors stay disabled. A `FAILED`
+reply, lost reply or timeout keeps `zero_may_have_changed=true`.
+
+The **Set Zero operation** panel shows the tracked request, its control_core
+stage, `calibration_epoch` and `zero_may_have_changed`. A failed or cancelled
+operation keeps owning control ("Operation owns control; recover explicitly
+first"): use **Cancel** (allowed while it runs, even with stale feedback or an
+asserted estop) and **Reset** (released estop; refused while
+`zero_may_have_changed` is true, which requires reconciling the encoder and
+restarting the control node). Both reuse the operation's own request ID.
 
 ### All-motor actions and fake zero
 
@@ -320,11 +361,19 @@ before proceeding. Rejection/failure stops the remaining batch; completed counts
 and per-joint results remain visible. Offline members reject admission.
 
 With `enable_fake_motor:=true`, the core explicitly selects only
-`/simulation/motor_backend/*` services. The fake backend supports synthetic
+`/simulation/motor_backend/*` services. Fake zero also needs
+`abstract_actions_enabled:=true`. The fake backend supports synthetic
 mechanical-zero changes; completion requires subsequent stamped zero feedback
 and a simulated coordinate rebind. This does not calibrate hardware. Real CAN
-mode keeps its commissioning and unimplemented firmware/readback guards, and
-never selects the simulation services automatically.
+mode uses the verified RobStride transaction above and never selects the
+simulation services automatically.
+
+Tests: `motor_control_hybrid/test/test_zero_transaction.py` (state machine and
+`python_can_node` on python-can's in-process `virtual` bus),
+`test/test_robstride_zero.cpp` (C++ twin), `test/test_web_actions.py` (bridge)
+and `test/test_zero_web_e2e.py` (HTTP -> cpp_control_node -> both CAN backends ->
+fake RobStride motors; the `virtual` case always runs, SocketCAN cases need an
+existing `vcan` interface and are skipped otherwise).
 
 ### Enable and Disable
 

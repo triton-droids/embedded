@@ -37,6 +37,7 @@ Scope: the features ported from `sim-experimental-cyclonedds` (detector lock-on,
 | 11 | 机身 IMU 姿态（BNO085 / BMI088）/ Body IMU attitude | **未测** / **not tested** |
 | 12 | 头部 IMU 与相机融合 / Head IMU fusion | **未开始**，等硬件选型 / **not started**, waits on hardware |
 | 13 | 头部电机角度反馈 / Head actuator feedback | **未开始**，等硬件选型 / **not started**, waits on hardware |
+| 14 | WebUI + CAN 设零虚拟总线端到端 / WebUI + `SET_MECHANICAL_ZERO` `vcan` E2E | 2026-11-28 Jetson `vcandiff` 与全栈软件门控已通过；真机电机上电联调**未开始** / Software & `vcan` passed; physical motor bench **not started** |
 
 ---
 
@@ -266,3 +267,13 @@ Waits on the hardware choice (for example a two-axis Feetech STS3215). The goal 
   Angle message stamps aligned with the Jetson clock; read-back rate ≥ 50 Hz (proposed).
 - 接上 `robot_state_publisher` 后，重复第 9 项的快速转头场景，位置误差应明显小于用静态 TF 时。
   With `robot_state_publisher` wired in, repeat item 9's head-turn scenario; position error should be clearly lower than with the static TF.
+
+## 14. WebUI + CAN 归位与设零虚拟总线端到端 / WebUI + `HOME` / `SET_MECHANICAL_ZERO` `vcan` E2E
+
+在无物理电机的 Jetson Orin Nano（JetPack 7.2.1 / L4T R39.2.1，ROS 2 Jazzy，虚拟 CAN 接口 `vcandiff`）上，通过 `fake_robstride_motors.py` 仿真电机与 `motor_web_node` → `cpp_control_node` → CAN 后端完整链路验证：
+
+- **端到端 E2E**（`test_zero_web_e2e.py`，`ZERO_E2E_VCAN=vcandiff`）：`python-virtual`、`python-vcan`、`cpp-vcan` 3 组全部通过（验证 `POST /api/action` 提交 `ENABLE` → `HOME` 平滑归位至当前坐标零点与 `CANCEL`/`RESET`、`SET_MECHANICAL_ZERO`、`0x7005` run_mode 检查、type-6 设零帧、type-2 反馈近零、`0x7019` `mechPos` 回读、`try_real_rebind` 与 `COMPLETED`/`FAILED` 状态回传）。
+- **全栈门控集成**（`test_control_stack_integration.py`，`RUN_ROS_INTEGRATION=1`）：通过（验证 `control_test.launch.py` 默认 `abstract_actions_enabled:=false` 时拒绝 `SET_MECHANICAL_ZERO`，且 Web/Safety/TF/调度链正常工作）。
+- **CAN 线协议与差分检查**：`scripts/check_can_wire.py --channel vcandiff` 通过（15 条 TX/RX 记录）；`can_backend_diff.py --channel vcandiff` 通过（10/10 电机一致）。
+- **单元测试**：`ctest`（`motor_control_hybrid` 13/13 非 lint 用例通过，含 `zero_transaction_test`、`robstride_zero_test`、`cpp_state_watchdog_test`）与 `test_web_actions.py`（21/21 通过）。
+- **未覆盖项**：真实电机上电后的固件参数核验、零点标定基准与实机 `HOME` 增益整定仍**未测试**，`config/motors.yaml` 保持 `hardware_verified: false`。

@@ -144,6 +144,16 @@ if(BUILD_TESTING)
   ament_add_pytest_test(model_control_settings_test test/test_model_control_settings.py TIMEOUT 30)
   ament_add_pytest_test(can_transport_test test/test_can_transport.py TIMEOUT 30)
   ament_add_pytest_test(motor_services_test test/test_motor_services.py TIMEOUT 30)
+  # SET_MECHANICAL_ZERO: state machine + python_can_node on python-can 'virtual'.
+  ament_add_pytest_test(zero_transaction_test test/test_zero_transaction.py TIMEOUT 120
+    ENV ROS_DOMAIN_ID=183 ROS_LOCALHOST_ONLY=1)
+  # Web UI -> cpp_control_node -> python/robstride backends -> fake motors.
+  # The 'virtual' case always runs; vcan cases skip without a kernel vcan.
+  ament_add_pytest_test(zero_web_e2e_test test/test_zero_web_e2e.py TIMEOUT 400
+    ENV ROS_DOMAIN_ID=186 ROS_LOCALHOST_ONLY=1)
+  ament_add_gtest(robstride_zero_test test/test_robstride_zero.cpp)
+  target_include_directories(robstride_zero_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(robstride_zero_test yaml-cpp)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(cpp_state_watchdog_test test/test_cpp_state_watchdog.cpp)
   ament_target_dependencies(cpp_state_watchdog_test rclcpp sensor_msgs std_msgs diagnostic_msgs motor_control_interfaces)

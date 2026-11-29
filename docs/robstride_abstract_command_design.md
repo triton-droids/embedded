@@ -1,9 +1,14 @@
 # RobStride abstract commands: manual review and interface design
 
-Status: researched design with initial backend service scaffolding; zero and
-Home execution are not implemented. Checked on
-2026-10-21. No motor was queried, enabled, moved, zeroed, or flashed during this
-review. The existing `hardware_verified: false` guard remains unchanged.
+Status: protocol audit and initial backend/scheduler implementation completed.
+Guarded `SET_MECHANICAL_ZERO` (type-17 `run_mode`/`mechPos` verification,
+CAN type-6 zeroing, and `cpp_control_node` real rebind), smooth `HOME`
+trajectory/tuning/cancellation/reset, and WebUI action dispatch
+(`POST /api/action` -> `/control_core/submit_abstract_command`) are implemented
+and verified on virtual `vcan` (Python & C++ backends), while no physical motor
+hardware has been moved, zeroed, or commissioned yet. The existing
+`hardware_verified: false` guard and `abstract_actions_enabled:=false` default
+remain unchanged.
 
 ## Official manual baseline
 
@@ -353,14 +358,25 @@ No service callback waits for CAN or a future. Ordinary targets received while
 paused are dropped. Existing estop/state watchdogs preempt the operation.
 
 `abstract_actions_enabled` defaults to false and the unified launch leaves it
-false. The real backend still rejects zero: an exclusive backend lease,
-commissioned firmware/run-mode profile, raw-zero verification, coordinate mapping
-rebind, producer-history reset and verified lifecycle recovery are not implemented.
-The pure core's `confirm_rebind` hook is tested with fixtures only; the ROS adapter
-exposes no endpoint that can manufacture that confirmation. A backend ACCEPTED
-response alone remains in WAITING_REBIND and ultimately times out disabled.
-Home trajectory generation and its admission interface also remain unimplemented.
+false. When explicitly enabled (`abstract_actions_enabled:=true` plus
+`hardware_verified: true` in `config/motors.yaml`), guarded `SET_MECHANICAL_ZERO`
+is implemented across both `python_can_node` (`zero_transaction.py`) and
+`robstride_can_node` (`robstride_zero.hpp`): TX-owner precheck, `run_mode`
+(`0x7005`) check in `{0, 5}`, CAN type-6 mechanical zeroing, fresh type-2 feedback
+near zero, and `mechPos` (`0x7019`) finite/threshold readback. In
+`cpp_control_node`, `try_real_rebind` consumes real feedback rebind evidence
+(single-shot `may_reanchor` baseline for feedback-jump safety) and tracks
+`COMPLETED`/`FAILED` status cleanly to `/control_core/abstract_command_status`
+and the `motor_web_node` WebUI (`ENABLE`, `DISABLE`, `HOME`, `SET_MECHANICAL_ZERO`,
+`CANCEL`, `RESET`).
+
+Verified on simulated `vcan` (both Python and C++ CAN backends against
+`fake_robstride_motors.py` via `test_zero_web_e2e.py`, covering both `HOME`
+with signed velocity feedforward + `CANCEL`/`RESET` and `SET_MECHANICAL_ZERO`);
+physical-motor bench commissioning has **not** yet been run and
+`config/motors.yaml` remains `hardware_verified: false`.
 
 The unified `motor_control_hybrid/control_test.launch.py` combines CAN (or
-explicit fake motors), C++ core, one safety supervisor, Web telemetry, the existing
-safety-owned joint relay and model TF/RViz. It generates no startup motion.
+explicit fake motors), C++ core, one safety supervisor, Web telemetry/action
+console, the existing safety-owned joint relay and model TF/RViz. It generates
+no startup motion.

@@ -14,7 +14,7 @@
 ROS 2 workspace for a ten-joint humanoid leg: ONNX tracking-policy inference,
 a C++ command scheduler, RobStride CAN backends (Python and C++), a latched
 IMU safety supervisor with advisory fall prediction and self-collision
-monitoring, read-only telemetry and visualization, and an independent visual
+monitoring, Web telemetry/action console and RViz visualization, and an independent visual
 head-tracking path. Targets JetPack 7 (Ubuntu 24.04, ROS 2 Jazzy) on a Jetson
 Orin; Humble / JetPack 6 still builds through the dev container.
 
@@ -48,7 +48,7 @@ branches; this branch is the hardware stack.
 | [`humanoid_control/motor_control_interfaces`](humanoid_control/motor_control_interfaces) | `MotorCommand`, `MotorFeedback` and abstract-command messages/services shared by every node. |
 | [`humanoid_control/motor_control_hybrid`](humanoid_control/motor_control_hybrid) | ONNX tracking policy, C++ command scheduler (`cpp_control_node`), RobStride CAN backends (`python_can_node`, C++ `robstride_can_node`), ENCOS skeleton backend, fake motors, motor registry and deployed model. |
 | [`Interfaces/control_core`](Interfaces/control_core) | ROS-independent per-joint command selection and hold-last storage used by the scheduler. |
-| [`humanoid_control/humanoid_safety`](humanoid_control/humanoid_safety) | Latched safety supervisor, advisory fall predictor and self-collision monitor, read-only Web / JointState monitoring. |
+| [`humanoid_control/humanoid_safety`](humanoid_control/humanoid_safety) | Latched safety supervisor, advisory fall predictor and self-collision monitor, Web telemetry/control console, and JointState visualization. |
 | [`humanoid_control/humanoid_localization`](humanoid_control/humanoid_localization) | Base pose from cuVSLAM stereo VO on the D435 infrared pair (`vio_localizer`), cuVSLAM container launch and image. |
 | [`humanoid_vision`](humanoid_vision) | YOLO detection with frame-to-frame target lock-on, optional depth projection, image viewer and single-axis head tracking. |
 | [`imu_process`](imu_process) | Body IMU (ESP32-S3 + BNO085) and head MCU micro-ROS firmware, acceptance probe, retained serial IMU package and fusion utilities. |
@@ -124,26 +124,26 @@ been validated there.**
 | Environment, build (`rosenv`, colcon, OpenCV 4.6 SDK) | Full workspace builds on JetPack 7 / Jazzy | not tested |
 | DDS middleware (CycloneDDS `local` / `lan` profiles) | All tests below run on the `local` profile; Fast DDS (Agent stand-in) interop and Orin ↔ laptop `lan` checks pass | not tested with a real micro-ROS Agent |
 | ONNX tracking policy (`tracking_policy_node`) | Model, node, deadline and settings tests pass (29); policy runs at 50 Hz on a synthetic-IMU / fake-feedback bench | not tested |
-| C++ scheduler (`cpp_control_node`, `control_core`) | gtests pass (12 + 9); deadline relay smoke passes; **unified fake-stack integration test fails (pre-existing, see below)** | not tested |
-| RobStride CAN, Python (`python_can_node`) | Watchdog/transport/service tests pass; vcan wire check matches independent RS02/03/04 vectors | not tested |
-| RobStride CAN, C++ (`robstride_can_node`) | Codec bit-identical to Python (6 gtests); vcan differential test against Python passes 3/3 | not tested |
+| C++ scheduler (`cpp_control_node`, `control_core`) | gtests + python tests pass (13/13 non-lint ctests, excl. `zero_web_e2e_test`); unified fake-stack integration test (`test_control_stack_integration.py`) passes with default `abstract_actions_enabled:=false` | not tested |
+| RobStride CAN, Python (`python_can_node`) | Watchdog/transport/service/`zero_transaction` tests pass; `check_can_wire.py` on `vcan` passes (15 TX/RX); `test_zero_web_e2e.py` passes (`python-virtual`, `python-vcan`) | not tested |
+| RobStride CAN, C++ (`robstride_can_node`) | Codec (6) & `robstride_zero` gtests pass; `can_backend_diff.py` passes (10/10); `test_zero_web_e2e.py` passes (`cpp-vcan`) | not tested |
 | ENCOS CAN (`encos_can_node`) | Builds only; skeleton, never run | not tested |
 | Fake motors (`fake_motor_node`) | Fake-operation tests pass | n/a |
-| Safety supervisor (`safety_node`) | Unit tests pass (whole `humanoid_safety` suite: 120 passed, 2 skipped); ROS IMU time-contract and monitor integration tests pass (16) | not tested |
+| Safety supervisor (`safety_node`) | Safety supervisor & Web action bridge unit tests pass (`test_web_actions.py`: 21/21); ROS IMU time-contract and monitor integration tests pass (see known intermittent hot-reload flake below) | not tested |
 | Fall predictor (`fall_predictor_node`, advisory) | Replays 134 k recorded sim samples identically to the validated TorchScript model; unit tests include a recorded fall; one end-to-end ROS replay on the Orin | not tested; trained on simulation only |
 | Self-collision monitor (advisory) | Checker, marker and Pinocchio backend tests pass (31); MoveIt backend test skipped (MoveIt not installed) | not tested |
-| Read-only monitoring (Web, relay, RViz) | Monitor unit + ROS/HTTP integration tests pass | not tested |
+| Web console & monitoring (Web, relay, RViz) | `test_web_actions.py` (21/21), `test_zero_web_e2e.py` (3/3, incl. `HOME` & `SET_MECHANICAL_ZERO`), and monitor/HTTP tests pass | not tested |
 | Body IMU firmware (BNO085) | Host-side math test passes | not tested on this branch |
 | Head tracking (`track_node`, detector) | Tracker ROS test passes; YOLO CPU fixture and target-tracker tests pass; 2026-11-19: detector with the td-perception ball model (uint8 GPU-preprocessed engine) at 59.5 FPS, 7.9 ms per frame on a live D435, with the control stack running | not tested; not yet run with a real ball |
 | Localization (`vio_localizer`, cuVSLAM) | 2026-11-19: fusion tests pass (7); live D435 infrared pair with cuVSLAM, camera stationary: odometry 30 Hz, no position drift over 60 s | not tested; not run while moving |
 
-Known test issues (both also occur on the code before the latest changes):
+Known test issues:
 
-- `test_control_stack_integration.py` fails: it expects the zero abstract
-  command to be rejected in fake-motor mode, but `control_test.launch.py`
-  enables simulation zero for fake motors, so it is accepted.
 - `test_motor_monitor.py::test_config_hot_reload_keeps_all_motors_and_clears_changed_identity`
-  fails intermittently (about 1 run in 7).
+  fails intermittently (about 1 run in 7, pre-existing).
+- `motor_control_hybrid` ament lint checks (`copyright`, `cpplint`, `flake8`,
+  `lint_cmake`, `pep257`, `uncrustify`, `cppcheck`) fail in this workspace
+  (pre-existing style/copyright checks).
 
 ### Common setup for tests
 
@@ -286,7 +286,7 @@ ros2 launch humanoid_safety self_collision.launch.py
 ros2 topic echo /safety/self_collision --once
 ```
 
-#### 9. Read-only monitoring (Web, relay, RViz)
+#### 9. Web operator console and RViz monitoring
 
 ```bash
 ros2 launch humanoid_safety safety.launch.py mode:=monitor source_topic:=/joint_states
@@ -425,7 +425,7 @@ Processes on different hosts must share `ROS_DOMAIN_ID` and use
 | Policy bench | `ros2 launch motor_control_hybrid tracking_policy.launch.py use_fake_joint_states:=true run_cpp_control:=true joint_feedback_mode:=joint_states` | Adds fake feedback and the remapped scheduler. Fake motors stay disabled until explicitly enabled. |
 | Safety supervisor | `ros2 launch humanoid_safety safety.launch.py mode:=supervisor` | IMU checks, latched estop, diagnostics and reset service. |
 | Safety + fall predictor | `ros2 launch humanoid_safety safety.launch.py fall_predictor:=true` | Adds the advisory `fall_predictor_node` (`fall_predictor_log:=` for a shadow log). |
-| Read-only monitoring | `ros2 launch humanoid_safety safety.launch.py mode:=monitor` | HTTP telemetry and JointState relay/display; no supervisor. |
+| Web console & monitoring | `ros2 launch humanoid_safety safety.launch.py mode:=monitor` | HTTP telemetry/action console (`POST /api/action` -> `control_core`) and JointState relay/display; no supervisor. |
 | Self-collision monitor | `ros2 launch humanoid_safety self_collision.launch.py` | Advisory geometry checker (Pinocchio backend). |
 | Head tracking | `ros2 launch launch/head_tracking.launch.py` | Camera, detector, tracker and serial micro-ROS Agent. `enable_depth:=true` for 3D output. |
 | Leg display | `ros2 launch launch/display.launch.py use_joint_state_gui:=false` | Displays the selected joint-state stream. |
@@ -458,10 +458,14 @@ namespace changes them. Abbreviations: `MotorCommand` =
 
 The CAN backends also serve `motor_backend/get_feedback`
 (`GetMotorFeedback`, cached raw motor-coordinate feedback) and
-`motor_backend/execute_operation` (`ExecuteMotorOperation`); Set Zero is
-currently always rejected and no service sends a calibration frame. The C++
-scheduler also serves `/control_core/submit_abstract_command`; zero processing
-is disabled by default. See the
+`motor_backend/execute_operation` (`ExecuteMotorOperation`), including guarded
+`SET_MECHANICAL_ZERO` (TX-owner state machine: `run_mode` `0x7005` check in
+`{0, 5}`, CAN type-6 zeroing, fresh type-2 feedback check, and `mechPos`
+`0x7019` readback) gated behind `hardware_verified: true` in `config/motors.yaml`.
+The C++ scheduler also serves `/control_core/submit_abstract_command` and
+publishes `/control_core/abstract_command_status` (`ENABLE`, `DISABLE`, `HOME`,
+`SET_MECHANICAL_ZERO`, `CANCEL`, `RESET`); `SET_MECHANICAL_ZERO` admission
+is disabled by default (`abstract_actions_enabled:=false`). See the
 [backend service contract](docs/robstride_abstract_command_design.md#initial-backend-services).
 
 The policy's default `joint_feedback_mode:=zero` supplies zero joint feedback;
@@ -479,7 +483,7 @@ cached commands (default feedback / command timeouts 0.2 s / 0.5 s). A missing
 | [`safety_node`](humanoid_control/humanoid_safety/humanoid_safety/safety_node.py) | IMU orientation, freshness and stuck checks on a steady-clock timer; latches estop; `/safety/reset` (`std_srvs/srv/Trigger`). The only estop authority. | `/safety/estop`, `/safety/status` | `/imu/data_raw` |
 | [`fall_predictor_node`](humanoid_control/humanoid_safety/humanoid_safety/fall_predictor/node.py) | Advisory learned fall predictor (300 / 600 ms heads, ONNX); never publishes the estop. | `/safety/fall_warning`, `/safety/fall_prediction` | `/imu/data_raw`, `/safety/estop` |
 | [`self_collision_monitor_node`](humanoid_control/humanoid_safety/humanoid_safety/self_collision/monitor_node.py) | Measured, target and sampled-path clearance at 20 Hz; advisory only. | `/safety/self_collision`, optional `/safety/self_collision/markers` | `/joint_states`, `/policy/target_angles` |
-| [`motor_web_node`](humanoid_control/humanoid_safety/humanoid_safety/motor_web_node.py) | Read-only HTTP telemetry, default `127.0.0.1:8080`. | none | `/joint_states`, `/motor_telemetry`, `/safety/estop`, `/safety/status` |
+| [`motor_web_node`](humanoid_control/humanoid_safety/humanoid_safety/motor_web_node.py) | HTTP telemetry + Web action console (`POST /api/action` -> `/control_core/submit_abstract_command`), default `127.0.0.1:8080`. | none (topic) | `/joint_states`, `/motor_telemetry`, `/safety/estop`, `/safety/status`, `/control_core/abstract_command_status` |
 | [`joint_state_monitor_node`](humanoid_control/humanoid_safety/humanoid_safety/joint_state_monitor_node.py) | Validates and relays JointState, preserving source stamps. | configurable `output_topic` | configurable `source_topic` |
 
 ### Vision, IMU and MCU nodes

@@ -37,6 +37,8 @@ struct JointConfig {
 
 
 struct Registry {
+  // Start-up refuses only an explicit false; SET_MECHANICAL_ZERO needs an explicit true.
+  bool hardware_verified{false};
   std::string default_interface{"can1"};
   int default_master{255};
   double max_vel_rad_s{4.5};
@@ -203,6 +205,9 @@ inline Registry parse_registry(const YAML::Node& root) {
         "offsets before enabling hardware_verified");
   }
   Registry reg;
+  reg.hardware_verified = params["hardware_verified"] && params["hardware_verified"].IsScalar() &&
+                          params["hardware_verified"].Tag() != "!" &&
+                          params["hardware_verified"].as<bool>();
   if (params["default_can_interface"]) {
     reg.default_interface = params["default_can_interface"].as<std::string>();
   }
