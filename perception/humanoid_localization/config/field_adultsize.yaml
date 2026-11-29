@@ -1,0 +1,15 @@
+# RoboCup Humanoid AdultSize field (metres). Check against the current Laws of the Game, Law 1.
+# Field frame: origin at the centre mark, +x towards the opponent goal, z up.
+name: adultsize
+length: 14.0
+width: 9.0
+goal_width: 2.6
+goal_post_diameter: 0.12
+goal_area_length: 1.0
+goal_area_width: 4.0
+penalty_area_length: 3.0
+penalty_area_width: 6.0
+penalty_mark_distance: 2.1
+centre_circle_radius: 1.5
+line_width: 0.05
+border_strip_width: 1.0

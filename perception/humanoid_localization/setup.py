@@ -18,5 +18,6 @@ setup(
         'vio_localizer = humanoid_localization.node:main',
         'localization_eval = humanoid_localization.evaluate:main',
         'route_driver = humanoid_localization.route_driver:main',
+        'field_localizer = humanoid_localization.field_node:main',
     ]},
 )

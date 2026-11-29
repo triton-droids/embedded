@@ -1,0 +1,17 @@
+{
+  "samples": 5056,
+  "duration_s": 252.77,
+  "truth_path_m": 78.955,
+  "position_error_m": {
+    "median": 0.04,
+    "p95": 0.086,
+    "max": 0.264,
+    "final": 0.024
+  },
+  "final_error_per_m_travelled": 0.0003,
+  "yaw_error_deg": {
+    "median": 0.27,
+    "p95": 1.16,
+    "max": 1.87
+  }
+}

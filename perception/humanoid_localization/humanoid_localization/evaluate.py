@@ -2,6 +2,16 @@
 
   ros2 run humanoid_localization localization_eval --ros-args -p duration_s:=120.0 -p csv:=/tmp/loc.csv
 
+Field localization (``/localization/global_pose``, PoseWithCovarianceStamped):
+
+  ros2 run humanoid_localization localization_eval --ros-args -p estimate_type:=pose \
+      -p estimate_topic:=/localization/global_pose -p truth_frame_y:=2.0 \
+      -p truth_frame_yaw:=1.5708 -p truth_heading_offset:=1.5708
+
+``truth_frame_x/y/yaw`` place the evaluation frame (e.g. the field) in the
+simulator world; ``truth_heading_offset`` turns the truth body heading into the
+estimate's base heading (base_link x is the body's +y in the football scene).
+
 Each estimate is paired with the ground-truth sample nearest in stamp (max 20 ms
 apart). Reports horizontal position error, yaw error, ground-truth path length
 and drift per metre travelled.
@@ -37,12 +47,25 @@ class LocalizationEval(Node):
         self.declare_parameter('truth_topic', '/sim/ground_truth/odom')
         self.declare_parameter('duration_s', 0.0)  # 0: until Ctrl+C.
         self.declare_parameter('csv', '')
+        self.declare_parameter('estimate_type', 'odometry')   # odometry | pose (PoseWithCovarianceStamped)
+        self.declare_parameter('truth_frame_x', 0.0)
+        self.declare_parameter('truth_frame_y', 0.0)
+        self.declare_parameter('truth_frame_yaw', 0.0)
+        self.declare_parameter('truth_heading_offset', 0.0)
+        g = lambda n: float(self.get_parameter(n).value)  # noqa: E731
+        self._frame = (np.array([g('truth_frame_x'), g('truth_frame_y')]), g('truth_frame_yaw'),
+                       g('truth_heading_offset'))
         self.truth_t, self.truth = [], []
         self.rows = []
         self.create_subscription(Odometry, self.get_parameter('truth_topic').value, self._on_truth,
                                  qos_profile_sensor_data)
-        self.create_subscription(Odometry, self.get_parameter('estimate_topic').value,
-                                 self._on_estimate, qos_profile_sensor_data)
+        if self.get_parameter('estimate_type').value == 'pose':
+            from geometry_msgs.msg import PoseWithCovarianceStamped
+            self.create_subscription(PoseWithCovarianceStamped, self.get_parameter('estimate_topic').value,
+                                     self._on_estimate, 10)
+        else:
+            self.create_subscription(Odometry, self.get_parameter('estimate_topic').value,
+                                     self._on_estimate, qos_profile_sensor_data)
         self._duration_ns = int(float(self.get_parameter('duration_s').value) * 1e9)
         self._deadline_ns = None
         self.done = False
@@ -65,6 +88,11 @@ class LocalizationEval(Node):
         t, xy, yaw = _sample(msg)
         if self.truth_t and t <= self.truth_t[-1]:
             return
+        origin, axis, heading = self._frame
+        c, s = math.cos(-axis), math.sin(-axis)
+        d = xy - origin
+        xy = np.array([c * d[0] - s * d[1], s * d[0] + c * d[1]])
+        yaw = yaw - axis + heading
         self.truth_t.append(t)
         self.truth.append((xy, yaw))
 

@@ -142,6 +142,50 @@ Official references:
 - [Isaac ROS 4.6 development environment](https://nvidia-isaac-ros.github.io/v/release-4.6/concepts/dev_env/index.html)
 - [4.6 cuVSLAM parameter and topic implementation](https://github.com/NVIDIA-ISAAC-ROS/isaac_ros_visual_slam/blob/release-4.6/isaac_ros_visual_slam/src/visual_slam_node.cpp)
 
+## Field localization (`field_localizer`)
+
+Global pose on the soccer field, on top of the VIO above. Design:
+`docs/global_localization_design.md`; simulation results:
+`evaluation/global_localization/README.md`.
+
+- Motion: planar increments of `/localization/odom` (VIO position, IMU yaw).
+  `/localization/odom` itself is not changed.
+- Measurements: td-perception goalposts, L/T/X intersections and penalty marks
+  (`/isaac_yolo/detections`), projected to range and bearing on the ground with
+  the head TF at the image stamp and the base attitude (ray-ground intersection,
+  fused with the aligned depth when both agree), moved to the current base frame
+  with the VIO increment since the image (latency compensation).
+- Filter (`mcl.py`, no ROS): Monte Carlo localization, 400 particles; each
+  observation is scored against the nearest landmark of its class (L/T/X may
+  stand in for each other at a penalty) with a uniform outlier term. Particles
+  are re-injected by sensor resetting (landmark - observation, keeping the
+  current heading) only when the best particle explains less than half of the
+  recent observations and there were at least five of them, so sparse false
+  detections (dribbling, AdultSize distances) do not throw the estimate away.
+  The reported pose stays on its cluster unless another one clearly dominates.
+- Field model (`field_model.py`): `config/field_kidsize.yaml` (default) or
+  `field_adultsize.yaml` (`field_config`), point-symmetric about the centre mark.
+  Field frame: centre mark, +x towards the opponent goal.
+- Output: `/localization/global_pose` (`PoseWithCovarianceStamped`, frame
+  `field`), `/localization/global_status` (JSON: status
+  `tracking/uncertain/ambiguous`, match rate, last feature age, counts per
+  class, update time), `/localization/field_features`, TF `field -> world`.
+- Start / reset: `initial_mode` `pose` (known placement), `own_half`
+  (half the particles around a kickoff placement facing the opponent goal,
+  half on the own-half touch-line re-entry points, plus a uniform share of the
+  own half), `candidates` or `field`; at run time `/localization/global_reset`
+  (`own_half`, `reentry`, `field` or `{"x":..,"y":..,"yaw":..}`) or `/initialpose`.
+  The own half is `own_goal_side` (-1: own goal at -x).
+- `base_height_m` is the base frame's height above the ground when standing
+  (0.63 m for the football-scene model) and `base_yaw_offset` the heading of
+  `base_frame` relative to the odometry child frame (+pi/2 there).
+
+In simulation: `scene:=field` draws a complete KidSize field (spawn = field
+(-2, 0) facing +x), `enable_field_loc:=true` starts the node (needs
+`enable_vio:=true` and the Isaac detections),
+`imu_yaw_drift_deg_min` adds a one-way IMU heading drift and `/sim/teleport`
+(`[dx, dy, dyaw]`, test only) carries the robot.
+
 ## Limits
 
 - The base→rig TF comes from the simulated camera pose; hardware needs it from
