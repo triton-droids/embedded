@@ -94,7 +94,7 @@ class ModeManagerNode(Node):
         defaults = MachineParams()
         machine_params = {name: getattr(defaults, name) for name in vars(defaults)}
         for name, value in machine_params.items():
-            if name != 'external_enable':
+            if name not in ('external_enable', 'wait_disable_before_enable'):
                 self.declare_parameter(name, value)
         node_params = {
             'dry_run': True,
@@ -116,6 +116,7 @@ class ModeManagerNode(Node):
         get = lambda name: self.get_parameter(name).value  # noqa: E731
         # external_enable: default true in dry run, where this node enables nothing itself.
         self.declare_parameter('external_enable', bool(get('dry_run')))
+        self.declare_parameter('wait_disable_before_enable', not bool(get('dry_run')))
         self.machine = ModeMachine(MachineParams(**{n: get(n) for n in machine_params}),
                                    request_prefix='mode_manager_' + uuid.uuid4().hex[:8])
         self.dry_run = bool(get('dry_run'))
@@ -154,7 +155,7 @@ class ModeManagerNode(Node):
 
         self.state_pub = self.create_publisher(String, '/mode_manager/state', LATCHED)
         self.kick_pub = self.create_publisher(String, '/walk/kick', 10)
-        self.cmd_vel_pub = (self.create_publisher(TwistStamped, self.cfg['cmd_vel_out_topic'], BEST_EFFORT)
+        self.cmd_vel_pub = (self.create_publisher(TwistStamped, self.cfg['cmd_vel_out_topic'], 2)
                             if self.cfg['gate_cmd_vel'] else None)
         self.command_client = self.create_client(SubmitAbstractCommand, '/control_core/submit_abstract_command')
         self.safety_reset_client = self.create_client(Trigger, '/safety/reset')

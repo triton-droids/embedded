@@ -79,11 +79,17 @@ public:
     }
     this->declare_parameter<double>("supervisor_warning_timeout_s", 2.5);
     this->declare_parameter<double>("supervisor_warning_startup_grace_s", 3.0);
+    this->declare_parameter<double>("feedback_freshness_s", 0.1);
+    this->declare_parameter<double>("lifecycle_timeout_s", 2.0);
     supervisor_timeout_s_ = this->get_parameter("supervisor_warning_timeout_s").as_double();
     supervisor_grace_s_ = this->get_parameter("supervisor_warning_startup_grace_s").as_double();
+    feedback_freshness_s_ = this->get_parameter("feedback_freshness_s").as_double();
+    lifecycle_timeout_s_ = this->get_parameter("lifecycle_timeout_s").as_double();
     if (!std::isfinite(supervisor_timeout_s_) || supervisor_timeout_s_ <= 0 ||
-        !std::isfinite(supervisor_grace_s_) || supervisor_grace_s_ < 0) {
-      throw std::invalid_argument("Supervisor warning timeout must be positive; grace nonnegative");
+        !std::isfinite(supervisor_grace_s_) || supervisor_grace_s_ < 0 ||
+        !std::isfinite(feedback_freshness_s_) || feedback_freshness_s_ <= 0 ||
+        !std::isfinite(lifecycle_timeout_s_) || lifecycle_timeout_s_ <= 0) {
+      throw std::invalid_argument("Supervisor warning, feedback freshness and lifecycle timeouts must be positive");
     }
     // Deployments pass the full registry order so a partial first feedback
     // message cannot silently shrink the controlled robot.
@@ -223,7 +229,7 @@ public:
           publish_status_message(rejected_status(*msg, reason));
         }
       });
-    feedback_timer_ = create_wall_timer(std::chrono::milliseconds(50),
+    feedback_timer_ = create_wall_timer(std::chrono::milliseconds(20),
       std::bind(&CppControlNode::poll_management_feedback, this));
     publish_action_status();
 
@@ -330,15 +336,22 @@ private:
       } else ++it;
     }
     if (!feedback_client_->service_is_ready()) return;
-    for (const auto& name : joint_order_) {
+    // Limit concurrent in-flight service requests below DDS KEEP_LAST(10) service queue depth.
+    constexpr size_t kMaxInFlightFeedback = 8;
+    const size_t n_joints = joint_order_.size();
+    const size_t start = feedback_cursor_;
+    for (size_t offset = 0; offset < n_joints && feedback_pending_.size() < kMaxInFlightFeedback; ++offset) {
+      const size_t idx = (start + offset) % n_joints;
+      const auto& name = joint_order_[idx];
       if (feedback_pending_.count(name)) continue;
+      feedback_cursor_ = (idx + 1) % n_joints;
       auto req = std::make_shared<FeedbackService::Request>(); req->joint_name = name;
       auto future = feedback_client_->async_send_request(req, [this, name](rclcpp::Client<FeedbackService>::SharedFuture result) {
         feedback_pending_.erase(name);
         try {
           const auto response = result.get(); const auto& f = response->feedback;
           const double age = (now() - rclcpp::Time(f.stamp)).seconds();
-          const double freshness = simulation_zero_ ? 0.2 : 0.1;
+          const double freshness = simulation_zero_ ? std::max(0.2, feedback_freshness_s_) : feedback_freshness_s_;
           if (!response->success || !f.available || !f.fresh || f.joint_name != name ||
               f.fault_bits || !std::isfinite(f.age_s) || f.age_s < 0 || f.age_s > freshness ||
               age < -future_tolerance_s_ || age > freshness || (f.status_mode != 0 && f.status_mode != 2)) {
@@ -348,7 +361,8 @@ private:
             std::chrono::duration_cast<Steady::duration>(std::chrono::duration<double>(freshness - std::max(age, f.age_s)))};
         } catch (const std::exception&) {enabled_evidence_.erase(name);}
       });
-      feedback_pending_[name] = {future.request_id, current + std::chrono::milliseconds(200)};
+      const auto pending_ms = std::max(200, static_cast<int>(std::ceil(feedback_freshness_s_ * 1000.0)));
+      feedback_pending_[name] = {future.request_id, current + std::chrono::milliseconds(pending_ms)};
     }
   }
   bool submit_action(const Action& action, std::string& reason) {
@@ -436,7 +450,8 @@ private:
     minimum_command_source_ = now().seconds();
     if (core_configured_) core_.configure(joint_order_);
     lifecycle_joints_ = selected; lifecycle_enable_ = enable; lifecycle_active_ = true;
-    lifecycle_deadline_ = Steady::now() + std::chrono::seconds(2);
+    lifecycle_deadline_ = Steady::now() + std::chrono::duration_cast<Steady::duration>(
+      std::chrono::duration<double>(lifecycle_timeout_s_));
     home_status_ = ActionStatus{}; home_status_valid_ = true;
     home_status_.request_id = action.request_id; home_status_.joint_name = action.joint_name;
     home_status_.stage = ActionStatus::WAITING_BACKEND;
@@ -1254,6 +1269,7 @@ private:
   double minimum_command_source_{0};
   Steady::time_point action_tick_{};
   int64_t backend_pending_id_{0};
+  size_t feedback_cursor_{0};
   std::unordered_map<std::string, std::pair<bool, Steady::time_point>> enabled_evidence_;
   std::unordered_map<std::string, std::pair<int64_t, Steady::time_point>> feedback_pending_;
   rclcpp::Client<BackendOperation>::SharedPtr backend_client_;
@@ -1285,7 +1301,8 @@ private:
   rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr supervisor_sub_;
   rclcpp::TimerBase::SharedPtr supervisor_warning_timer_;
   rclcpp::Clock warning_clock_{RCL_STEADY_TIME};
-  double supervisor_timeout_s_{0.5}, supervisor_grace_s_{3.0};
+  double supervisor_timeout_s_{2.5}, supervisor_grace_s_{3.0};
+  double feedback_freshness_s_{0.1}, lifecycle_timeout_s_{2.0};
   bool supervisor_seen_{false};
   double supervisor_source_stamp_{0};
   uint8_t supervisor_level_{0};

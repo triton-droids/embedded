@@ -43,6 +43,7 @@ class SimMotorBackendNode(Node):
         self.declare_parameter('publish_rate_hz', 50.0)
         self.declare_parameter('telemetry_rate_hz', 5.0)
         self.declare_parameter('monitor_rate_hz', 10.0)
+        self.declare_parameter('feedback_freshness_s', 0.1)
         self.declare_parameter('policy_commands_topic', '')
         self.declare_parameter('ambient_temperature_c', 28.0)
         # Placeholder thermal model: dT/dt = heating * tau^2 - (T - ambient) / time_constant.
@@ -50,6 +51,7 @@ class SimMotorBackendNode(Node):
         self.declare_parameter('cooling_time_constant_s', 300.0)
         self.world = world
         rate = float(self.get_parameter('publish_rate_hz').value)
+        self._feedback_freshness_s = max(0.01, float(self.get_parameter('feedback_freshness_s').value))
         self._ambient = float(self.get_parameter('ambient_temperature_c').value)
         self._heating = float(self.get_parameter('heating_c_per_nm2_s').value)
         self._cooling = float(self.get_parameter('cooling_time_constant_s').value)
@@ -251,7 +253,7 @@ class SimMotorBackendNode(Node):
             position, velocity, torque = raw['position'], raw['velocity'], raw['torque']
         feedback.available = True
         feedback.age_s = time.monotonic() - self._last_sample_mono
-        feedback.fresh = feedback.age_s <= 0.1
+        feedback.fresh = feedback.age_s <= self._feedback_freshness_s
         feedback.stamp = stamp
         feedback.position_rad = position
         feedback.velocity_radps = velocity

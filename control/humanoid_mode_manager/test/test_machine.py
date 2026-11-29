@@ -288,3 +288,27 @@ def test_supervisor_warning_blocks_enable_but_not_motion():
     assert 'supervisor' in r.m.reason
     r = standing()
     assert r.hold(1.0, supervisor_warn=True) == Mode.STAND
+
+
+def test_enable_waits_for_active_disable_to_finish():
+    r = Run()
+    assert r.step() == Mode.DISABLED
+    disable_id = r.submitted('disable')[0].request_id
+    r.m.request('enable')
+    assert r.step(command_stages={disable_id: 'waiting_backend'}) == Mode.DISABLED
+    assert 'disable' in r.m.reason
+    assert not r.submitted('enable')
+    assert r.step(command_stages={disable_id: 'completed'}) == Mode.ENABLING
+    assert r.submitted('enable')
+
+
+def test_live_enable_waits_for_unacknowledged_disable_ack():
+    r = Run(wait_disable_before_enable=True)
+    assert r.step() == Mode.DISABLED
+    disable_id = r.submitted('disable')[0].request_id
+    r.m.request('enable')
+    assert r.step() == Mode.DISABLED
+    assert 'disable' in r.m.reason
+    assert not r.submitted('enable')
+    assert r.step(command_stages={disable_id: 'completed'}) == Mode.ENABLING
+    assert r.submitted('enable')

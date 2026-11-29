@@ -25,6 +25,7 @@ from .states import ACTIVE_MODES, MOTION_ALLOWED, Mode, NavMode
 REQUESTS = frozenset({'enable', 'disable', 'reset', 'release', 'kick_left', 'kick_right', 'squat'})
 DONE_STAGES = frozenset({'completed'})
 FAILED_STAGES = frozenset({'failed', 'cancelled', 'rejected'})
+ACTIVE_STAGES = frozenset({'idle', 'decelerating', 'settling', 'waiting_backend', 'waiting_rebind', 'resuming'})
 
 
 @dataclass
@@ -58,6 +59,7 @@ class MachineParams:
                                         # DISABLED follows a gantry release straight to STAND.
     vo_lost_s: float = 0.5              # Localization: VO older than this is degraded.
     hold_after_s: float = 3.0           # Localization degraded this long -> NavMode.HOLD.
+    wait_disable_before_enable: bool = False  # Live mode: wait for DISABLE stage to settle before ENABLE.
 
 
 class ModeMachine:
@@ -82,6 +84,8 @@ class ModeMachine:
         self._requests: List[str] = []
         self._ids = (f'{request_prefix}_{n}' for n in itertools.count(1))
         self._pending_id: Optional[str] = None   # control_core request in ENABLING / HOMING.
+        self._disable_id: Optional[str] = None   # DISABLE submitted when entering DISABLED.
+        self._queued_enable = False
         self._after_damping = Mode.FAULT
         self._since: dict = {}                    # Condition name -> time it became true.
         self._last_cmd_vel_at: Optional[float] = None
@@ -141,6 +145,8 @@ class ModeMachine:
         self.history.append((round(obs.now, 3), self.mode.value, mode.value, why))
         self.previous, self.mode, self.reason, self.entered_at = self.mode, mode, why, obs.now
         self._since.clear()
+        self._disable_id = None
+        self._queued_enable = False
         self._on_enter(mode, obs, actions)
 
     def _elapsed(self, obs: Observation) -> float:
@@ -214,7 +220,7 @@ class ModeMachine:
     def _on_enter(self, mode: Mode, obs: Observation, actions: List[Action]) -> None:
         if mode == Mode.DISABLED:
             actions.append(SelectSource('none'))
-            self._submit('disable', actions)
+            self._disable_id = self._submit('disable', actions)
         elif mode == Mode.DAMPING:
             actions.append(Damp(self.p.damping_s))
         elif mode == Mode.FAULT:
@@ -270,6 +276,21 @@ class ModeMachine:
             self._go(Mode.GANTRY, obs, 'enabled externally', actions)
             return
         if 'enable' in requests:
+            self._queued_enable = True
+        if self._queued_enable:
+            stage = None if self._disable_id is None else obs.command_stages.get(self._disable_id)
+            waiting = (
+                self._disable_id is not None
+                and self._elapsed(obs) < self.p.command_timeout_s
+                and (
+                    stage in ACTIVE_STAGES
+                    or (self.p.wait_disable_before_enable and stage not in DONE_STAGES | FAILED_STAGES)
+                )
+            )
+            if waiting:
+                self.reason = 'waiting for disable to finish'
+                return
+            self._queued_enable = False
             # Same admission as cpp_control_node: no enable until safety reports healthy and cleared.
             if not obs.inputs_fresh or obs.estop is not False or obs.supervisor_warn or obs.supervisor_ok is not True:
                 self.reason = 'enable refused: inputs stale, estop or supervisor unhealthy/unseen'

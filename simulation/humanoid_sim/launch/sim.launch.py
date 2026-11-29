@@ -144,8 +144,11 @@ def simulation_and_stack(context):
     timeout_arg = arg('autostart_timeout_s').perform(context).strip()
     autostart_timeout = ((10.0 if enable_wbc or model_walk else 2.0) if timeout_arg == 'auto'
                          else float(timeout_arg))
+    rtf = max(0.01, float(arg('real_time_factor').perform(context)))
     if sim_time:  # A host-time wait: the slowed simulation needs proportionally longer.
-        autostart_timeout /= float(arg('real_time_factor').perform(context))
+        autostart_timeout /= rtf
+    sim_feedback_freshness = min(5.0, max(0.2, 0.2 / rtf))
+    sim_lifecycle_timeout = min(30.0, max(2.0, 2.0 / rtf))
     if minimal and connected:
         raise ValueError('Connected policy requires minimal:=false; cpp_control_node must remain in the command path')
     if minimal and flag(context, 'enable_vision'):
@@ -197,6 +200,7 @@ def simulation_and_stack(context):
                 'policy_commands_topic': '',
                 'gil_switch_interval_s': float(arg('gil_switch_interval_s').perform(context)),
                 'collection_output_dir': arg('collection_output_dir').perform(context),
+                **({'feedback_freshness_s': sim_feedback_freshness} if sim_time else {}),
                 'collection_seed': ParameterValue(arg('collection_seed'), value_type=int),
                 'collection_duration_s': ParameterValue(arg('collection_duration_s'), value_type=float),
                 'collection_profile': arg('collection_profile').perform(context),
@@ -275,8 +279,8 @@ def simulation_and_stack(context):
                     'control_rt_enabled': False,
                     **({'default_source': 'walk' if model_walk else 'policy',
                         'policy_topic': command_topic,
-                        'home_kp': 20.0,
-                        'home_kd': 1.0,
+                        'home_kp': 100.0 if arg('robot').perform(context) != 'legs' else 20.0,
+                        'home_kd': 2.0 if arg('robot').perform(context) != 'legs' else 1.0,
                         'home_limit_tolerance_rad': 0.01,
                         'home_disable_on_complete': False} if mode_manager_enabled else {}),
                     # Its command deadlines and state/supervisor freshness use the
@@ -285,6 +289,8 @@ def simulation_and_stack(context):
                         # /clock reaches this node later than the simulator stamps
                         # joint states (another process or host); allow 100 ms lead.
                         'clock_future_tolerance_s': 0.1,
+                        'feedback_freshness_s': sim_feedback_freshness,
+                        'lifecycle_timeout_s': sim_lifecycle_timeout,
                         'supervisor_warning_timeout_s': NO_TIMEOUT_S} if sim_time else {}),
                 }],
                 remappings=[('/desired_motor_subset', command_topic)]
@@ -367,6 +373,7 @@ def simulation_and_stack(context):
                                               'mode_manager.yaml']),
                         {'dry_run': dry_run, 'controller': 'walk' if model_walk else 'policy',
                          'gantry': 'sim',
+                         'gate_cmd_vel': flag(context, 'mode_manager_gate_cmd_vel'),
                          'use_fall_warning': flag(context, 'fall_predictor'),
                          'getup': ('walking_controller' if model_walk and flag(context, 'walk_fall_recovery')
                                    else 'none')}]))
@@ -613,6 +620,7 @@ def generate_launch_description():
          'config/motors_full_body.yaml, and controller:=model_walk controls all 18 motor joints)'),
         ('mode_manager', 'false', 'Start humanoid_mode_manager (robot mode state machine; see its README)'),
         ('mode_manager_dry_run', 'true', 'With mode_manager: publish the mode only, execute no action'),
+        ('mode_manager_gate_cmd_vel', 'false', 'With mode_manager: publish gated velocity on /mode_manager/cmd_vel'),
         ('auto_start', 'false',
          'Enable motors and release the gantry when the policy starts its reference motion'),
         ('release_delay_s', '0.1', 'With auto_start: delay from enable to gantry release'),
