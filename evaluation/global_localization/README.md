@@ -75,7 +75,7 @@
 下游在这段时间会拿到自信但错误的位姿。改进办法：
 - 用更短窗口的匹配率单独判断状态；
 - 或者估计在一次更新里跳动超过 1 m 时，先标记 `uncertain` 几秒。
-- （已在 `FieldMcl` 中按上述两条实现：`status_half_life_s = 0.75` 短窗口 `fast_match_rate` 与 `jump_uncertain_m = 1.0` 跳变锁存 `jump_uncertain_s = 2.0`，见单元测试 `test_kidnap_flags_uncertain_quickly`；上方闭环计时数值为修复前的历史日志记录。）
+- （已在 `FieldMcl` 中按上述两条实现：`status_half_life_s = 0.75` 短窗口 `fast_match_rate` 与 `jump_uncertain_m = 1.0` 跳变锁存 `jump_uncertain_s = 2.0`，见 `results/kidnap_fast/` 闭环复测与单元测试 `test_kidnap_flags_uncertain_quickly`：绑架期间 `global_status.log` 连续 5 条报 `uncertain`，收敛后恢复 `tracking`，`median = 0.039 m`、`p95 = 0.078 m`、`final = 0.012 m`、`truth_path_m = 49.049 m`，仅首次注入瞬态 0.1 s 出现 7.191 m 峰值；上方原表及文字保留修复前的 `kidnap` 历史基线记录。）
 
 ## 离线基准（真值特征模拟，无渲染）
 
