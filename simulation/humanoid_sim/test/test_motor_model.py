@@ -43,6 +43,14 @@ def test_torque_only_readiness_is_opt_in_and_still_expires():
     assert not bank.motion_ready(NOW_MONO)
 
 
+def test_damping_only_command_is_motion_ready():
+    bank = make_bank()
+    submit(bank, MODE_ENABLE)
+    submit(bank, MODE_MOTION, position=[0.], velocity=[0.], torque=[0.], kp=[0.], kd=[2.0])
+    assert bank.motion_ready(NOW_MONO)
+    assert bank.readiness_failure(NOW_MONO) == 'ready'
+
+
 def test_enable_is_idle_until_motion():
     bank = make_bank()
     submit(bank, MODE_ENABLE)

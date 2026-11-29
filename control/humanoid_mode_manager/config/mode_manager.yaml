@@ -1,5 +1,5 @@
 # humanoid_mode_manager defaults. Floats must stay floats (ROS parameter types are fixed).
-mode_manager:
+/**:
   ros__parameters:
     dry_run: true                 # Compute and publish the mode only; execute no action.
     rate_hz: 50.0

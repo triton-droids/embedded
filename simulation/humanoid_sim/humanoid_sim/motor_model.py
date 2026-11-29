@@ -169,7 +169,7 @@ class MotorBank:
         """Every joint has an enabled, unexpired closed-loop motion command."""
         return (not self.estop_active and bool(self._joints) and all(
             state.enabled and state.mode == MODE_MOTION and state.motion_received
-            and (state.kp > 0 or self.allow_torque_only_motion)
+            and (state.kp > 0 or state.kd > 0 or self.allow_torque_only_motion)
             and state.deadline > now_mono_s + min_remaining_s
             for state in self._joints.values()))
 
@@ -185,7 +185,7 @@ class MotorBank:
                 return f'command expired for {name}'
             if state.mode != MODE_MOTION or not state.motion_received:
                 return f'no motion command for {name}'
-            if state.kp <= 0 and not self.allow_torque_only_motion:
+            if state.kp <= 0 and state.kd <= 0 and not self.allow_torque_only_motion:
                 return f'zero motion gain for {name}'
         return 'ready'
 

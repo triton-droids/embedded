@@ -82,6 +82,9 @@ def test_enable_refused_while_estop_unknown():
     r.m.request('enable')
     assert r.step(estop=None) == Mode.DISABLED
     assert 'refused' in r.m.reason
+    r.m.request('enable')
+    assert r.step(supervisor_ok=None) == Mode.DISABLED
+    assert 'refused' in r.m.reason
 
 
 def test_enable_failure_damps_then_faults():

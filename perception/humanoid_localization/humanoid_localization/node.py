@@ -27,6 +27,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import Imu
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .fusion import FusionConfig, VioFusion, matrix_to_quat, quat_to_matrix, transform
@@ -68,6 +69,7 @@ class VioLocalizer(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.odom_pub = self.create_publisher(Odometry, p['odom_topic'], 2)
         self.status_pub = self.create_publisher(String, '/localization/status', 2)
+        self.create_service(Trigger, '/localization/reset', self._reset)
         self.create_subscription(Imu, p['imu_topic'], self._on_imu, qos_profile_sensor_data)
         self.create_subscription(Odometry, p['vo_topic'], self._on_vo, qos_profile_sensor_data)
         self.create_timer(1.0 / float(p['publish_rate_hz']), self._publish)
@@ -78,6 +80,22 @@ class VioLocalizer(Node):
         self.last_imu_stamp = None
         self.velocity = np.zeros(3)
         self._velocity_sample = None
+
+    def _reset(self, _request, response):
+        p = self.p
+        self.fusion = VioFusion(FusionConfig(
+            initial_position=(float(p['initial_x']), float(p['initial_y']), float(p['initial_z'])),
+            initial_yaw=float(p['initial_yaw']), max_speed_m_s=float(p['max_speed_m_s'])))
+        self.outcomes = {}
+        self.tf_failures = 0
+        self.last_vo_stamp = None
+        self.last_imu_stamp = None
+        self.velocity = np.zeros(3)
+        self._velocity_sample = None
+        self._publish_status()
+        response.success = True
+        response.message = 'Localization reset'
+        return response
 
     def _on_imu(self, msg: Imu):
         q = msg.orientation

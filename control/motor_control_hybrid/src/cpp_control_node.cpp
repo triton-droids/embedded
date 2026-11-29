@@ -8,6 +8,8 @@
 #include <motor_control_interfaces/srv/submit_abstract_command.hpp>
 #include <motor_control_interfaces/srv/execute_motor_operation.hpp>
 #include <motor_control_interfaces/srv/get_motor_feedback.hpp>
+#include <motor_control_interfaces/srv/select_control_source.hpp>
+#include <motor_control_interfaces/srv/damp_control.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -53,6 +55,28 @@ public:
     this->declare_parameter<double>("clock_future_tolerance_s", 0.01);
     this->declare_parameter<bool>("auto_append_new_joints", false);
     this->declare_parameter<double>("cmd_timeout_s", 0.5);
+    this->declare_parameter<std::string>("default_source", "default");
+    this->declare_parameter<std::string>("policy_topic", "/policy/desired_motor_subset");
+    this->declare_parameter<std::string>("walk_topic", "/walk/desired_motor_subset");
+    this->declare_parameter<std::string>("getup_topic", "/getup/desired_motor_subset");
+    this->declare_parameter<double>("damp_kd", 2.0);
+    this->declare_parameter<double>("damp_max_duration_s", 10.0);
+    active_source_ = this->get_parameter("default_source").as_string();
+    const auto valid_source = [](const std::string& source) {
+      return source == "default" || source == "policy" || source == "walk" ||
+        source == "getup" || source == "none";
+    };
+    if (!valid_source(active_source_)) {
+      throw std::invalid_argument("default_source must be default, policy, walk, getup or none");
+    }
+    damp_kd_ = this->get_parameter("damp_kd").as_double();
+    damp_max_duration_s_ = this->get_parameter("damp_max_duration_s").as_double();
+    if (!std::isfinite(damp_kd_) || damp_kd_ <= 0.0 || damp_kd_ > 50.0) {
+      throw std::invalid_argument("damp_kd must be finite and in (0, 50]");
+    }
+    if (!std::isfinite(damp_max_duration_s_) || damp_max_duration_s_ <= 0.0) {
+      throw std::invalid_argument("damp_max_duration_s must be finite and positive");
+    }
     this->declare_parameter<double>("supervisor_warning_timeout_s", 0.5);
     this->declare_parameter<double>("supervisor_warning_startup_grace_s", 3.0);
     supervisor_timeout_s_ = this->get_parameter("supervisor_warning_timeout_s").as_double();
@@ -107,6 +131,35 @@ public:
       std::bind(&CppControlNode::desired_velocity_callback, this, std::placeholders::_1)
     );
 
+    const auto source_qos = rclcpp::QoS(2).best_effort();
+    policy_motor_sub_ = this->create_subscription<motor_control_interfaces::msg::MotorCommand>(
+      this->get_parameter("policy_topic").as_string(), source_qos,
+      [this](motor_control_interfaces::msg::MotorCommand::SharedPtr msg) {
+        desired_motor_callback_for_source(msg, "policy");
+      });
+    walk_motor_sub_ = this->create_subscription<motor_control_interfaces::msg::MotorCommand>(
+      this->get_parameter("walk_topic").as_string(), source_qos,
+      [this](motor_control_interfaces::msg::MotorCommand::SharedPtr msg) {
+        desired_motor_callback_for_source(msg, "walk");
+      });
+    getup_motor_sub_ = this->create_subscription<motor_control_interfaces::msg::MotorCommand>(
+      this->get_parameter("getup_topic").as_string(), source_qos,
+      [this](motor_control_interfaces::msg::MotorCommand::SharedPtr msg) {
+        desired_motor_callback_for_source(msg, "getup");
+      });
+    select_source_service_ = this->create_service<motor_control_interfaces::srv::SelectControlSource>(
+      "/control_core/select_source",
+      [this](const motor_control_interfaces::srv::SelectControlSource::Request::SharedPtr req,
+             motor_control_interfaces::srv::SelectControlSource::Response::SharedPtr res) {
+        select_source(req, res);
+      });
+    damp_service_ = this->create_service<motor_control_interfaces::srv::DampControl>(
+      "/control_core/damp",
+      [this](const motor_control_interfaces::srv::DampControl::Request::SharedPtr req,
+             motor_control_interfaces::srv::DampControl::Response::SharedPtr res) {
+        damp(req, res);
+      });
+
     // Latched safety supervisor input. Transient local receives the latest
     // estop state even when this control node starts after the safety node.
     safety_estop_sub_ = this->create_subscription<std_msgs::msg::Bool>(
@@ -133,6 +186,16 @@ public:
     // Explicit commissioning switch; ordinary launch files leave this false.
     home_lower_ = declare_parameter<std::vector<double>>("home_joint_lower", std::vector<double>{});
     home_upper_ = declare_parameter<std::vector<double>>("home_joint_upper", std::vector<double>{});
+    home_kp_ = declare_parameter<double>("home_kp", 2.0);
+    home_kd_ = declare_parameter<double>("home_kd", 0.2);
+    home_limit_tolerance_ = declare_parameter<double>("home_limit_tolerance_rad", 0.0);
+    if (!std::isfinite(home_kp_) || home_kp_ < 0.0 || home_kp_ > 1000.0 ||
+        !std::isfinite(home_kd_) || home_kd_ < 0.0 || home_kd_ > 100.0 ||
+        !std::isfinite(home_limit_tolerance_) || home_limit_tolerance_ < 0.0 ||
+        home_limit_tolerance_ > 0.1) {
+      throw std::invalid_argument("HOME kp/kd/limit_tolerance parameters are invalid");
+    }
+    home_disable_on_complete_ = declare_parameter<bool>("home_disable_on_complete", true);
     simulation_zero_ = declare_parameter<bool>("simulation_zero_enabled", false);
     actions_enabled_ = declare_parameter<bool>("abstract_actions_enabled", false) || simulation_zero_;
     if (simulation_zero_) RCLCPP_WARN(get_logger(), "SIMULATION zero enabled: using only /simulation/motor_backend services");
@@ -206,6 +269,8 @@ private:
   using ActionService = motor_control_interfaces::srv::SubmitAbstractCommand;
   using BackendOperation = motor_control_interfaces::srv::ExecuteMotorOperation;
   using FeedbackService = motor_control_interfaces::srv::GetMotorFeedback;
+  using SelectSourceService = motor_control_interfaces::srv::SelectControlSource;
+  using DampService = motor_control_interfaces::srv::DampControl;
   using Steady = std::chrono::steady_clock;
 
   struct JointDataRT {
@@ -430,7 +495,8 @@ private:
       const auto& state = latest_state_map_.at(name);
       if (!std::isfinite(home_lower_[i]) || !std::isfinite(home_upper_[i]) ||
           home_lower_[i] > 0 || home_upper_[i] < 0 || home_lower_[i] >= home_upper_[i] ||
-          state.pos < home_lower_[i] || state.pos > home_upper_[i] || std::abs(state.vel) > 0.05) {
+          state.pos < home_lower_[i] - home_limit_tolerance_ ||
+          state.pos > home_upper_[i] + home_limit_tolerance_ || std::abs(state.vel) > 0.05) {
         reason = "Home needs settled joints and finite limits containing current positions and zero"; return false;
       }
     }
@@ -454,13 +520,16 @@ private:
     if (std::chrono::duration<double>(current - home_start_).count() > 30.0) {
       publish_disable_all(joint_order_); return;
     }
-    const double dt = std::min(0.05, std::chrono::duration<double>(current - home_tick_).count());
+    const double dt = std::max(0.0, std::min(0.05, std::chrono::duration<double>(current - home_tick_).count()));
     home_tick_ = current;
     bool settled = true;
+    home_feedforward_velocity_.clear();
     for (auto& item : home_targets_) {
       const auto& measured = state.at(item.first);
       if (std::abs(item.second - measured.pos) > 0.2) {publish_disable_all(joint_order_); return;}
-      item.second += std::clamp(-item.second, -0.1 * dt, 0.1 * dt);
+      const double step = std::clamp(-item.second, -0.1 * dt, 0.1 * dt);
+      item.second += step;
+      home_feedforward_velocity_[item.first] = (dt > 1e-6) ? (step / dt) : 0.0;
       settled = settled && std::abs(measured.pos) <= 0.01 && std::abs(measured.vel) <= 0.02 && std::abs(item.second) <= 1e-6;
     }
     if (!settled) home_settle_ = current;
@@ -468,15 +537,23 @@ private:
       home_active_ = false;
       minimum_command_source_ = now().seconds();
       home_status_.stage = ActionStatus::COMPLETED;
-      home_status_.message = "Verified current coordinate zero; outputs disabled";
-      publish_disable_all(joint_order_); publish_action_status(); return;
+      if (home_disable_on_complete_) {
+        home_status_.message = "Verified current coordinate zero; outputs disabled";
+        publish_disable_all(joint_order_);
+      } else {
+        for (const auto& item : home_targets_) idle_enabled_.insert(item.first);
+        home_status_.message = "Verified current coordinate zero; selected joints remain enabled";
+        publish_lifecycle(std::vector<std::string>(idle_enabled_.begin(), idle_enabled_.end()),
+                          motor_control_interfaces::msg::MotorCommand::MODE_MOTION);
+      }
+      publish_action_status(); return;
     }
     control_core::Output output; output.joint_name = joint_order_;
     for (const auto& name : joint_order_) {
       control_core::Command cmd; cmd.mode = control_core::Mode::Disable;
       if (home_targets_.count(name)) {
         cmd.mode = control_core::Mode::Position; cmd.position = home_targets_.at(name);
-        cmd.velocity = 0.1; cmd.kp = 2.0; cmd.kd = 0.2;
+        cmd.velocity = home_feedforward_velocity_.at(name); cmd.kp = home_kp_; cmd.kd = home_kd_;
       }
       output.commands.push_back(cmd);
     }
@@ -621,10 +698,88 @@ private:
     return true;
   }
 
+  void select_source(const SelectSourceService::Request::SharedPtr req,
+    SelectSourceService::Response::SharedPtr res)
+  {
+    static const std::vector<std::string> available{"default", "policy", "walk", "getup", "none"};
+    res->available_sources = available;
+    res->active_source = active_source_;
+    if (command_publish_fault_) {
+      res->success = false;
+      res->message = "Command publication fault latched; source unchanged";
+      return;
+    }
+    if (std::find(available.begin(), available.end(), req->source) == available.end()) {
+      res->success = false;
+      res->message = "Unknown control source: " + req->source;
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(cmd_mutex_);
+      desired_subset_.clear();
+      command_times_.clear();
+      has_cmd_ = false;
+      minimum_command_source_ = now().seconds();
+      active_source_ = req->source;
+      res->active_source = active_source_;
+    }
+    res->success = true;
+    res->message = "Control source selected: " + active_source_;
+  }
+
+  void damp(const DampService::Request::SharedPtr req, DampService::Response::SharedPtr res)
+  {
+    std::vector<std::string> joint_order;
+    std::unordered_map<std::string, JointDataRT> state;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      joint_order = joint_order_;
+      state = latest_state_map_;
+    }
+    std::string reason;
+    if (command_publish_fault_) reason = "Command publication fault latched";
+    else if (!core_configured_) reason = "Control core is not configured";
+    else if (safety_estop_active_.load()) reason = "Safety estop is active";
+    else if (!state_is_fresh(joint_order, state)) reason = "Joint feedback is stale or incomplete";
+    else if (zero_.blocks_normal()) reason = "A zero operation owns control";
+    else if (home_active_) reason = "Home owns control";
+    else if (lifecycle_active_) reason = "A lifecycle operation owns control";
+    else if (!std::isfinite(req->duration_s) || req->duration_s <= 0.0 ||
+             req->duration_s > damp_max_duration_s_) reason = "Invalid damping duration";
+    else if (!std::isfinite(req->kd) || req->kd > 50.0) reason = "Invalid damping kd";
+    if (!reason.empty()) {
+      res->accepted = false;
+      res->message = reason;
+      return;
+    }
+    idle_enabled_.clear();
+    {
+      std::lock_guard<std::mutex> lock(cmd_mutex_);
+      desired_subset_.clear();
+      command_times_.clear();
+      has_cmd_ = false;
+      minimum_command_source_ = now().seconds();
+    }
+    damp_active_ = true;
+    damp_use_sim_time_ = this->has_parameter("use_sim_time") && this->get_parameter("use_sim_time").as_bool();
+    damp_deadline_ = Steady::now() + std::chrono::duration_cast<Steady::duration>(
+      std::chrono::duration<double>(req->duration_s));
+    damp_ros_deadline_s_ = now().seconds() + req->duration_s + 0.25;
+    damp_current_kd_ = req->kd > 0.0 ? req->kd : damp_kd_;
+    res->accepted = true;
+    res->message = "Damping soft stop accepted";
+  }
+
   // Preferred: full per-joint MotorCommand subset
   void desired_motor_callback(const motor_control_interfaces::msg::MotorCommand::SharedPtr msg)
   {
-    if (!msg || msg->joint_name.empty() || command_publish_fault_) return;
+    desired_motor_callback_for_source(msg, "default");
+  }
+
+  void desired_motor_callback_for_source(
+    const motor_control_interfaces::msg::MotorCommand::SharedPtr msg, const std::string& source)
+  {
+    if (!msg || msg->joint_name.empty() || command_publish_fault_ || source != active_source_ || damp_active_) return;
     if (home_active_ || lifecycle_active_) {
       if (std::find(msg->mode.begin(), msg->mode.end(), motor_control_interfaces::msg::MotorCommand::MODE_DISABLE) != msg->mode.end())
         publish_disable_all(joint_order_);
@@ -648,6 +803,10 @@ private:
       timing = {now, now + cmd_timeout_s_, std::chrono::steady_clock::now() +
         std::chrono::duration_cast<std::chrono::steady_clock::duration>(
           std::chrono::duration<double>(cmd_timeout_s_))};
+    }
+    if (std::find(msg->mode.begin(), msg->mode.end(),
+        motor_control_interfaces::msg::MotorCommand::MODE_DISABLE) != msg->mode.end()) {
+      damp_active_ = false;
     }
     if (!disable_only && timing.source <= minimum_command_source_) return;
     if (diag_enabled_) {
@@ -744,9 +903,10 @@ private:
   // Backward-compatible: velocity subset via JointState
   void desired_velocity_callback(const sensor_msgs::msg::JointState::SharedPtr msg)
   {
-    if (!msg || msg->name.empty() || command_publish_fault_ || zero_.blocks_normal() || home_active_ || lifecycle_active_) return;
+    if (!msg || msg->name.empty() || command_publish_fault_ || zero_.blocks_normal() || home_active_ || lifecycle_active_ || damp_active_) return;
 
     std::lock_guard<std::mutex> lock(cmd_mutex_);
+    if (active_source_ != "default") return;
     CommandTime timing;
     if (!command_time(msg->header.stamp, builtin_interfaces::msg::Time{}, timing)) return;
     if (timing.source <= minimum_command_source_) return;
@@ -829,6 +989,30 @@ private:
     // Other joints' traffic cannot renew a missing joint's lifetime.
     if (!state_is_fresh(joint_order, state_map)) {
       publish_disable_all(joint_order);
+      return;
+    }
+
+    if (damp_active_) {
+      const bool expired = damp_use_sim_time_ ?
+        (now().seconds() >= damp_ros_deadline_s_) : (Steady::now() >= damp_deadline_);
+      if (expired) {
+        damp_active_ = false;
+        publish_disable_all(joint_order);
+        return;
+      }
+      motor_control_interfaces::msg::MotorCommand msg;
+      msg.header.stamp = now();
+      msg.valid_until = now() + rclcpp::Duration::from_seconds(
+        std::min(0.1, std::max(0.02, 2.0 / std::max(1.0, control_rate_hz_))));
+      msg.joint_name = joint_order;
+      msg.mode.assign(joint_order.size(), motor_control_interfaces::msg::MotorCommand::MODE_MOTION);
+      msg.position.assign(joint_order.size(), 0.0);
+      msg.velocity.assign(joint_order.size(), 0.0);
+      msg.acceleration.assign(joint_order.size(), 0.0);
+      msg.torque.assign(joint_order.size(), 0.0);
+      msg.kp.assign(joint_order.size(), 0.0);
+      msg.kd.assign(joint_order.size(), damp_current_kd_);
+      safely_publish_command(msg);
       return;
     }
 
@@ -1018,6 +1202,7 @@ private:
   {
     using MC = motor_control_interfaces::msg::MotorCommand;
 
+    damp_active_ = false;
     idle_enabled_.clear();
     if (lifecycle_active_) {
       lifecycle_active_ = false; home_status_.stage = ActionStatus::FAILED;
@@ -1057,9 +1242,10 @@ private:
   Steady::time_point lifecycle_deadline_;
   bool simulation_zero_{false};
   double simulated_zero_reply_stamp_{0};
-  bool home_active_{false}, home_status_valid_{false};
+  bool home_active_{false}, home_status_valid_{false}, home_disable_on_complete_{true};
+  double home_kp_{2.0}, home_kd_{0.2}, home_limit_tolerance_{0.0};
   ActionStatus home_status_;
-  std::unordered_map<std::string, double> home_targets_;
+  std::unordered_map<std::string, double> home_targets_, home_feedforward_velocity_;
   Steady::time_point home_start_, home_tick_, home_settle_;
   std::vector<double> home_lower_, home_upper_;
   control_core::ZeroOperation zero_;
@@ -1080,8 +1266,18 @@ private:
   // ROS2 interfaces
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr state_sub_;
   rclcpp::Subscription<motor_control_interfaces::msg::MotorCommand>::SharedPtr desired_motor_sub_;
+  rclcpp::Subscription<motor_control_interfaces::msg::MotorCommand>::SharedPtr policy_motor_sub_;
+  rclcpp::Subscription<motor_control_interfaces::msg::MotorCommand>::SharedPtr walk_motor_sub_;
+  rclcpp::Subscription<motor_control_interfaces::msg::MotorCommand>::SharedPtr getup_motor_sub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr desired_vel_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr safety_estop_sub_;
+  rclcpp::Service<SelectSourceService>::SharedPtr select_source_service_;
+  rclcpp::Service<DampService>::SharedPtr damp_service_;
+
+  std::string active_source_{"default"};
+  bool damp_active_{false}, damp_use_sim_time_{false};
+  double damp_kd_{2.0}, damp_max_duration_s_{10.0}, damp_current_kd_{2.0}, damp_ros_deadline_s_{0.0};
+  Steady::time_point damp_deadline_{};
 
   rclcpp::Publisher<motor_control_interfaces::msg::MotorCommand>::SharedPtr cmd_pub_;
   rclcpp::TimerBase::SharedPtr control_timer_;

@@ -38,6 +38,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float64, String
+from std_srvs.srv import Trigger
 
 from motor_control_interfaces.msg import MotorCommand
 
@@ -170,6 +171,7 @@ class WalkingControllerNode(Node):
             'recovery_sim_assist_walk_s': 0.0,
             'cmd_vel_rest_step_m': 0.005,
             'cmd_vel_rest_turn_rad': 0.01,
+            'walk_reset_service': '/walk/reset',
         }
         for key, value in defaults.items():
             self.declare_parameter(key, value)
@@ -185,6 +187,7 @@ class WalkingControllerNode(Node):
         # Fall recovery: mode 'walk' (the walking controller) or the planner's 'rise' / 'straight'.
         self.mode, self.recoveries, self.recovery_events = 'walk', 0, deque(maxlen=20)
         self.planner = None
+        self._planner_reset_lock = threading.Lock()
         if p['fall_recovery']:
             from .recovery import GetUpPlanner, RecoveryParams
             if not p['recovery_robot_xml']:
@@ -234,6 +237,7 @@ class WalkingControllerNode(Node):
                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.output = self.create_publisher(MotorCommand, p['output_topic'], stream)
         self.status_pub = self.create_publisher(String, '/walk/status', 2)
+        self.create_service(Trigger, p['walk_reset_service'], self._reset)
         # Stance foot at the start of each single-support phase (left_foot / right_foot), latched:
         # the swing foot clears the floor by only ~1 cm, so kinematics alone cannot tell (leg_odometry).
         self.stance_pub = self.create_publisher(
@@ -431,6 +435,35 @@ class WalkingControllerNode(Node):
         if self.estop and self.started:
             self._fail('Safety estop; restart the node after /sim/reset')
 
+    def _reset(self, _request, response):
+        if self.estop:
+            response.success = False
+            response.message = 'Cannot reset walking controller while /safety/estop is active'
+            return response
+        self._set_assist(False)
+        with self._planner_reset_lock:
+            self.fault = ''
+            self.started = False
+            self.mode = 'walk'
+            self._handoff = False
+            self._assist_off_at = None
+            self.inputs.clear()
+            self.cmd_vel = None
+            self._rest_since = None
+            self._last_sample = None
+            self.controller = self._make_controller(self._clamp(self.params['step_length_m']), 0.0)
+            if self.planner is not None:
+                self._plan_state = None
+                self._plan_event.clear()
+                self.planner.reset('rise', self.get_clock().now().nanoseconds * 1e-9, None)
+                for policy in self.phase_policies.values():
+                    policy.reset()
+                self._policy_q = None
+        self._publish_status()
+        response.success = True
+        response.message = 'Walking controller fault cleared'
+        return response
+
     def _fail(self, reason):
         self._set_assist(False)
         if self.fault:
@@ -614,22 +647,25 @@ class WalkingControllerNode(Node):
     def _plan_loop(self):
         """Planner thread: one plan per newest sample while recovering (MuJoCo rollouts release the GIL)."""
         while rclpy.ok():
-            if not self._plan_event.wait(0.5) or self.mode == 'walk' or self.fault:
+            if not self._plan_event.wait(0.5):
                 continue
             self._plan_event.clear()
-            stamp, pose, twist, joints, forces = self._plan_state
-            joint_q = ordered(joints.name, joints.position, self.names)
             try:
-                self.planner.set_state(
-                    [pose.position.x, pose.position.y, pose.position.z],
-                    [pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z],
-                    [twist.linear.x, twist.linear.y, twist.linear.z],
-                    [twist.angular.x, twist.angular.y, twist.angular.z],
-                    joint_q, ordered(joints.name, joints.velocity, self.names))
-                if self.mode in self.phase_policies:
-                    transition = self.planner.check(stamp, forces)
-                else:
-                    transition = self.planner.plan(stamp, forces)
+                with self._planner_reset_lock:
+                    if self.mode == 'walk' or self.fault or self._plan_state is None:
+                        continue
+                    stamp, pose, twist, joints, forces = self._plan_state
+                    joint_q = ordered(joints.name, joints.position, self.names)
+                    self.planner.set_state(
+                        [pose.position.x, pose.position.y, pose.position.z],
+                        [pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z],
+                        [twist.linear.x, twist.linear.y, twist.linear.z],
+                        [twist.angular.x, twist.angular.y, twist.angular.z],
+                        joint_q, ordered(joints.name, joints.velocity, self.names))
+                    if self.mode in self.phase_policies:
+                        transition = self.planner.check(stamp, forces)
+                    else:
+                        transition = self.planner.plan(stamp, forces)
             except Exception as error:  # noqa: BLE001 - report and stop the robot, never hang
                 self._fail(f'Recovery planner failed: {error!r}')
                 continue

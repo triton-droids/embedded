@@ -270,9 +270,9 @@ class ModeMachine:
             self._go(Mode.GANTRY, obs, 'enabled externally', actions)
             return
         if 'enable' in requests:
-            # Same admission as cpp_control_node: no enable while a safety check is not clear.
-            if not obs.inputs_fresh or obs.estop is not False or obs.supervisor_warn:
-                self.reason = 'enable refused: inputs stale, estop or supervisor warning'
+            # Same admission as cpp_control_node: no enable until safety reports healthy and cleared.
+            if not obs.inputs_fresh or obs.estop is not False or obs.supervisor_warn or obs.supervisor_ok is not True:
+                self.reason = 'enable refused: inputs stale, estop or supervisor unhealthy/unseen'
                 return
             self._go(Mode.ENABLING, obs, 'enable requested', actions)
 

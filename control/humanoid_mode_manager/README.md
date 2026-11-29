@@ -1,8 +1,8 @@
 # humanoid_mode_manager
 
-**Status: placeholder.** The state machine and its ROS wrapper exist and are unit tested, but the node runs
-in `dry_run` by default: it computes and publishes the robot mode and logs the actions it would take, and
-executes none of them. Several actions have no ROS interface yet (see [Missing interfaces](#missing-interfaces)).
+**Status: implemented, dry-run by default.** The state machine, ROS wrapper, and its four required runtime
+interfaces are implemented and unit tested. The node still runs in `dry_run` by default: it computes and
+publishes the robot mode and logs the actions it would take, but executes none of them until explicitly enabled.
 Validated as a dry run in simulation only (see [docs/testing.md](docs/testing.md)); not run on hardware.
 
 ## Where things are
@@ -73,7 +73,7 @@ it is published only, nothing acts on it yet.
 | out | `/mode_manager/state` | `std_msgs/String` JSON (latched): mode, reason, history, actions |
 | out | `/mode_manager/cmd_vel` | `geometry_msgs/TwistStamped` (with `gate_cmd_vel`; zero outside `stand`/`walk`) |
 | out | `/walk/kick` | `std_msgs/String` |
-| client | `/control_core/submit_abstract_command`, `/safety/reset`, `/policy/switch_model` | |
+| client | `/control_core/submit_abstract_command`, `/control_core/select_source`, `/control_core/damp`, `/walk/reset`, `/localization/reset`, `/safety/reset`, `/policy/switch_model` | |
 
 External enable: with `external_enable` (default: same as `dry_run`) another node enables the motors
 (`sim_autostart`), and the first `disabled` follows the gantry release straight to `gantry` / `stand`.
@@ -89,14 +89,17 @@ ros2 service call /mode_manager/enable std_srvs/srv/Trigger
 
 `mode_manager_dry_run:=false` lets it enable the motors itself, so `auto_start` must stay false.
 
-## Missing interfaces
+## Runtime action interfaces
 
-| Action | Needed |
+| Action | Interface |
 |---|---|
-| `SelectSource` | `cpp_control_node` subscribes one `/desired_motor_subset` chosen by a launch remap; it needs several sources and a select service. |
-| `Damp` | A damping-only command path (kp 0, kd only) through `cpp_control_node`. |
-| `ResetController` | `walking_controller` latches faults until restarted; needs a `/walk/reset` service. |
-| `ResetLocalization` | `vio_localizer` has no reset; needs `/localization/reset`. |
+| `SelectSource` | `/control_core/select_source` (`motor_control_interfaces/SelectControlSource`); `cpp_control_node` subscribes the policy, walk, and get-up command topics and forwards only the selected source. |
+| `Damp` | `/control_core/damp` (`motor_control_interfaces/DampControl`); `cpp_control_node` owns the output during the bounded damping interval, while estop and feedback watchdogs remain higher priority. |
+| `ResetController` | `/walk/reset` (`std_srvs/Trigger`); clears the walking controller fault only while estop is released. |
+| `ResetLocalization` | `/localization/reset` (`std_srvs/Trigger`); reinitializes VIO fusion and its accumulated status. |
+
+These calls are made only with `dry_run:=false`. The default remains `dry_run:=true`, so the mode manager
+logs them without changing controller or motor state.
 
 `SwitchModel` calls `/policy/switch_model` (tracking_policy_node) and can select only models preloaded with
 `model_paths` (`sim.launch.py model_paths:=...`). The fall warning (`/safety/fall_warning`, `use_fall_warning`)

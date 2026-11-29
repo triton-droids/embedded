@@ -105,6 +105,7 @@ def simulation_and_stack(context):
                      else '/wbc/desired_motor_subset' if enable_wbc and not wbc_bypass
                      else '/policy/desired_motor_subset')
     minimal = flag(context, 'minimal')
+    mode_manager_enabled = flag(context, 'mode_manager')
 
     def auto(name, default):
         """'auto' (the default) keeps the original PD/WBC-specific choice."""
@@ -271,6 +272,12 @@ def simulation_and_stack(context):
                     'control_rate_hz': float(arg('wbc_command_rate_hz').perform(context) if enable_wbc else control_rate),
                     'cmd_timeout_s': float(arg('cmd_timeout_s').perform(context)),
                     'control_rt_enabled': False,
+                    **({'default_source': 'walk' if model_walk else 'policy',
+                        'policy_topic': command_topic,
+                        'home_kp': 20.0,
+                        'home_kd': 1.0,
+                        'home_limit_tolerance_rad': 0.01,
+                        'home_disable_on_complete': False} if mode_manager_enabled else {}),
                     # Its command deadlines and state/supervisor freshness use the
                     # host steady clock, which a slowed simulation lags.
                     **({'cmd_timeout_s': NO_TIMEOUT_S, 'state_timeout_s': NO_TIMEOUT_S,
@@ -280,7 +287,7 @@ def simulation_and_stack(context):
                         'supervisor_warning_timeout_s': NO_TIMEOUT_S} if sim_time else {}),
                 }],
                 remappings=[('/desired_motor_subset', command_topic)]
-                if connected else [],
+                if connected and not mode_manager_enabled else [],
             ),
         ]
     if flag(context, 'enable_policy') and not model_walk:
@@ -347,12 +354,13 @@ def simulation_and_stack(context):
                          # Input freshness, command lifetime and the cycle-time fault.
                          **({'input_timeout_s': NO_TIMEOUT_S, 'output_lifetime_s': NO_TIMEOUT_S,
                              'max_cycle_s': NO_TIMEOUT_S} if sim_time else {})}]))
-    if flag(context, 'mode_manager'):
+    if mode_manager_enabled:
         dry_run = flag(context, 'mode_manager_dry_run')
         if not dry_run and flag(context, 'auto_start'):
             raise ValueError('mode_manager_dry_run:=false enables the motors itself; use auto_start:=false')
         stack.append(Node(
-            package='humanoid_mode_manager', executable='mode_manager', output='screen',
+            package='humanoid_mode_manager', executable='mode_manager', name='mode_manager',
+            output='screen',
             ros_arguments=['--log-level', arg('log_level')],
             parameters=[PathJoinSubstitution([FindPackageShare('humanoid_mode_manager'), 'config',
                                               'mode_manager.yaml']),

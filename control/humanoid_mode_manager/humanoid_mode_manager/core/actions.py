@@ -16,7 +16,7 @@ class SubmitCommand:
 class SelectSource:
     """Which controller cpp_control_node forwards: 'policy', 'walk', 'getup' or 'none'.
 
-    Placeholder: cpp_control_node has no runtime source selection yet (the source is a launch remap).
+    Implemented by cpp_control_node's /control_core/select_source service.
     """
     source: str
 
@@ -30,7 +30,7 @@ class SwitchModel:
 
 @dataclass(frozen=True)
 class Damp:
-    """Soft stop: damping-only command on every joint. Placeholder: no damping command path yet."""
+    """Soft stop through cpp_control_node's /control_core/damp service."""
     duration_s: float
 
 
@@ -42,7 +42,7 @@ class Kick:
 
 @dataclass(frozen=True)
 class ResetController:
-    """Clear the active controller's latched fault. Placeholder: walking_controller has no reset service."""
+    """Clear the walking controller's latched fault through /walk/reset."""
     source: str
 
 
@@ -53,7 +53,7 @@ class ResetSafety:
 
 @dataclass(frozen=True)
 class ResetLocalization:
-    """Re-initialize localization after a fall. Placeholder: vio_localizer has no reset service."""
+    """Re-initialize localization after a fall through /localization/reset."""
 
 
 Action = (SubmitCommand | SelectSource | SwitchModel | Damp | Kick

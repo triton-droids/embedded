@@ -1,4 +1,4 @@
-"""ROS wrapper of the mode machine (machine.py). Placeholder: dry_run by default.
+"""ROS wrapper of the mode machine (machine.py). Safe dry_run by default.
 
 Inputs
   /safety/estop                         std_msgs/Bool (reliable, transient local)
@@ -23,11 +23,14 @@ Outputs
   /control_core/submit_abstract_command ENABLE / DISABLE / HOME
   /safety/reset                         std_srvs/Trigger
   /policy/switch_model                  SwitchPolicyModel (only where the interface is built)
+  /control_core/select_source             SelectControlSource
+  /control_core/damp                      DampControl
+  walk_reset_service                      std_srvs/Trigger
+  localization_reset_service              std_srvs/Trigger
 
 With dry_run (the default) the node computes and publishes the mode but executes no action
 that reaches the motors or other nodes' state: every action is logged and listed in the
-state JSON. Actions whose ROS interface does not exist yet (source selection, damping,
-controller and localization reset) are logged as placeholders even with dry_run false.
+state JSON. With dry_run false, actions are dispatched through the ROS interfaces above.
 """
 from __future__ import annotations
 
@@ -54,6 +57,11 @@ try:  # SwitchPolicyModel; absent where motor_control_interfaces predates the mo
     from motor_control_interfaces.srv import SwitchPolicyModel
 except ImportError:  # pragma: no cover - depends on the built interfaces
     SwitchPolicyModel = None
+
+try:  # Safe source-tree fallback until generated interfaces have been built.
+    from motor_control_interfaces.srv import DampControl, SelectControlSource
+except ImportError:  # pragma: no cover - depends on the built interfaces
+    DampControl = SelectControlSource = None
 
 from ..core.actions import (Damp, Kick, ResetController, ResetLocalization, ResetSafety, SelectSource,
                       SubmitCommand, SwitchModel)
@@ -100,8 +108,8 @@ class ModeManagerNode(Node):
             'cmd_vel_in_topic': '/ball_chase/cmd_vel',
             'cmd_vel_out_topic': '/mode_manager/cmd_vel',
             'gate_cmd_vel': False,
-            'walk_reset_service': '/walk/reset',              # Placeholder: not implemented yet.
-            'localization_reset_service': '/localization/reset',  # Placeholder: not implemented yet.
+            'walk_reset_service': '/walk/reset',
+            'localization_reset_service': '/localization/reset',
         }
         for name, value in node_params.items():
             self.declare_parameter(name, value)
@@ -152,6 +160,10 @@ class ModeManagerNode(Node):
         self.safety_reset_client = self.create_client(Trigger, '/safety/reset')
         self.walk_reset_client = self.create_client(Trigger, self.cfg['walk_reset_service'])
         self.localization_reset_client = self.create_client(Trigger, self.cfg['localization_reset_service'])
+        self.select_source_client = (self.create_client(SelectControlSource, '/control_core/select_source')
+                                     if SelectControlSource is not None else None)
+        self.damp_client = (self.create_client(DampControl, '/control_core/damp')
+                            if DampControl is not None else None)
         self.switch_client = (self.create_client(SwitchPolicyModel, '/policy/switch_model')
                               if SwitchPolicyModel is not None else None)
 
@@ -228,6 +240,12 @@ class ModeManagerNode(Node):
         checks = {'joint_states': fresh(self.joints_at, self.cfg['joint_timeout_s']),
                   'imu': fresh(self.imu_at, self.cfg['imu_timeout_s']),
                   'controller_status': fresh(self.status_at, self.cfg['status_timeout_s'])}
+        if not self.dry_run and self.machine.mode.value == 'boot':
+            checks['control_core'] = (
+                self.command_client.service_is_ready()
+                and (self.select_source_client is None or self.select_source_client.service_is_ready())
+                and (self.damp_client is None or self.damp_client.service_is_ready())
+            )
         stale = tuple(name for name, ok in checks.items() if not ok)
         moving = False
         if self.cmd_vel is not None and fresh(self.cmd_vel_at, self.cfg['cmd_vel_timeout_s']):
@@ -271,14 +289,22 @@ class ModeManagerNode(Node):
         if self.dry_run:
             self._log_action('dry run', action)
             return
-        if isinstance(action, (SelectSource, Damp)) or (
-                isinstance(action, SwitchModel) and self.switch_client is None):
-            # No ROS interface yet (cpp_control_node source selection, damping command, model switch).
-            self._log_action('placeholder', action)
+        if ((isinstance(action, SelectSource) and self.select_source_client is None) or
+                (isinstance(action, Damp) and self.damp_client is None) or
+                (isinstance(action, SwitchModel) and self.switch_client is None)):
+            self._log_action('interface unavailable', action)
             return
         self._log_action('sent', action)
         if isinstance(action, SubmitCommand):
             self._submit(action)
+        elif isinstance(action, SelectSource):
+            request = SelectControlSource.Request()
+            request.source = action.source
+            self._call(self.select_source_client, '/control_core/select_source', request)
+        elif isinstance(action, Damp):
+            request = DampControl.Request()
+            request.duration_s, request.kd = action.duration_s, 0.0
+            self._call(self.damp_client, '/control_core/damp', request)
         elif isinstance(action, Kick):
             self.kick_pub.publish(String(data=action.foot))
         elif isinstance(action, ResetSafety):
@@ -316,6 +342,9 @@ class ModeManagerNode(Node):
                 return
             ok = getattr(result, 'success', getattr(result, 'accepted', True))
             if not ok:
+                status = getattr(result, 'status', None)
+                if status is not None and getattr(status, 'request_id', ''):
+                    self._on_command_status(status)
                 self.get_logger().warn(f'{name} refused: {getattr(result, "message", "")}')
         client.call_async(request).add_done_callback(done)
 
@@ -323,6 +352,8 @@ class ModeManagerNode(Node):
     def _publish_state(self):
         state = self.machine.status()
         state.update({'dry_run': self.dry_run, 'estop': self.estop,
+                      'supervisor_ok': self.supervisor[0],
+                      'supervisor_warn': self.supervisor[2],
                       'tilt_rad': None if self.tilt is None else round(self.tilt, 3),
                       'actions': list(self.executed)})
         self.state_pub.publish(String(data=json.dumps(state, default=str)))

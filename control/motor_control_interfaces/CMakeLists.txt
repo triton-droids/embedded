@@ -21,6 +21,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/ExecuteMotorOperation.srv"
   "srv/SubmitAbstractCommand.srv"
   "srv/SwitchPolicyModel.srv"
+  "srv/SelectControlSource.srv"
+  "srv/DampControl.srv"
   DEPENDENCIES std_msgs builtin_interfaces
 )
 

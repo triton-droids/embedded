@@ -249,6 +249,65 @@ struct CppControlNodeTestPeer {
     EXPECT_FALSE(node.has_cmd_);
   }
 
+  static CppControlNode::SelectSourceService::Response::SharedPtr select_source(CppControlNode& node,
+    const std::string& source) {
+    auto req = std::make_shared<CppControlNode::SelectSourceService::Request>(); req->source = source;
+    auto res = std::make_shared<CppControlNode::SelectSourceService::Response>(); node.select_source(req, res); return res;
+  }
+  static CppControlNode::DampService::Response::SharedPtr damp(CppControlNode& node, double duration, double kd) {
+    auto req = std::make_shared<CppControlNode::DampService::Request>(); req->duration_s = duration; req->kd = kd;
+    auto res = std::make_shared<CppControlNode::DampService::Response>(); node.damp(req, res); return res;
+  }
+  static void source_command(CppControlNode& node, const std::string& source,
+    const std::string& name = "a") {
+    auto msg = std::make_shared<motor_control_interfaces::msg::MotorCommand>();
+    msg->header.stamp = node.now();
+    msg->valid_until = node.now() + rclcpp::Duration::from_seconds(0.1);
+    msg->joint_name = {name}; msg->mode = {motor_control_interfaces::msg::MotorCommand::MODE_MOTION};
+    node.desired_motor_callback_for_source(msg, source);
+  }
+  static void select_source_checks(CppControlNode& node) {
+    observe(node, {"a", "b"}); command(node, "a", 0.0);
+    ASSERT_TRUE(node.has_cmd_);
+    node.idle_enabled_.insert("b");
+    auto selected = select_source(node, "policy");
+    ASSERT_TRUE(selected->success); EXPECT_EQ(selected->active_source, "policy");
+    EXPECT_EQ(selected->available_sources.size(), 5u);
+    EXPECT_FALSE(node.has_cmd_); EXPECT_TRUE(node.desired_subset_.empty());
+    EXPECT_EQ(node.idle_enabled_.count("b"), 1u);  // Switching owners must not disable held motors.
+    command(node, "a", 0.0); EXPECT_FALSE(node.has_cmd_);  // Legacy path is default-only.
+    source_command(node, "walk"); EXPECT_FALSE(node.has_cmd_);
+    source_command(node, "policy"); EXPECT_TRUE(node.has_cmd_);
+    selected = select_source(node, "none"); ASSERT_TRUE(selected->success);
+    source_command(node, "policy"); command(node, "a", 0.0); EXPECT_FALSE(node.has_cmd_);
+    auto unknown = select_source(node, "bogus");
+    EXPECT_FALSE(unknown->success); EXPECT_EQ(unknown->active_source, "none");
+    node.command_publish_fault_ = true;
+    auto faulted = select_source(node, "default");
+    EXPECT_FALSE(faulted->success); EXPECT_EQ(faulted->active_source, "none");
+  }
+  static void damp_admission_checks(CppControlNode& node) {
+    observe(node, {"a", "b"}); node.safety_estop_active_.store(false);
+    EXPECT_FALSE(damp(node, 0.0, 1.0)->accepted);
+    EXPECT_FALSE(damp(node, std::numeric_limits<double>::quiet_NaN(), 1.0)->accepted);
+    EXPECT_FALSE(damp(node, node.damp_max_duration_s_ + 0.1, 1.0)->accepted);
+    EXPECT_FALSE(damp(node, 0.1, std::numeric_limits<double>::quiet_NaN())->accepted);
+    EXPECT_FALSE(damp(node, 0.1, 50.1)->accepted);
+    command(node, "a", 0.0); node.idle_enabled_.insert("b");
+    auto accepted = damp(node, 0.1, 0.0);
+    ASSERT_TRUE(accepted->accepted) << accepted->message;
+    EXPECT_TRUE(node.damp_active_); EXPECT_DOUBLE_EQ(node.damp_current_kd_, node.damp_kd_);
+    EXPECT_TRUE(node.idle_enabled_.empty()); EXPECT_FALSE(node.has_cmd_);
+    EXPECT_TRUE(node.desired_subset_.empty()); EXPECT_TRUE(node.command_times_.empty());
+  }
+  static bool damp_active(const CppControlNode& node) {return node.damp_active_;}
+  static void expire_damp(CppControlNode& node) {node.damp_deadline_ = CppControlNode::Steady::now();}
+  static void run_loop(CppControlNode& node) {node.control_loop();}
+  static void set_estop(CppControlNode& node, bool active) {
+    auto msg = std::make_shared<std_msgs::msg::Bool>(); msg->data = active;
+    node.safety_estop_callback(msg);
+  }
+
 };
 
 class CppStateWatchdogTest : public ::testing::Test {
@@ -424,4 +483,53 @@ TEST_F(CppStateWatchdogTest, HomeUsesCurrentZeroAndHonorsOwnershipLimitsAndWatch
 TEST_F(CppStateWatchdogTest, LifecycleVerifiesFeedbackAndDisableWorksOffline) {
   auto node = std::make_shared<CppControlNode>();
   CppControlNodeTestPeer::lifecycle_checks(*node);
+}
+
+
+class RecordingPublisherNode : public CppControlNode {
+public:
+  std::vector<motor_control_interfaces::msg::MotorCommand> attempts;
+protected:
+  void write_motor_command(const motor_control_interfaces::msg::MotorCommand& msg) override {
+    attempts.push_back(msg);
+  }
+};
+
+TEST_F(CppStateWatchdogTest, SelectSourceFiltersInputsAndPreservesIdleEnable) {
+  CppControlNode node;
+  CppControlNodeTestPeer::select_source_checks(node);
+}
+
+TEST_F(CppStateWatchdogTest, DampValidatesRequestsPublishesDampingAndDisablesAtDeadline) {
+  RecordingPublisherNode node;
+  CppControlNodeTestPeer::damp_admission_checks(node);
+  CppControlNodeTestPeer::run_loop(node);
+  ASSERT_FALSE(node.attempts.empty());
+  const auto& damping = node.attempts.back();
+  EXPECT_EQ(damping.mode.size(), 2u);
+  EXPECT_TRUE(std::all_of(damping.mode.begin(), damping.mode.end(), [](uint8_t mode) {
+    return mode == motor_control_interfaces::msg::MotorCommand::MODE_MOTION;
+  }));
+  EXPECT_EQ(damping.kp, std::vector<double>({0.0, 0.0}));
+  EXPECT_EQ(damping.kd, std::vector<double>({2.0, 2.0}));
+  CppControlNodeTestPeer::expire_damp(node); CppControlNodeTestPeer::run_loop(node);
+  EXPECT_FALSE(CppControlNodeTestPeer::damp_active(node));
+  ASSERT_FALSE(node.attempts.back().mode.empty());
+  EXPECT_EQ(node.attempts.back().mode[0], motor_control_interfaces::msg::MotorCommand::MODE_DISABLE);
+}
+
+TEST_F(CppStateWatchdogTest, DampYieldsImmediatelyToEstopAndStaleFeedback) {
+  RecordingPublisherNode node;
+  CppControlNodeTestPeer::damp_admission_checks(node);
+  CppControlNodeTestPeer::set_estop(node, true); CppControlNodeTestPeer::run_loop(node);
+  EXPECT_FALSE(CppControlNodeTestPeer::damp_active(node));
+  ASSERT_FALSE(node.attempts.empty());
+  EXPECT_EQ(node.attempts.back().mode[0], motor_control_interfaces::msg::MotorCommand::MODE_DISABLE);
+
+  CppControlNodeTestPeer::set_estop(node, false);
+  CppControlNodeTestPeer::observe(node, {"a", "b"});
+  ASSERT_TRUE(CppControlNodeTestPeer::damp(node, 0.1, 3.0)->accepted);
+  CppControlNodeTestPeer::expire(node, "a"); CppControlNodeTestPeer::run_loop(node);
+  EXPECT_FALSE(CppControlNodeTestPeer::damp_active(node));
+  EXPECT_EQ(node.attempts.back().mode[0], motor_control_interfaces::msg::MotorCommand::MODE_DISABLE);
 }
