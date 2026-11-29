@@ -1,4 +1,5 @@
 import math
+import pytest
 
 import numpy as np
 
@@ -47,3 +48,11 @@ def test_sine_heading_error_keeps_tilt():
     tilt_in, tilt_out = _tilt(q), _tilt(out)
     assert math.isclose(tilt_in[2], tilt_out[2], abs_tol=1e-12)  # Gravity direction unchanged.
     assert math.isclose(np.linalg.norm(out), 1.0, abs_tol=1e-12)
+
+
+def test_one_way_drift_grows_linearly():
+    err = _YawError(_Node(yaw_drift_deg_per_min=2.0))
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    err.apply(q, 0)
+    assert math.degrees(_yaw(err.apply(q, 60_000_000_000))) == pytest.approx(2.0, abs=1e-9)
+    assert math.degrees(_yaw(err.apply(q, 150_000_000_000))) == pytest.approx(5.0, abs=1e-9)

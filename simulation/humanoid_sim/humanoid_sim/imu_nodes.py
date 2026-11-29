@@ -154,8 +154,9 @@ class _YawError:
     """Periodic heading error of the Game Rotation Vector (no magnetometer).
 
     The published attitude is the true one turned about world z by
-    ``amplitude * sin(2*pi*t / period)``, t from the first sample. Roll, pitch,
-    gyro and accelerometer are unchanged. Amplitude 0 (default) disables it.
+    ``amplitude * sin(2*pi*t / period) + drift * t``, t from the first sample (the
+    drift term is a one-way heading drift, ``yaw_drift_deg_per_min``). Roll, pitch,
+    gyro and accelerometer are unchanged. Both 0 (default) disable it.
     """
 
     def __init__(self, node: Node) -> None:
@@ -163,17 +164,20 @@ class _YawError:
         node.declare_parameter('yaw_error_period_s', 60.0)
         self.amplitude = math.radians(float(node.get_parameter('yaw_error_amplitude_deg').value))
         self.period = float(node.get_parameter('yaw_error_period_s').value)
+        node.declare_parameter('yaw_drift_deg_per_min', 0.0)
+        self.drift = math.radians(float(node.get_parameter('yaw_drift_deg_per_min').value)) / 60.0
         if self.amplitude != 0.0 and not self.period > 0.0:
             raise ValueError('yaw_error_period_s must be positive')
         self._start_ns = None
 
     def error_rad(self, stamp_ns: int) -> float:
-        if self.amplitude == 0.0:
+        if self.amplitude == 0.0 and self.drift == 0.0:
             return 0.0
         if self._start_ns is None:
             self._start_ns = stamp_ns
         t = (stamp_ns - self._start_ns) * 1e-9
-        return self.amplitude * math.sin(2.0 * math.pi * t / self.period)
+        periodic = self.amplitude * math.sin(2.0 * math.pi * t / self.period) if self.amplitude else 0.0
+        return periodic + self.drift * t
 
     def apply(self, quat_wxyz, stamp_ns: int) -> np.ndarray:
         q = np.asarray(quat_wxyz, dtype=float)

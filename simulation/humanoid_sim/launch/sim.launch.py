@@ -163,7 +163,8 @@ def simulation_and_stack(context):
     stereo_split = flag(context, 'enable_stereo') and flag(context, 'stereo_split')
     # Body IMU heading error (in-process or split publisher).
     yaw_error = {'yaw_error_amplitude_deg': ParameterValue(arg('imu_yaw_error_deg'), value_type=float),
-                 'yaw_error_period_s': ParameterValue(arg('imu_yaw_error_period_s'), value_type=float)}
+                 'yaw_error_period_s': ParameterValue(arg('imu_yaw_error_period_s'), value_type=float),
+                 'yaw_drift_deg_per_min': ParameterValue(arg('imu_yaw_drift_deg_min'), value_type=float)}
     simulator = Node(
             package='humanoid_sim', executable='mujoco_sim',
             additional_env=({'RMW_FASTRTPS_PUBLICATION_MODE': arg('dds_publication_mode')} if enable_wbc else {}),
@@ -635,6 +636,7 @@ def generate_launch_description():
         ('walk_slow_log_ms', '0.0', 'model_walk diagnostics: log cycles and cycle gaps longer than this (0 = off)'),
         ('imu_yaw_error_deg', '0.0', 'Body IMU heading error amplitude (sine, degrees; 0 = off)'),
         ('imu_yaw_error_period_s', '60.0', 'Period of the body IMU heading error'),
+        ('imu_yaw_drift_deg_min', '0.0', 'One-way body IMU heading drift (deg/min; 0 = off)'),
         ('start_base_held', 'true', 'Start on the virtual gantry'),
         ('target_image', '', 'PNG face image on the mocap target board'),
         ('scene_builder', '', 'Optional installed module:function adding scene fixtures'),

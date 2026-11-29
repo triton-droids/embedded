@@ -67,6 +67,8 @@ class SimControlNode(Node):
       /sim/hold_base  std_srvs/SetBool  engage (true) or release (false) the gantry
       /sim/push       std_msgs/Float64MultiArray  [fx, fy, fz, duration_s]: world-frame force on the base (tests)
       /sim/assist     std_msgs/Bool      TEST ONLY: steady the base (horizontal damping, uprighting torque)
+      /sim/teleport   std_msgs/Float64MultiArray  TEST ONLY: [dx, dy, dyaw] shift the free base in the world
+                      (a referee carrying the robot; joints and velocities unchanged, velocities rotated)
     Topics:
       /sim/ground_truth/odom  nav_msgs/Odometry  base pose/velocity (world frame)
       /sim/status             std_msgs/String    JSON timing and state, 1 Hz
@@ -178,6 +180,7 @@ class SimControlNode(Node):
         self.create_service(SetBool, '/sim/hold_base', self._hold_base)
         self.create_subscription(Float64MultiArray, '/sim/push', self._push, 2)
         self.create_subscription(Bool, '/sim/assist', self._assist, 2)
+        self.create_subscription(Float64MultiArray, '/sim/teleport', self._teleport, 2)
         self.create_timer(1.0 / float(p['ground_truth_rate_hz']), self._publish_odom)
         self.create_timer(1.0, self._publish_status)
         self._last_status = (time.monotonic(), 0.0)
@@ -190,6 +193,15 @@ class SimControlNode(Node):
             return
         self.world.push(msg.data[:3], msg.data[3])
         self.get_logger().warn(f'Push {list(msg.data[:3])} N for {msg.data[3]:g} s')
+
+    def _teleport(self, msg):
+        if len(msg.data) < 2:
+            self.get_logger().warning('/sim/teleport needs [dx, dy] or [dx, dy, dyaw]')
+            return
+        dyaw = float(msg.data[2]) if len(msg.data) > 2 else 0.0
+        with self.world.lock:
+            self.world.teleport_base(float(msg.data[0]), float(msg.data[1]), dyaw)
+        self.get_logger().warning(f'Base teleported by ({msg.data[0]:.2f}, {msg.data[1]:.2f}, {dyaw:.2f} rad)')
 
     def _assist(self, msg):
         if bool(msg.data) != self.world.assist:

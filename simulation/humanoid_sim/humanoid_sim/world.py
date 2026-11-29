@@ -478,6 +478,27 @@ class SimWorld:
                         forces[side] += max(0., wrench[0])
             return heights, forces
 
+    def teleport_base(self, dx: float, dy: float, dyaw: float = 0.0) -> None:
+        """TEST ONLY (/sim/teleport): move the free base by (dx, dy) and turn it by dyaw about z.
+
+        Joint angles are kept; the world-frame linear velocity turns with the base, the
+        body-frame angular velocity needs no change.
+        """
+        with self.lock:
+            adr = self.model.jnt_qposadr[self._base_joint]
+            dof = self.model.jnt_dofadr[self._base_joint]
+            self.data.qpos[adr] += dx
+            self.data.qpos[adr + 1] += dy
+            if dyaw:
+                turn = np.array([math.cos(dyaw / 2), 0.0, 0.0, math.sin(dyaw / 2)])
+                quat = np.zeros(4)
+                mujoco.mju_mulQuat(quat, turn, self.data.qpos[adr + 3:adr + 7].copy())
+                self.data.qpos[adr + 3:adr + 7] = quat
+                c, s = math.cos(dyaw), math.sin(dyaw)
+                vx, vy = self.data.qvel[dof], self.data.qvel[dof + 1]
+                self.data.qvel[dof], self.data.qvel[dof + 1] = c * vx - s * vy, s * vx + c * vy
+            mujoco.mj_forward(self.model, self.data)
+
     def base_state(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Ground-truth base position, orientation (wxyz), linear and angular velocity.
 

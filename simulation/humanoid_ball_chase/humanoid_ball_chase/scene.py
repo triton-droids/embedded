@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 
 import mujoco
+import numpy as np
 from humanoid_sim import model_builder as mb
 
 
@@ -201,3 +202,92 @@ def build_scene_shoot(spec, options):
     _capsule(spec.worldbody, 'shot_crossbar', [center-half, line, height],
              [center+half, line, height], 0.035, [1, 1, 1, 1])
     _line(spec.worldbody, 'shot_goal_line', (center-half, line), (center+half, line))
+
+
+# ---------------------------------------------------------------------------
+# Rules-complete KidSize field (launch: scene:=field), for field localization.
+# Same dimensions as humanoid_localization/config/field_kidsize.yaml. The field
+# frame is placed so the spawn pose (world origin, toes along world +Y) is at
+# field (-2, 0) facing the opponent goal: field x = world y - 2, field y = -world x.
+# Visual only, like scene:=hard; physics and the walking task are unchanged.
+
+FIELD_KIDSIZE = dict(length=9.0, width=6.0, goal_width=2.6, goal_post_diameter=0.10,
+                     goal_area_length=1.0, goal_area_width=3.0, penalty_area_length=2.0,
+                     penalty_area_width=5.0, penalty_mark_distance=1.5, centre_circle_radius=0.75,
+                     line_width=0.05, border_strip_width=1.0, goal_height=1.2)
+FIELD_ORIGIN_WORLD = (0.0, 2.0)   # world position of the centre mark
+FIELD_X_AXIS_WORLD = math.pi / 2  # world heading of the field +x axis
+
+
+def field_to_world(x, y):
+    c, s = math.cos(FIELD_X_AXIS_WORLD), math.sin(FIELD_X_AXIS_WORLD)
+    return FIELD_ORIGIN_WORLD[0] + c * x - s * y, FIELD_ORIGIN_WORLD[1] + s * x + c * y
+
+
+def build_scene_field(spec, options):
+    build_scene(spec, options)
+    world = spec.worldbody
+    spec.add_texture(name='turf_field', type=mujoco.mjtTexture.mjTEXTURE_2D,
+                     builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
+                     rgb1=[0.12, 0.37, 0.11], rgb2=[0.105, 0.33, 0.095],
+                     mark=mujoco.mjtMark.mjMARK_RANDOM, random=0.25,
+                     markrgb=[0.08, 0.27, 0.07], width=512, height=512)
+    pitch = spec.add_material(name='football_pitch_field', texrepeat=[2, 16], reflectance=0.0)
+    pitch.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = 'turf_field'
+    spec.geom('floor').material = 'football_pitch_field'
+    d = FIELD_KIDSIZE
+    hl, hw, lw = d['length'] / 2, d['width'] / 2, d['line_width']
+
+    def line(name, a, b, width=lw):
+        _line(world, 'field_' + name, field_to_world(*a), field_to_world(*b), width)
+
+    # Lines are drawn with their centre on the nominal coordinate (the localization model's convention).
+    line('touch_r', (-hl - lw / 2, -hw), (hl + lw / 2, -hw))
+    line('touch_l', (-hl - lw / 2, hw), (hl + lw / 2, hw))
+    line('halfway', (0.0, -hw), (0.0, hw))
+    for side, sx in (('own', -1.0), ('opp', 1.0)):
+        gx = sx * hl
+        line(f'goal_{side}', (gx, -hw), (gx, hw))
+        for area, depth, width in (('ga', d['goal_area_length'], d['goal_area_width']),
+                                   ('pa', d['penalty_area_length'], d['penalty_area_width'])):
+            ix, w2 = gx - sx * depth, width / 2
+            line(f'{area}_{side}_r', (gx, -w2), (ix - sx * lw / 2, -w2))
+            line(f'{area}_{side}_l', (gx, w2), (ix - sx * lw / 2, w2))
+            line(f'{area}_{side}_front', (ix, -w2 - lw / 2), (ix, w2 + lw / 2))
+        px = gx - sx * d['penalty_mark_distance']
+        line(f'pm_{side}_a', (px - 0.05, 0.0), (px + 0.05, 0.0))
+        line(f'pm_{side}_b', (px, -0.05), (px, 0.05))
+        post_y = d['goal_width'] / 2 + d['goal_post_diameter'] / 2
+        r = d['goal_post_diameter'] / 2
+        top = d['goal_height']
+        for sy in (-1.0, 1.0):
+            wx, wy = field_to_world(gx, sy * post_y)
+            _capsule(world, f'field_post_{side}_{sy:+.0f}', [wx, wy, 0], [wx, wy, top], r, [0.97, 0.97, 0.97, 1])
+        (ax, ay), (bx, by) = field_to_world(gx, -post_y), field_to_world(gx, post_y)
+        _capsule(world, f'field_bar_{side}', [ax, ay, top], [bx, by, top], r, [0.97, 0.97, 0.97, 1])
+        # Net frame behind the goal line (dark, thin) so the goal reads as a goal.
+        for sy in (-1.0, 1.0):
+            (ax, ay), (bx, by) = field_to_world(gx, sy * post_y), field_to_world(gx + sx * 0.6, sy * post_y)
+            _capsule(world, f'field_net_{side}_{sy:+.0f}', [ax, ay, top], [bx, by, top], 0.015, [0.3, 0.3, 0.3, 1])
+    n = 48
+    rad = d['centre_circle_radius']
+    for i in range(n):
+        a0, a1 = 2 * math.pi * i / n, 2 * math.pi * (i + 1) / n
+        line(f'circle_{i}', (rad * math.cos(a0), rad * math.sin(a0)), (rad * math.cos(a1), rad * math.sin(a1)))
+    line('centre_mark', (-0.05, 0.0), (0.05, 0.0))
+    # Advertising boards just outside the border strip (texture for VO, not a landmark).
+    colors = [[0.1, 0.2, 0.6, 1], [0.95, 0.95, 0.95, 1], [0.85, 0.15, 0.1, 1], [0.95, 0.8, 0.1, 1]]
+    bx_, by_ = hl + d['border_strip_width'] + 0.1, hw + d['border_strip_width'] + 0.1
+    k = 0
+    for i, x in enumerate(np.arange(-bx_ + 0.3, bx_, 0.6)):
+        for sy in (-1.0, 1.0):
+            wx, wy = field_to_world(x, sy * by_)
+            _box(world, f'field_board_t{i}_{sy:+.0f}', [wx, wy, 0.25], [0.29, 0.02, 0.25], colors[k % 4],
+                 yaw=FIELD_X_AXIS_WORLD)
+            k += 1
+    for i, y in enumerate(np.arange(-by_ + 0.3, by_, 0.6)):
+        for sx in (-1.0, 1.0):
+            wx, wy = field_to_world(sx * bx_, y)
+            _box(world, f'field_board_g{i}_{sx:+.0f}', [wx, wy, 0.25], [0.29, 0.02, 0.25], colors[k % 4],
+                 yaw=FIELD_X_AXIS_WORLD + math.pi / 2)
+            k += 1

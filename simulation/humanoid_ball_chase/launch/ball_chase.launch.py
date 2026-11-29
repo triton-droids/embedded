@@ -35,6 +35,11 @@ def generate_launch_description():
                               description='Publish body IMU from a separate process'),
         DeclareLaunchArgument('enable_astar', default_value='false',
                               description='Plan paths from external OccupancyGrid and PoseStamped goals'),
+        DeclareLaunchArgument('enable_field_loc', default_value='false',
+                              description='Run field_localizer (needs enable_vio and /isaac_yolo/detections): '
+                                          'global pose on the field from VIO motion and detected landmarks'),
+        DeclareLaunchArgument('field_loc_init', default_value='pose',
+                              description="field_localizer start: pose (kickoff spawn), own_half, candidates, field"),
         DeclareLaunchArgument('enable_vio', default_value='false',
                               description='Render the passive stereo pair and run vio_localizer (body IMU + '
                                           'cuVSLAM with /head/imu from scripts/run_cuvslam.sh); '
@@ -43,6 +48,8 @@ def generate_launch_description():
                               description='model_walk diagnostics: log cycles and cycle gaps longer than this (ms)'),
         DeclareLaunchArgument('share_state', default_value='false',
                               description='Share the simulator kinematic state in shared memory (for recorders)'),
+        DeclareLaunchArgument('imu_yaw_drift_deg_min', default_value='0.0',
+                              description='One-way body IMU heading drift (deg/min)'),
         DeclareLaunchArgument('imu_yaw_error_deg', default_value='0.0',
                               description='Body IMU heading error amplitude (sine, degrees; 0 = off)'),
         DeclareLaunchArgument('imu_yaw_error_period_s', default_value='60.0',
@@ -76,7 +83,7 @@ def generate_launch_description():
                               description='controller:=model_walk: turn cap per step (rad; node max 0.15)'),
         DeclareLaunchArgument('vision_target_timeout_s', default_value='1.0',
                               description='Maximum image/receipt age for CPU football inference; seconds'),
-        DeclareLaunchArgument('scene', default_value='clean', choices=['clean', 'hard', 'shoot'],
+        DeclareLaunchArgument('scene', default_value='clean', choices=['clean', 'hard', 'shoot', 'field'],
                               description='clean: ball on a plain pitch. hard: visual-only clutter (robots, '
                                           'people, lines, goal, boards, shadows) plus camera blur/noise/'
                                           'exposure/JPEG; physics unchanged'),
@@ -118,7 +125,7 @@ def generate_launch_description():
         IncludeLaunchDescription(PythonLaunchDescriptionSource(PathJoinSubstitution([
             FindPackageShare('humanoid_sim'), 'launch', 'sim.launch.py'])), launch_arguments={
                 'scene_builder': PythonExpression(["'humanoid_ball_chase.scene:build_scene' + "
-                                                   "('_hard' if '", arg('scene'), "' == 'hard' else '_shoot' if '", arg('scene'), "' == 'shoot' else '')"]),
+                                                   "('_hard' if '", arg('scene'), "' == 'hard' else '_shoot' if '", arg('scene'), "' == 'shoot' else '_field' if '", arg('scene'), "' == 'field' else '')"]),
                 'sim_config_file': PathJoinSubstitution([
                     FindPackageShare('humanoid_ball_chase'), 'config',
                     PythonExpression(["'scene_hard.yaml' if '", arg('scene'), "' == 'hard' else 'scene.yaml'"])]),
@@ -145,6 +152,7 @@ def generate_launch_description():
                 'walk_slow_log_ms': arg('walk_slow_log_ms'),
                 'imu_yaw_error_deg': arg('imu_yaw_error_deg'),
                 'imu_yaw_error_period_s': arg('imu_yaw_error_period_s'),
+                'imu_yaw_drift_deg_min': arg('imu_yaw_drift_deg_min'),
             }.items()),
         # Perception and planning (15-50 Hz): every role but the simulator-only hosts.
         GroupAction(condition=IfCondition(PythonExpression(["'", arg('role'), "' not in ('sim', 'sim_control')"])), actions=[
@@ -152,6 +160,14 @@ def generate_launch_description():
             Node(package='humanoid_localization', executable='vio_localizer', output='screen',
                  condition=IfCondition(arg('enable_vio')),
                  parameters=[{'initial_x': 0.0, 'initial_y': 0.0, 'initial_yaw': 0.0}]),
+            # Field frame of scene:=field: spawn = field (-2, 0) facing +x; base_link x = body +y.
+            Node(package='humanoid_localization', executable='field_localizer', output='screen',
+                 condition=IfCondition(arg('enable_field_loc')),
+                 parameters=[{'initial_mode': arg('field_loc_init'),
+                              'initial_x': -2.0, 'initial_y': 0.0, 'initial_yaw': 0.0,
+                              'base_yaw_offset': 1.5707963267948966,
+                              # floating_base height when standing in this model (measured 0.632 m).
+                              'base_height_m': 0.63}]),
             Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
                  parameters=[{'target_timeout_s':ParameterValue(arg('vision_target_timeout_s'), value_type=float),
                              'model_path':ParameterValue(arg('vision_model_path'), value_type=str),
