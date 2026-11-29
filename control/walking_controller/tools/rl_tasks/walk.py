@@ -17,6 +17,18 @@ Optional ref_file supplies phase-centred absolute q_ref poses from walk_ref.py. 
 clock, add ref_w * exp(-sum(joint_error**2) / ref_sigma), before advancing the clock. ref_sigma is in rad^2;
 ref_legs_only selects env.leg instead of all joints. ref_match reports the unweighted moving-step mean
 (zero if no active steps). With no reference file the legacy reward and episode info are unchanged.
+
+ref_speed_scale (needs a reference file with a `stride` entry, the clip's fore-aft foot excursion in m): the
+reference keeps the task's nominal posture and only borrows the clip's swing, scaled by the commanded forward
+speed: q_r = q_nom + a * (q_ref(phase) - mean_phase(q_ref)), a = min(1, |v_forward| * period / stride); the knee and
+ankle use max(a, ref_lift_min) so slow steps still lift the feet. ref_joints='sagittal' compares only hip1, knee
+and ankle (the clip's hip roll / yaw are not imitated); 'legs' (default) is env.leg, 'all' every joint (the
+latter two follow ref_legs_only when ref_joints is not given).
+
+ref_gate (m/s, 0 = off): multiply the reference reward by exp(-((v_ema - v_cmd) / ref_gate)**2), v_ema the forward
+velocity low-passed with a 0.5 s time constant, so imitating the clip's leg motion pays only while the commanded
+forward speed is actually reached (without it, slow commands let a policy stand and wiggle for the reference reward).
+Episode info then adds ref_gate_mean, the mean gate over the active steps.
 """
 import math
 
@@ -44,7 +56,8 @@ class Task:
 
     def __init__(self, states_file='', vx=(0.0, 0.3), vy=(-0.05, 0.05), wz=(-0.15, 0.15), zero_frac=0.25,
                  resample_s=5.0, power_w=6e-4, period=0.7, stance=0.6, swing_h=0.06, base_h=0.565,
-                 episode_s=16.0, push=0.0, ref_file='', ref_w=0.0, ref_sigma=0.25, ref_legs_only=True):
+                 episode_s=16.0, push=0.0, ref_file='', ref_w=0.0, ref_sigma=0.25, ref_legs_only=True,
+                 ref_speed_scale=False, ref_lift_min=0.4, ref_joints='', ref_gate=0.0):
         self.states = dict(np.load(states_file)) if states_file else None
         self.ranges = (tuple(vx), tuple(vy), tuple(wz))
         self.zero_frac, self.resample = float(zero_frac), int(round(float(resample_s) / 0.02))
@@ -55,6 +68,14 @@ class Task:
         self.push = float(push)   # peak push force (N) of random 0.2 s shoves on the base, 0 = none
         self.ref = None
         self.ref_w, self.ref_sigma, self.ref_legs_only = float(ref_w), float(ref_sigma), bool(ref_legs_only)
+        self.ref_speed_scale, self.ref_lift_min = bool(ref_speed_scale), float(ref_lift_min)
+        self.ref_joints = str(ref_joints) or ('legs' if self.ref_legs_only else 'all')
+        if self.ref_joints not in ('legs', 'all', 'sagittal'):
+            raise ValueError("ref_joints must be 'legs', 'all' or 'sagittal'")
+        self.ref_idx = self.lift_idx = None
+        self.ref_gate = float(ref_gate)
+        if not (math.isfinite(self.ref_gate) and self.ref_gate >= 0):
+            raise ValueError('ref_gate must be finite and >= 0')
         if ref_file:
             if not math.isfinite(self.ref_sigma) or self.ref_sigma <= 0 or not math.isfinite(self.ref_w):
                 raise ValueError('require finite ref_w and positive finite ref_sigma')
@@ -63,26 +84,54 @@ class Task:
                 for key, expected in (('period', self.period), ('stance', self.stance_frac)):
                     if float(ref[key]) != expected:
                         raise ValueError(f'reference {key} must equal task {key} ({expected})')
+                if self.ref_speed_scale:
+                    if 'stride' not in ref.files or not float(ref['stride']) > 0:
+                        raise ValueError('ref_speed_scale needs a positive stride in the reference file')
+                    self.ref_stride = float(ref['stride'])
             ph, q = self.ref['phase'], self.ref['q_ref']
             if (ph.ndim != 1 or len(ph) == 0 or not np.isfinite(ph).all()
                     or np.any(np.diff(ph) <= 0) or np.any((ph < 0) | (ph >= 1))
                     or q.shape != (len(ph), 18) or not np.isfinite(q).all()):
                 raise ValueError('invalid reference phase or q_ref arrays')
+            self.ref_swing = q - q.mean(axis=0)
 
     def _check_reference(self, env):
-        if self.ref is not None and not np.array_equal(self.ref['joint_names'], env.names):
+        if self.ref is None:
+            return
+        if not np.array_equal(self.ref['joint_names'], env.names):
             raise ValueError('reference joint_names must match environment joint order')
+        if self.ref_idx is None:
+            names = list(env.names)
+            if self.ref_joints == 'sagittal':
+                self.ref_idx = np.array([k for k, n in enumerate(names)
+                                         if any(j in n for j in ('hip1', 'knee', 'ankle_joint'))])
+            elif self.ref_joints == 'legs':
+                self.ref_idx = np.asarray(env.leg)
+            else:
+                self.ref_idx = np.arange(len(names))
+            self.lift_idx = np.array([k for k, n in enumerate(names) if 'knee' in n or 'ankle_joint' in n])
 
     def _reference_reward(self, env, i, meas):
         """Accumulate unweighted match statistics for active moving clocks only."""
         st = env.state[i]
+        if self.ref is not None:
+            st['v_ema'] += 0.04 * (float(meas['vy']) - st['v_ema'])   # 0.02 s step / 0.5 s time constant
         if self.ref is None or not st['moving'] or np.abs(env.command[i, 3:5]).sum() <= 0.5:
             return 0.0
-        q_r = interpolate_reference(st['phase'], self.ref['phase'], self.ref['q_ref'])
-        error = (meas['q'] - q_r)[env.leg if self.ref_legs_only else slice(None)]
+        if self.ref_speed_scale:
+            a = np.full(len(env.names), min(1.0, abs(float(env.command[i, 0])) * self.period / self.ref_stride))
+            a[self.lift_idx] = np.maximum(a[self.lift_idx], self.ref_lift_min)
+            q_r = env.q_nom + a * interpolate_reference(st['phase'], self.ref['phase'], self.ref_swing)
+        else:
+            q_r = interpolate_reference(st['phase'], self.ref['phase'], self.ref['q_ref'])
+        error = (meas['q'] - q_r)[self.ref_idx]
         match = math.exp(-float(np.sum(error ** 2)) / self.ref_sigma)
         st['ref_sum'] += match
         st['ref_n'] += 1
+        if self.ref_gate > 0:
+            gate = math.exp(-((st['v_ema'] - float(env.command[i, 0])) / self.ref_gate) ** 2)
+            st['gate_sum'] += gate
+            match *= gate
         return self.ref_w * match
 
     # ------------------------------------------------------------------ start / commands
@@ -131,7 +180,7 @@ class Task:
     def on_reset(self, env, i):
         self._check_reference(env)
         if self.ref is not None:
-            env.state[i].update(ref_sum=0.0, ref_n=0)
+            env.state[i].update(ref_sum=0.0, ref_n=0, gate_sum=0.0, v_ema=0.0)
         d = env.sims[i].data
         sites = env.sole_sites[i]
         env.state[i].update(moving=False, phase=0.0, contact=[True, True], air=[0.0, 0.0],
@@ -272,4 +321,6 @@ class Task:
                     stand_lift=st['stand_lift'], stand_steps=st['stand_n'])
         if self.ref is not None:
             info['ref_match'] = st['ref_sum'] / max(1, st['ref_n'])
+            if self.ref_gate > 0:
+                info['ref_gate_mean'] = st['gate_sum'] / max(1, st['ref_n'])
         return info

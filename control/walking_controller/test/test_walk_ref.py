@@ -1,4 +1,5 @@
 """Reference extraction, circular interpolation and walking rewards without MuJoCo."""
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -141,3 +142,16 @@ def test_falling_step_match(ref_file):
     reward, done, success, info = task.reward(env, 0, meas, np.zeros(18))
     assert (reward, done, success) == (-9., True, False)
     assert info['ref_match'] == 1.
+
+
+def test_velocity_gate(ref_file):
+    """Gated reference reward: full when the smoothed speed matches the command, ~0 when standing at 0.08 m/s."""
+    task = Task(ref_file=ref_file, ref_w=1., period=1., stance=0.7, ref_gate=0.02)
+    env, meas = fake_env(task)
+    env.state[0]['v_ema'] = 0.08
+    assert task._reference_reward(env, 0, meas) == pytest.approx(1.0)
+    env.state[0]['v_ema'] = 0.0
+    meas['vy'] = 0.0
+    assert task._reference_reward(env, 0, meas) == pytest.approx(math.exp(-16), abs=1e-9)
+    with pytest.raises(ValueError, match='ref_gate'):
+        Task(ref_file=ref_file, period=1., stance=0.7, ref_gate=-1)

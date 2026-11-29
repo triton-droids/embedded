@@ -9,6 +9,11 @@ networks in PyTorch (CPU or CUDA).
 kept fixed. Without it the actor starts fresh and the observation normalisation is estimated during the first
 --norm-iters iterations, then frozen. The critic also sees privileged state (rl_env.TaskEnv.priv).
 
+--mirror-w W adds W * mean_batch(sum_joints(mu(s) - mirror(mu(mirror(s)))**2)) to the actor loss (rl_mirror.py maps,
+a left-right symmetry loss on the action means); 0 (default) leaves PPO unchanged. --mirror-ramp N raises the
+weight linearly from 0 over the first N actor-training iterations (for an asymmetric --init policy, whose mirror
+loss can start in the hundreds). Logged as `mirror` (unweighted) and `mirror_w` (current weight).
+
 Writes OUT/policy_<iter>.npz and OUT/latest.npz (GetUpPolicy format, with task and command_dim), OUT/log.jsonl
 (one line per iteration: return, success rate by start label, timing) and OUT/checkpoint.pt.
 """
@@ -110,6 +115,8 @@ def main():
     p.add_argument('--minibatches', type=int, default=4)
     p.add_argument('--clip', type=float, default=0.2)
     p.add_argument('--target-kl', type=float, default=0.02)
+    p.add_argument('--mirror-w', type=float, default=0.0, help='left-right symmetry loss weight (0 = off)')
+    p.add_argument('--mirror-ramp', type=int, default=0, help='iterations to ramp the mirror weight up from 0')
     p.add_argument('--no-dr', action='store_true')
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='cpu')
@@ -160,6 +167,14 @@ def main():
                 task=a.task)
     from walking_controller.getup_policy import GetUpPolicy  # noqa: F401  (format check only)
     tt = lambda x: torch.as_tensor(x, dtype=torch.float32, device=dev)  # noqa: E731
+    if a.mirror_w > 0:
+        import rl_mirror
+        names = [str(n) for n in np.load(a.init)['joint_names']] if a.init else env_joint_names()
+        o_map = [tt(v) if k else torch.as_tensor(v, device=dev) for k, v in
+                 enumerate(rl_mirror.obs_map(names, int(task.history), int(task.command_dim)))]
+        a_map = [tt(v) if k else torch.as_tensor(v, device=dev) for k, v in enumerate(rl_mirror.joint_map(names))]
+        if len(o_map[0]) != obs_dim:
+            raise SystemExit(f'mirror map covers {len(o_map[0])} observation entries, not {obs_dim}')
     log = (a.out / 'log.jsonl').open('a')
     (a.out / 'config.json').write_text(json.dumps(dict(vars(a), init=str(a.init), out=str(a.out),
                                                        task_kwargs=kwargs), indent=2) + '\n')
@@ -208,7 +223,12 @@ def main():
         ADV = (ADV - ADV.mean()) / (ADV.std() + 1e-8)
         N = len(X); mb = N // a.minibatches
         train_actor = it >= a.critic_warmup
-        kl_hit, kls, closses = False, [], []
+        kl_hit, kls, closses, mirrors = False, [], [], []
+        w_mirror = a.mirror_w * (min(1.0, max(0, it - a.critic_warmup) / a.mirror_ramp) if a.mirror_ramp > 0 else 1.0)
+        if a.mirror_w > 0:
+            # Normalised observation of the mirrored state (the normalisation is the same for both).
+            om, os_ = tt(o_mean), tt(o_std)
+            XM = ((X * os_ + om)[:, o_map[0]] * o_map[1] - om) / os_
         for _ in range(a.epochs):
             perm = torch.randperm(N, device=dev)
             for j in range(a.minibatches):
@@ -222,6 +242,11 @@ def main():
                     lp = dist.log_prob(A[idx]).sum(-1)
                     ratio = (lp - LP[idx]).exp()
                     aloss = -torch.min(ratio * ADV[idx], ratio.clamp(1 - a.clip, 1 + a.clip) * ADV[idx]).mean()
+                    if a.mirror_w > 0:
+                        mu_m = actor(XM[idx])[:, a_map[0]] * a_map[1]
+                        mloss = ((dist.mean - mu_m) ** 2).sum(-1).mean()
+                        aloss = aloss + w_mirror * mloss
+                        mirrors.append(mloss.item())
                     opt_a.zero_grad(); aloss.backward()
                     torch.nn.utils.clip_grad_norm_(list(actor.parameters()) + [log_std], 1.0); opt_a.step()
                     with torch.no_grad():
@@ -243,6 +268,9 @@ def main():
                      bad=float(np.mean([e['bad'] for e in recent])) if recent else 0.0,
                      closs=float(np.mean(closses)), kl=float(np.mean(kls)) if kls else 0.0,
                      std=float(log_std.detach().exp().mean()), norm_fixed=bool(norm_fixed))
+        if a.mirror_w > 0:
+            stats['mirror'] = float(np.mean(mirrors)) if mirrors else 0.0
+            stats['mirror_w'] = w_mirror
         log.write(json.dumps(stats) + '\n'); log.flush()
         if it % 5 == 0:
             print(json.dumps(stats), flush=True)
@@ -263,7 +291,10 @@ def main():
 
 def _robot():
     from getup_demo import ROOT, description_paths, load, make_controller
-    paths, robot, limits = load(description_paths((ROOT / 'description' / 'humanoid_full_body_description').resolve()))
+    desc = ROOT / 'description' / 'humanoid_full_body_description'
+    if not desc.exists():   # worker checkouts keep the description next to the controller packages
+        desc = ROOT / 'humanoid_full_body_description'
+    paths, robot, limits = load(description_paths(desc.resolve()))
     return robot, make_controller(robot, limits).q_nominal.copy()
 
 
