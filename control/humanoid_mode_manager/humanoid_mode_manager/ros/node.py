@@ -78,6 +78,8 @@ STAGES = {AbstractCommandStatus.IDLE: 'idle', AbstractCommandStatus.DECELERATING
           AbstractCommandStatus.COMPLETED: 'completed', AbstractCommandStatus.FAILED: 'failed',
           AbstractCommandStatus.CANCELLED: 'cancelled', AbstractCommandStatus.REJECTED: 'rejected'}
 SUPERVISOR = 'humanoid_safety/supervisor'
+ENABLE_PRECONDITION_REFUSAL = 'Enable requires fresh complete feedback, healthy released safety and no active operation'
+ENABLE_RETRY_PERIOD_S = 0.2
 LATCHED = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
 BEST_EFFORT = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -136,6 +138,7 @@ class ModeManagerNode(Node):
         self.command_stages = {}
         self.localization = None
         self.executed = deque(maxlen=30)
+        self._enable_retry_timer = None
 
         self.create_subscription(Bool, '/safety/estop', self._on_estop, LATCHED)
         self.create_subscription(DiagnosticArray, '/safety/status', self._on_supervisor, BEST_EFFORT)
@@ -264,6 +267,8 @@ class ModeManagerNode(Node):
         before = self.machine.mode
         actions = self.machine.step(self._observation())
         if self.machine.mode != before:
+            if before.value == 'enabling':
+                self._cancel_enable_retry()
             self.get_logger().warn(f'{before.value} -> {self.machine.mode.value}: {self.machine.reason}')
             self._publish_state()
         for action in actions:
@@ -321,7 +326,41 @@ class ModeManagerNode(Node):
             request.model_name, request.restart_reference = action.model_name, action.restart_reference
             self._call(self.switch_client, '/policy/switch_model', request)
 
+    def _cancel_enable_retry(self):
+        timer = getattr(self, '_enable_retry_timer', None)
+        if timer is not None:
+            timer.cancel()
+            self.destroy_timer(timer)
+            self._enable_retry_timer = None
+
+    def _schedule_enable_retry(self, action: SubmitCommand):
+        self._cancel_enable_retry()
+        def retry():
+            self._cancel_enable_retry()
+            if (self.machine.mode.value == 'enabling'
+                    and self.machine._pending_id == action.request_id
+                    and self.estop is False
+                    and self.supervisor[0] is True
+                    and not self.supervisor[2]):
+                self._submit(action)
+        self._enable_retry_timer = self.create_timer(ENABLE_RETRY_PERIOD_S, retry)
+
+    def _retry_transient_enable(self, action: SubmitCommand, result) -> bool:
+        message = str(getattr(result, 'message', '') or '')
+        if message != ENABLE_PRECONDITION_REFUSAL:
+            return False
+        if self.machine.mode.value != 'enabling' or self.machine._pending_id != action.request_id:
+            return True
+        if self.estop is not False or self.supervisor[0] is not True or self.supervisor[2]:
+            return False
+        self.get_logger().info(
+            f'control_core waiting on safety/feedback for {action.request_id}; retrying enable')
+        self._schedule_enable_retry(action)
+        return True
+
     def _submit(self, action: SubmitCommand):
+        if action.operation == 'enable':
+            self._cancel_enable_retry()
         request = SubmitAbstractCommand.Request()
         now = self.get_clock().now()
         request.command.header.stamp = now.to_msg()
@@ -329,9 +368,12 @@ class ModeManagerNode(Node):
         request.command.request_id = action.request_id
         request.command.joint_name = action.joint_name
         request.command.operation = OPERATIONS[action.operation]
-        self._call(self.command_client, '/control_core/submit_abstract_command', request)
+        on_refused = ((lambda result: self._retry_transient_enable(action, result))
+                      if action.operation == 'enable' else None)
+        self._call(self.command_client, '/control_core/submit_abstract_command', request,
+                   on_refused=on_refused)
 
-    def _call(self, client, name, request):
+    def _call(self, client, name, request, *, on_refused=None):
         if not client.service_is_ready():
             self.get_logger().warn(f'{name} is not available; action skipped')
             return
@@ -343,11 +385,17 @@ class ModeManagerNode(Node):
                 return
             ok = getattr(result, 'success', getattr(result, 'accepted', True))
             if not ok:
+                if on_refused is not None and on_refused(result):
+                    return
                 status = getattr(result, 'status', None)
                 if status is not None and getattr(status, 'request_id', ''):
                     self._on_command_status(status)
                 self.get_logger().warn(f'{name} refused: {getattr(result, "message", "")}')
         client.call_async(request).add_done_callback(done)
+
+    def destroy_node(self):
+        self._cancel_enable_retry()
+        return super().destroy_node()
 
     # ------------------------------------------------------------------ outputs
     def _publish_state(self):

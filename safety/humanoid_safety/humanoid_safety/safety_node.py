@@ -175,6 +175,7 @@ class SafetyNode(Node):
         )
         self._estop_pub = self.create_publisher(Bool, estop_topic, estop_qos)
         self._last_published_estop = None
+        self._announced_healthy = False
         status_reliability = str(self.get_parameter("status_reliability").value)
         if status_reliability not in ("reliable", "best_effort"):
             raise ValueError("status_reliability must be reliable or best_effort")
@@ -435,12 +436,26 @@ class SafetyNode(Node):
         # Deliver the latch before potentially blocking diagnostic/log output.
         self._publish_estop()
         if newly_tripped:
+            self._announced_healthy = False
             # Event-time diagnostics stay on this thread: the routine status
             # timer runs on its own thread and may be a period late.
             self._publish_status()
             self.get_logger().fatal(
                 f"SAFETY ESTOP LATCHED: {self.supervisor.reason}"
             )
+            return
+        all_clear = (
+            not self.supervisor.latched
+            and bool(self.supervisor.results)
+            and all(result.healthy and not result.active for result in self.supervisor.results)
+        )
+        if all_clear and not self._announced_healthy:
+            self._announced_healthy = True
+            # Emit the first clear snapshot immediately so control_core/mode_manager
+            # need not wait an extra status period after IMU startup.
+            self._publish_status()
+        elif not all_clear:
+            self._announced_healthy = False
 
     def _publish_estop(self) -> None:
         state = self.supervisor.latched

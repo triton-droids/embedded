@@ -139,3 +139,29 @@ def test_missing_supervisor_is_reported_until_state_arrives():
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+
+
+def test_supervisor_publishes_immediately_once_when_becoming_healthy():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    ok_result = SimpleNamespace(active=False, healthy=True)
+    warn_result = SimpleNamespace(active=False, healthy=False)
+    node = SimpleNamespace(
+        supervisor=SimpleNamespace(latched=False, reason='', results=(warn_result,)),
+        _announced_healthy=False,
+        _publish_estop=Mock(),
+        _publish_status=Mock(),
+        _now_seconds=lambda: 1.0,
+        get_logger=lambda: Mock(),
+    )
+    node.supervisor.evaluate = Mock(return_value=False)
+
+    SafetyNode._evaluate(node)
+    node._publish_status.assert_not_called()
+
+    node.supervisor.results = (ok_result,)
+    SafetyNode._evaluate(node)
+    SafetyNode._evaluate(node)
+    assert node._publish_status.call_count == 1
+    assert node._announced_healthy is True
