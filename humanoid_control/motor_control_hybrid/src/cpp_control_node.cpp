@@ -379,7 +379,7 @@ private:
   void publish_lifecycle(const std::vector<std::string>& names, uint8_t mode) {
     if (names.empty()) return;
     motor_control_interfaces::msg::MotorCommand msg;
-    msg.header.stamp = now(); msg.valid_until = now() + rclcpp::Duration::from_seconds(0.3);
+    msg.header.stamp = now(); msg.valid_until = msg.header.stamp + rclcpp::Duration::from_seconds(cmd_timeout_s_);
     msg.joint_name = names; msg.mode = {mode};
     msg.position.assign(names.size(), 0); msg.velocity.assign(names.size(), 0);
     msg.torque.assign(names.size(), 0); msg.kp.assign(names.size(), 0); msg.kd.assign(names.size(), 0);
@@ -1072,7 +1072,7 @@ private:
     // A single envelope conservatively covers all held per-joint commands.
     // Preserve the oldest source and earliest deadline instead of re-stamping.
     if (!operation_owned && command_times_.empty()) return;
-    double source = this->now().seconds(), expiry = source + (operation_owned ? std::min(0.1, cmd_timeout_s_) : cmd_timeout_s_);
+    double source = this->now().seconds(), expiry = source + cmd_timeout_s_;
     for (const auto& item : command_times_) {
       source = std::min(source, item.second.source);
       expiry = std::min(expiry, item.second.expiry);

@@ -75,15 +75,13 @@ def write_configs(directory, channel, port, transport='vcan'):
         joint_names=list(JOINTS), abstract_actions_enabled=True,
         home_joint_lower=[float(m['min_position']) for m in motors.values()],
         home_joint_upper=[float(m['max_position']) for m in motors.values()],
+        state_timeout_s=0.4,
         zero_settle_s=1.0)
-    if transport == 'virtual':
-        # In-process Python GIL holds FakeRobStrideMotors, PythonCanNode and probe together.
-        cpp_params['state_timeout_s'] = 0.4
     nodes = {
         'cpp_control_node': cpp_params,
         'motor_web_node': dict(port=port, host='127.0.0.1', motor_config_file=str(registry)),
-        'python_can_node': dict(motor_config_file=str(registry), command_timeout_s=0.5),
-        'robstride_can_node': dict(motor_config_file=str(registry), command_timeout_s=0.5),
+        'python_can_node': dict(motor_config_file=str(registry), command_timeout_s=0.5, feedback_timeout_s=0.3),
+        'robstride_can_node': dict(motor_config_file=str(registry), command_timeout_s=0.5, feedback_timeout_s=0.3),
     }
     files = {}
     for name, values in nodes.items():
