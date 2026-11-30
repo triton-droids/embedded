@@ -141,6 +141,26 @@ def get_spec() -> mujoco.MjSpec:
     return spec
 
 
+ROBOT_CONTYPE = 2  # every robot collision geom; the terrain has contype = conaffinity = 1
+
+
+def get_spec_with_self_collision(base_spec_fn=get_spec) -> mujoco.MjSpec:
+    """get_spec with robot-robot contacts on (for tasks such as get-up).
+
+    MuJoCo collides two geoms when (contype_a & conaffinity_b) or (contype_b &
+    conaffinity_a) is nonzero. The XML gives robot geoms contype 2 / conaffinity 1:
+    they touch the terrain (contype 1) but never each other (2 & 1 = 0). Adding bit 2
+    to conaffinity makes robot geoms collide with each other too. Parent-child body
+    pairs stay excluded (MuJoCo's default filterparent). Checked with native MuJoCo:
+    no self-contact at the zero pose or the walking crouch.
+    """
+    spec = base_spec_fn()
+    for geom in spec.geoms:
+        if geom.contype == ROBOT_CONTYPE:
+            geom.conaffinity |= ROBOT_CONTYPE
+    return spec
+
+
 # No CollisionCfg: it would rewrite contype/conaffinity of the matched geoms and
 # zero all others, and the XML's collision geoms (from the URDF) are unnamed. The
 # XML's own collision setup is kept as described above.

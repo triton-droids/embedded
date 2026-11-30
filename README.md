@@ -101,6 +101,75 @@ Use the floating-root frame for mjlab velocity commands and heading calculations
 Verify the adapted model with `mjlab/.venv/bin/python -m humanoid_mjlab.robot.model`,
 then run `mjlab/.venv/bin/python -m humanoid_mjlab.scripts.stand --headless` for the standing check.
 
+## mjlab setup and package layout
+
+mjlab is a separate, unmodified checkout at the repository root (`mjlab/`, ignored by
+git) at the revision the Antioch runs used. `humanoid_mjlab` installs nothing of its own:
+it runs from source with `PYTHONPATH=humanoid_mjlab/src` and mjlab's environment.
+
+```bash
+git clone https://github.com/mujocolab/mjlab.git mjlab
+git -C mjlab checkout a982b2105607524dd5f3567e12ae6cbc325113de
+(cd mjlab && uv sync)                 # mjlab/.venv: torch, mujoco-warp, rsl-rl, ...
+export PYTHONPATH=humanoid_mjlab/src MUJOCO_GL=disable
+mjlab/.venv/bin/python -m unittest discover -s humanoid_mjlab/tests
+```
+
+Training needs an NVIDIA GPU (Antioch). On a Mac the same environment runs on the CPU
+with a few envs, which is enough for config checks, `check_getup`, and a short
+`train ... --env.scene.num-envs 16 --gpu-ids None` smoke run (about 0.5 s per iteration).
+
+```text
+humanoid_mjlab/src/humanoid_mjlab/
+├── robot/          the robot as an mjlab entity
+│   ├── model.py    MJCF adaptation: +X-forward root, PD actuators, self-collision option
+│   └── crouch.py   walking reset pose, leg gains, joint target bounds
+├── tasks/          one folder per task; importing tasks/ registers them all
+│   ├── common.py   what every task shares (motor joints, timing, actor terms, foot sensor)
+│   ├── walk/       env_cfg.py (settings) · mdp.py (commands, rewards) · rl_cfg.py (PPO)
+│   └── getup/      env_cfg.py (settings) · mdp.py (rewards, critic obs) · rl_cfg.py (PPO)
+├── navigation/     plan_path.py (RRT*) · path_follower.py
+└── scripts/        entry points: python -m humanoid_mjlab.scripts.<name>
+                    train · play · stand · check_crouch · check_getup
+                    record_diagnostics · evaluate_navigation
+```
+
+Settings are module constants at the top of each `env_cfg.py`; behaviour (reward,
+command and observation functions) is in the task's `mdp.py`.
+
+## Get-up task (first version)
+
+`Mjlab-Getup-Flat-Humanoid`: from a random fallen pose to standing on the feet. It is
+built from scratch rather than from mjlab's velocity task, so none of the walking terms
+carry over. The structure is complete and the environment trains end to end; reward
+weights, action scale and resets are first guesses to tune.
+
+- **Shared with walking** (so the policies can be switched at run time; checked by
+  `tests/test_task_contract.py`): the 18 motor joints, the robot entity with its crouch
+  default pose and PD gains, 2 ms physics / 50 Hz policy, and the five proprioceptive
+  actor terms (body angular velocity, projected gravity, joint positions and velocities
+  relative to the crouch, previous action).
+- **Get-up only**:
+  - actor: 60 inputs, the shared terms only: no velocity command and no root linear
+    velocity, which the robot cannot measure; critic: plus root linear velocity, torso
+    height and ground contacts (67),
+  - action scale up to 1 rad per unit (walking 0.1-0.35),
+  - self-collision on (`SELF_COLLISION`; walking keeps it off), with a penalty term,
+  - resets: random orientation 0.1-0.2 m above the crouch height, motor joints within
+    ±0.6 rad of the crouch (ankle cranks fixed so the four-bar stays closed); the robot
+    falls during the first ~0.5 s,
+  - rewards: torso height, uprightness, standing on the feet only, non-foot ground contact
+    once risen, plus action-rate, joint-velocity, torque, joint-limit and self-collision
+    penalties,
+  - only time-out (10 s) and NaN terminate: the robot starts fallen,
+  - PPO as walking, but `init_std` 0.5 and 10,000 iterations.
+
+```bash
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.check_getup          # resets, physics, reward scale
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid \
+  --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_v1
+```
+
 ## mjlab navigation training and evaluation
 
 The navigation actor uses the same 66 inputs as forward walking: body-frame
