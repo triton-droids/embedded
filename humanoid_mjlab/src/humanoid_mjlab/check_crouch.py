@@ -33,11 +33,16 @@ def main() -> None:
         abs(d.efc_pos[d.efc_type == mujoco.mjtConstraint.mjCNSTR_EQUALITY])
     )
     assert initial_gap < 1e-6
+    sole_gaps = []
     for side in ("left", "right"):
         g = m.geom("robot/" + side + "_foot_collision_box").id
         rot = d.geom_xmat[g].reshape(3, 3)
         assert np.linalg.norm(rot[:2, 2]) < 1e-5
-        assert abs(d.geom_xpos[g, 2] - m.geom_size[g, 2] - 0.001) < 1e-6
+        sole_gaps.append(d.geom_xpos[g, 2] - m.geom_size[g, 2])
+    # Lower sole 1 mm above ground; the legs are not mirror images, so the
+    # other may start a few millimeters higher.
+    assert abs(min(sole_gaps) - 0.001) < 1e-6
+    assert max(sole_gaps) < 0.006
     for j in range(m.njnt):
         if m.jnt_limited[j]:
             lo, hi = m.jnt_range[j]
