@@ -1,8 +1,8 @@
 import math
 import unittest
 
-from humanoid_mjlab.path_follower import LookaheadFollower, PathFollower
-from humanoid_mjlab.plan_path import PlanningMap, plan_path
+from humanoid_mjlab.navigation.path_follower import LookaheadFollower, PathFollower
+from humanoid_mjlab.navigation.plan_path import PlanningMap, plan_path
 
 
 class NavigationTests(unittest.TestCase):

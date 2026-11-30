@@ -1,6 +1,6 @@
 """Validate walking reset and target clipping with native MuJoCo.
 
-Run: mjlab/.venv/bin/python -m humanoid_mjlab.check_crouch
+Run: mjlab/.venv/bin/python -m humanoid_mjlab.scripts.check_crouch
 Uses the task physics settings and the same PD law; no GPU or Warp compilation.
 """
 
@@ -10,8 +10,8 @@ import mujoco
 import numpy as np
 from mjlab.scene import Scene
 
-from humanoid_mjlab.crouch import JOINT_TARGET_MARGIN
-from humanoid_mjlab.env_cfg import make_env_cfg
+from humanoid_mjlab.robot.crouch import JOINT_TARGET_MARGIN
+from humanoid_mjlab.tasks.walk.env_cfg import make_env_cfg
 
 
 def main() -> None:

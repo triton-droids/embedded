@@ -1,7 +1,7 @@
 """Play a checkpoint with mjlab's play script, or check the env with zero/random actions.
 
-mjlab/.venv/bin/python -m humanoid_mjlab.play Mjlab-Velocity-Flat-Humanoid --checkpoint-file latest
-mjlab/.venv/bin/python -m humanoid_mjlab.play Mjlab-Velocity-Flat-Humanoid --agent zero
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.play Mjlab-Velocity-Flat-Humanoid --checkpoint-file latest
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.play Mjlab-Velocity-Flat-Humanoid --agent zero
 """
 
 from mjlab.scripts.play import main

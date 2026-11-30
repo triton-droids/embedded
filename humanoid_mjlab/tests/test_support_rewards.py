@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import torch
 
-from humanoid_mjlab.env_cfg import (
+from humanoid_mjlab.tasks.walk.env_cfg import make_env_cfg
+from humanoid_mjlab.tasks.walk.mdp import (
     loaded_swing_penalty,
-    make_env_cfg,
     support_tracking,
 )
 

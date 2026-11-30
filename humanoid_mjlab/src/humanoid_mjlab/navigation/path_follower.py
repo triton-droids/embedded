@@ -2,7 +2,7 @@
 
 import math
 
-from humanoid_mjlab.plan_path import PlanningMap, Point
+from humanoid_mjlab.navigation.plan_path import PlanningMap, Point
 
 Twist = tuple[float, float, float]
 

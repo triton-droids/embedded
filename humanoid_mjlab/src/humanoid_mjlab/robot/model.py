@@ -23,7 +23,7 @@ Joints: 22 hinges + the free joint. 18 are motorised; the 4 others are passive,
 driven through the four-bar: `*_ankle_joint` (the foot) and `*_ankle_rod_joint`.
 The motorless upper-arm twist and the two neck joints are already welded in the XML.
 
-Run the checkpoint: mjlab/.venv/bin/python -m humanoid_mjlab.robot
+Run the checkpoint: mjlab/.venv/bin/python -m humanoid_mjlab.robot.model
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ import numpy as np
 from mjlab.actuator import IdealPdActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 
-EMBEDDED = Path(__file__).resolve().parents[3]  # .../embedded
+EMBEDDED = Path(__file__).resolve().parents[4]  # .../embedded (robot/ -> humanoid_mjlab/ -> src/ -> humanoid_mjlab/ -> embedded)
 ROBOT_XML = EMBEDDED / "simplified" / "mjcf" / "full_body.xml"
 
 # Base (free joint at the torso_link origin) height: soles 1 mm above z = 0 at the

@@ -1,7 +1,7 @@
 """Walking reset fitted to the current MJCF; validate after geometry changes.
 
 Knees bend 38 degrees (as G1's knees-bent keyframe), elbows 0.08 rad. Hip/ankle
-angles and root height were solved by fit_crouch.py with native MuJoCo
+angles and root height were solved by scripts/fit_crouch.py with native MuJoCo
 kinematics: upright torso, level soles side by side, closed connect constraints,
 and COM centered fore/aft between the soles. The legs are not mirror images, so
 the left sole starts 1.00 mm and the right 5.55 mm above the ground.
@@ -14,7 +14,7 @@ from copy import deepcopy
 
 from mjlab.entity import EntityCfg
 
-from humanoid_mjlab.robot import ROBOT_CFG, ROBOT_XML
+from humanoid_mjlab.robot.model import ROBOT_CFG, ROBOT_XML
 
 JOINT_TARGET_MARGIN = 0.03  # radians inside mechanical stops
 # Conservative crank travel, within the linkage's driven branch near zero.

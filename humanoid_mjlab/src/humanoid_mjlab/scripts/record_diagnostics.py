@@ -10,7 +10,7 @@ Also writes <output>.json (summary gait stats, steady state after --settle s)
 and <output>_telemetry.npz (every step) for offline analysis.
 
 Run on the Antioch session from /workspace/project:
-  embedded/humanoid_mjlab/.venv/bin/python -m humanoid_mjlab.record_diagnostics \
+  embedded/humanoid_mjlab/.venv/bin/python -m humanoid_mjlab.scripts.record_diagnostics \
       --checkpoint logs/rsl_rl/humanoid_forward/<run>/model_4999.pt \
       --output outputs/diag_model_4999.mp4
 """
@@ -39,9 +39,9 @@ from mjlab.envs import ManagerBasedRlEnv  # noqa: E402
 from mjlab.rl import RslRlVecEnvWrapper  # noqa: E402
 from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner  # noqa: E402
 
-from humanoid_mjlab import robot as robot_module  # noqa: E402
-from humanoid_mjlab.env_cfg import ACTION_SCALE, make_env_cfg  # noqa: E402
-from humanoid_mjlab.rl_cfg import make_rl_cfg  # noqa: E402
+from humanoid_mjlab.robot import model as robot_module  # noqa: E402
+from humanoid_mjlab.tasks.walk.env_cfg import ACTION_SCALE, make_env_cfg  # noqa: E402
+from humanoid_mjlab.tasks.walk.rl_cfg import make_rl_cfg  # noqa: E402
 
 W, H = 1920, 1080
 VW, VH = 1280, 720
@@ -237,7 +237,7 @@ def derive(tel, meta):
 
 
 def _target_bounds():
-    from humanoid_mjlab.crouch import joint_target_bounds
+    from humanoid_mjlab.robot.crouch import joint_target_bounds
 
     return joint_target_bounds(tuple(ACTION_SCALE))
 

@@ -88,7 +88,7 @@ python3 scripts/stand.py --headless    # 10 s standing test; without --headless 
 
 ## mjlab coordinate convention
 
-The mjlab adapter in [`humanoid_mjlab/src/humanoid_mjlab/robot.py`](humanoid_mjlab/src/humanoid_mjlab/robot.py)
+The mjlab adapter in [`humanoid_mjlab/src/humanoid_mjlab/robot/model.py`](humanoid_mjlab/src/humanoid_mjlab/robot/model.py)
 rotates the complete `torso_link` subtree by -90 degrees about Z relative to
 `floating_base`. This makes the **mjlab floating-root frame +X forward, +Y left,
 +Z up**, with identity root orientation at the standing reset. A forward velocity
@@ -98,8 +98,8 @@ The source URDF/MJCF and all CAD link-local frames retain their original convent
 (torso +Y forward). Joint signs, inertias and ankle-linkage anchors are preserved.
 Use the floating-root frame for mjlab velocity commands and heading calculations.
 
-Verify the adapted model with `mjlab/.venv/bin/python -m humanoid_mjlab.robot`,
-then run `mjlab/.venv/bin/python -m humanoid_mjlab.stand --headless` for the standing check.
+Verify the adapted model with `mjlab/.venv/bin/python -m humanoid_mjlab.robot.model`,
+then run `mjlab/.venv/bin/python -m humanoid_mjlab.scripts.stand --headless` for the standing check.
 
 ## mjlab navigation training and evaluation
 
@@ -121,7 +121,7 @@ With that checkout and its CUDA environment in `mjlab/`:
 
 ```bash
 export PYTHONPATH=humanoid_mjlab/src MUJOCO_GL=disable
-mjlab/.venv/bin/python -m humanoid_mjlab.train Mjlab-Velocity-Flat-Humanoid-Navigation \
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.train Mjlab-Velocity-Flat-Humanoid-Navigation \
   --env.scene.num-envs 2048 --agent.logger tensorboard --agent.run-name rrtstar_nav_v1
 ```
 
@@ -133,7 +133,7 @@ terminations for straight, slow, stop, walking turns, and pivot commands. Use `-
 checkpoint from the original forward task.
 
 ```bash
-mjlab/.venv/bin/python -m humanoid_mjlab.evaluate_navigation benchmark \
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.evaluate_navigation benchmark \
   --checkpoint "$CHECKPOINT" --output /tmp/mjlab-benchmark.json
 ```
 
@@ -153,8 +153,8 @@ measures braking.
 cat > /tmp/mjlab-map.json <<'JSON'
 {"bounds":[0,0,6,5],"obstacles":[[2.5,0,3.5,3]],"start":[1,1],"goal":[5,1]}
 JSON
-python -m humanoid_mjlab.plan_path /tmp/mjlab-map.json --clearance 0.5
-mjlab/.venv/bin/python -m humanoid_mjlab.evaluate_navigation navigate /tmp/mjlab-map.json \
+python -m humanoid_mjlab.navigation.plan_path /tmp/mjlab-map.json --clearance 0.5
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.evaluate_navigation navigate /tmp/mjlab-map.json \
   --clearance 0.5 --checkpoint "$CHECKPOINT" --output /tmp/mjlab-navigation.json
 ```
 

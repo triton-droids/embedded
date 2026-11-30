@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import torch
 
-from humanoid_mjlab.env_cfg import (
+from humanoid_mjlab.tasks.walk.env_cfg import make_env_cfg
+from humanoid_mjlab.tasks.walk.mdp import (
     expected_support_mask,
     gait_clock_observation,
-    make_env_cfg,
 )
 
 

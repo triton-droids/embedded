@@ -1,6 +1,6 @@
 """Solve the walking reset for a chosen knee bend with native MuJoCo kinematics.
 
-Run: mjlab/.venv/bin/python -m humanoid_mjlab.fit_crouch --knee-deg 38
+Run: mjlab/.venv/bin/python -m humanoid_mjlab.scripts.fit_crouch --knee-deg 38
 Prints CROUCH_HEIGHT and CROUCH_JOINT_POS to paste into crouch.py.
 
 Knees, thighs, arms, and root orientation (upright) are held fixed. Per side,
@@ -24,8 +24,8 @@ import numpy as np
 from mjlab.scene import Scene
 from scipy.optimize import least_squares
 
-from humanoid_mjlab.crouch import CROUCH_HEIGHT, CROUCH_JOINT_POS
-from humanoid_mjlab.env_cfg import make_env_cfg
+from humanoid_mjlab.robot.crouch import CROUCH_HEIGHT, CROUCH_JOINT_POS
+from humanoid_mjlab.tasks.walk.env_cfg import make_env_cfg
 
 SOLE_GAP = 0.001  # m, lower sole above the ground
 FREE = ("hip1", "hip2", "ankle", "ankle_crank", "ankle_rod")

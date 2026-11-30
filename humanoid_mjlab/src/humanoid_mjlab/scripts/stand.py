@@ -5,8 +5,8 @@ stepped by mjlab's Simulation (MuJoCo Warp). Every physics step the PD actuators
 robot.py get the same fixed joint targets (all 0) and compute
 tau = clamp(kp * (0 - q) - kd * dq, -peak, peak).
 
-  mjlab/.venv/bin/python -m humanoid_mjlab.stand --headless   # checkpoint, 10 s
-  mjlab/.venv/bin/mjpython -m humanoid_mjlab.stand            # viewer (macOS: mjpython)
+  mjlab/.venv/bin/python -m humanoid_mjlab.scripts.stand --headless   # checkpoint, 10 s
+  mjlab/.venv/bin/mjpython -m humanoid_mjlab.scripts.stand            # viewer (macOS: mjpython)
 
 The viewer is MuJoCo's passive viewer on a CPU copy of the scene model: each frame
 the Warp state (qpos, qvel, ctrl) is copied into it and mj_forward recomputes contacts,
@@ -28,7 +28,7 @@ from mjlab.scene import Scene, SceneCfg
 from mjlab.sim import Simulation, SimulationCfg
 from mjlab.terrains import TerrainEntityCfg
 
-from humanoid_mjlab.robot import ROBOT_CFG
+from humanoid_mjlab.robot.model import ROBOT_CFG
 
 PRINT_EVERY_S = 1.0
 

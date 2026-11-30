@@ -5,8 +5,8 @@ import json
 import math
 from pathlib import Path
 
-from humanoid_mjlab.path_follower import LookaheadFollower, PathFollower, Twist, angle_error
-from humanoid_mjlab.plan_path import PlanningMap, Point, add_planning_args, plan_path
+from humanoid_mjlab.navigation.path_follower import LookaheadFollower, PathFollower, Twist, angle_error
+from humanoid_mjlab.navigation.plan_path import PlanningMap, Point, add_planning_args, plan_path
 
 
 def _benchmark_cases(speed: float, yaw: float, stop_at: float):
@@ -32,9 +32,9 @@ def run(args, map_: PlanningMap | None, path: list[Point] | None) -> dict:
     from mjlab.rl import RslRlVecEnvWrapper
     from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
 
-    from humanoid_mjlab.env_cfg import FixedVelocityCommand, FixedVelocityCommandCfg
-    from humanoid_mjlab.env_cfg import FORWARD_SPEED, NAV_YAW_RATE, make_env_cfg
-    from humanoid_mjlab.rl_cfg import make_rl_cfg
+    from humanoid_mjlab.tasks.walk.mdp import FixedVelocityCommand, FixedVelocityCommandCfg
+    from humanoid_mjlab.tasks.walk.env_cfg import FORWARD_SPEED, NAV_YAW_RATE, make_env_cfg
+    from humanoid_mjlab.tasks.walk.rl_cfg import make_rl_cfg
 
     follower: PathFollower | None = None
     schedule: list[tuple[float, Twist]] = []
