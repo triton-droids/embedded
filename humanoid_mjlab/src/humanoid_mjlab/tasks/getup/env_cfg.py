@@ -5,10 +5,13 @@ walking terms: no velocity command, no foot-swing or air-time rewards, no fall
 termination (the robot starts fallen). What it shares with walking comes from
 ../common.py and robot/crouch.py, so the two policies can be switched at run time.
 
-FIRST VERSION / PLACEHOLDER: the structure is complete and the env steps, but the
-reward weights, action scale and reset distribution are first guesses. They are
-all module constants or make_getup_env_cfg() parameters below; tune them with
-training runs.
+Episodes start from a pool of fallen poses already at rest on the floor
+(start_pool.py; generate it once with scripts/make_getup_start_pool.py). The pool is
+made with the "drop" reset below: make_getup_env_cfg(start_pool=False).
+
+FIRST VERSION: the structure is complete and the env trains end to end, but the
+reward weights and action scale are first guesses. They are all module constants or
+make_getup_env_cfg() parameters below; tune them with training runs.
 """
 
 import math
@@ -39,7 +42,7 @@ from humanoid_mjlab.tasks.common import (
     foot_contact_sensor,
     motor_joints,
 )
-from humanoid_mjlab.tasks.getup import mdp
+from humanoid_mjlab.tasks.getup import mdp, start_pool as pool
 
 # ----------------------------------------------------------------------------- settings
 EPISODE_S = 10.0  # s per attempt; time-out is the only end (no fall termination)
@@ -65,13 +68,29 @@ GETUP_ACTION_SCALE = {
 }
 assert tuple(GETUP_ACTION_SCALE) == MOTOR_JOINTS, "GETUP_ACTION_SCALE must list the shared motor joints"
 
-# Reset: the robot is placed above the floor in a random orientation (prone, supine,
-# on a side, upside down, ...) with random joint angles, and falls during the first
-# ~0.5 s. Ankle cranks keep the crouch value: a random crank angle would not match
-# the passive foot/rod angles and the four-bar equality would snap them together.
+# Drop reset (used to generate the start pool): the robot is placed above the floor in a
+# random orientation (prone, supine, on a side, upside down, ...) with random joint
+# angles and falls. The ankle joints are not written: mjlab first resets every env to
+# the model's zero pose, so crank, foot and rod all start at 0, where the four-bar is
+# closed (a random crank angle would not match the passive foot and rod angles).
 RESET_EXTRA_HEIGHT = (0.10, 0.20)  # m above the crouch root height (CROUCH_HEIGHT, 0.64 m)
 RESET_JOINT_OFFSET = (-0.6, 0.6)  # rad around the crouch, clamped to the joint limits
 RESET_JOINTS = tuple(j for j in MOTOR_JOINTS if "ankle" not in j)
+
+# Start pool (start_pool.py, scripts/make_getup_start_pool.py). Generation holds the
+# sampled joint pose with the PD controllers while the robot falls, waits until it is at
+# rest and drops states that ended up standing (curriculum starts such as kneeling or
+# crouching are to be added separately later).
+START_POOL_SIZE = 16384  # states; 4x the 4096 training envs, plus random yaw per reset
+START_POOL_REST_JOINT_SPEED = 0.1  # rad/s, every joint slower than this ...
+START_POOL_REST_ROOT_SPEED = 0.05  # m/s, ... and the root slower than this ...
+START_POOL_REST_HOLD_S = 0.2  # s, ... for this long counts as at rest
+START_POOL_SETTLE_TIMEOUT_S = 3.0  # s; not at rest by then: dropped
+START_POOL_MAX_HEIGHT = 0.45  # m; torso at or above this: standing, dropped
+START_POOL_MAX_UPRIGHT = 0.8  # cos(tilt); torso this upright or more: dropped
+# Applied at every reset (keeps a resting pose at rest): random heading and floor offset.
+START_POOL_XY_RANGE = (-0.2, 0.2)  # m
+START_POOL_YAW_RANGE = (-math.pi, math.pi)  # rad
 
 # Reward thresholds (torso origin height; crouch 0.64 m, lying flat about 0.1-0.2 m).
 LYING_HEIGHT = 0.15  # m, height reward is 0 at or below this
@@ -94,7 +113,8 @@ def getup_robot_cfg(self_collision: bool = SELF_COLLISION):
     return cfg
 
 
-def make_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBasedRlEnvCfg:
+    """start_pool: reset from the resting start pool (training); False: drop reset."""
     feet = foot_contact_sensor()
     # Every robot body except the soles, against the ground.
     body_ground = ContactSensorCfg(
@@ -173,7 +193,7 @@ def make_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     }
 
     # ------------------------------------------------------------------------- resets (events)
-    events = {
+    drop_reset = {
         "reset_fallen_root": EventTermCfg(
             func=envs_mdp.reset_root_state_uniform,
             mode="reset",
@@ -198,6 +218,16 @@ def make_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
                 "asset_cfg": SceneEntityCfg("robot", joint_names=RESET_JOINTS),
             },
         ),
+    }
+    pool_reset = {
+        "reset_from_start_pool": EventTermCfg(
+            func=pool.reset_from_start_pool,
+            mode="reset",
+            params={"xy_range": START_POOL_XY_RANGE, "yaw_range": START_POOL_YAW_RANGE},
+        ),
+    }
+    events = {
+        **(pool_reset if start_pool else drop_reset),
         # Domain randomization (friction, masses, pushes, encoder bias) goes here later.
     }
 

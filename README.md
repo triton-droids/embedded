@@ -188,9 +188,11 @@ humanoid_mjlab/
     │   ├── common.py   what every task shares (motor joints, timing, actor terms, foot sensor)
     │   ├── walk/       env_cfg.py (settings) · mdp.py (gait clock, commands, rewards) · rl_cfg.py (PPO)
     │   └── getup/      env_cfg.py (settings) · mdp.py (rewards, critic obs) · rl_cfg.py (PPO)
+    │                   · start_pool.py (resting start states: generation and reset event)
     ├── navigation/     plan_path.py (RRT*) · path_follower.py
     └── scripts/        entry points: python -m humanoid_mjlab.scripts.<name>
                         train · play · stand · check_crouch · fit_crouch · check_getup
+                        make_getup_start_pool
                         record_diagnostics · evaluate_navigation
 ```
 
@@ -226,7 +228,7 @@ mjlab/.venv/bin/python -m humanoid_mjlab.scripts.record_diagnostics \
 `Mjlab-Getup-Flat-Humanoid`: from a random fallen pose to standing on the feet. It is
 built from scratch rather than from mjlab's velocity task, so none of the walking terms
 carry over. The structure is complete and the environment trains end to end; reward
-weights, action scale and resets are first guesses to tune.
+weights and action scale are first guesses to tune.
 
 - **Shared with walking** (so the policies can be switched at run time; checked by
   `tests/test_task_contract.py`): the 18 motor joints, the robot entity with its crouch
@@ -239,19 +241,52 @@ weights, action scale and resets are first guesses to tune.
     height and ground contacts (67),
   - action scale up to 1 rad per unit (walking 0.1-0.35),
   - self-collision on (`SELF_COLLISION`; walking keeps it off), with a penalty term,
-  - resets: random orientation 0.1-0.2 m above the crouch height, motor joints within
-    ±0.6 rad of the crouch (ankle cranks fixed so the four-bar stays closed); the robot
-    falls during the first ~0.5 s,
+  - resets: from a start pool of fallen poses already at rest on the floor (below), with
+    a random heading and a ±0.2 m floor offset per reset,
   - rewards: torso height, uprightness, standing on the feet only, non-foot ground contact
     once risen, plus action-rate, joint-velocity, torque, joint-limit and self-collision
     penalties,
   - only time-out (10 s) and NaN terminate: the robot starts fallen,
   - PPO as walking, but `init_std` 0.5 and 10,000 iterations.
 
+### Start pool
+
+Dropping the robot at every reset wasted the first ~1 s of each episode on the fall,
+and about one drop in eight landed standing. The get-up task therefore resets from a
+pool of fallen poses that have already come to rest (`tasks/getup/start_pool.py`):
+
+1. `scripts/make_getup_start_pool.py` (once) drops robots with the "drop" reset: random
+   orientation 0.1-0.2 m above the crouch height, motor joints within ±0.6 rad of the
+   crouch (ankle joints stay at the four-bar's closed zero pose). The PD controllers
+   hold that sampled pose while the robot falls. A state is kept the first time the robot
+   has been at rest for 0.2 s (every joint < 0.1 rad/s, root < 0.05 m/s), unless it
+   ended up standing (torso ≥ 0.45 m or within ~37° of upright); robots not at rest
+   after 3 s are dropped. Defaults: 16,384 states (`START_POOL_*` in
+   `tasks/getup/env_cfg.py`).
+2. Every reset picks a random pool state, turns it to a random heading and shifts it on
+   the floor (a resting pose stays at rest), with zero velocity.
+
+A state is the torso height and orientation plus all 22 joint angles (including the
+passive ankle joints, so the four-bar stays closed), and the 18 PD targets it came to
+rest under; about 3 MB for 16k states. On CPU, 96% of drops are kept; poses are about
+half face down and half face up (the box-shaped torso rarely rests on its side).
+
+The pool is a generated file, not in git: `runs/getup_start_pool.pt` by default, or the
+path in `$GETUP_START_POOL`. Generate it on the machine that trains; the get-up task
+stops with an error that says how if the file is missing. It also writes
+`runs/getup_start_pool.png` with 12 random states to look at.
+
+### Train get-up on Antioch
+
 ```bash
-mjlab/.venv/bin/python -m humanoid_mjlab.scripts.check_getup          # resets, physics, reward scale
+cd embedded && git switch sim-locomotion && git pull --ff-only
+export PYTHONPATH=humanoid_mjlab/src
+DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh          # optional: everything runs (~2 min)
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.make_getup_start_pool    # runs/getup_start_pool.pt + .png
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.check_getup              # starts, physics, reward scale
 mjlab/.venv/bin/python -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid \
-  --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_v1
+  --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_pool_v1
+tensorboard --logdir logs/rsl_rl/humanoid_getup     # curves
 ```
 
 ## mjlab navigation training and evaluation

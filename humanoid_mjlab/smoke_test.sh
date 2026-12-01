@@ -4,7 +4,7 @@
 #   humanoid_mjlab/smoke_test.sh            # from the embedded repo root
 #   DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh
 #
-# Needs mjlab/.venv (see README "mjlab setup"). Works on CPU (a Mac takes a few
+# Needs mjlab/.venv (see README "Setup"). Works on CPU (a Mac takes a few
 # minutes, mostly kernel compilation on the first run). Trains each task for 2
 # iterations with 16 envs and feeds those checkpoints to play, the navigation
 # benchmark, the route follower and the diagnostics video, so the policies are
@@ -71,6 +71,10 @@ step "robot.model checkpoint"           env MUJOCO_GL=disable $PY -m humanoid_mj
 step "scripts.check_crouch"             env MUJOCO_GL=disable $PY -m humanoid_mjlab.scripts.check_crouch
 step "scripts.stand --headless"         env MUJOCO_GL=disable $PY -m humanoid_mjlab.scripts.stand --headless
 step "scripts.fit_crouch --knee-deg 38" env MUJOCO_GL=disable $PY -m humanoid_mjlab.scripts.fit_crouch --knee-deg 38
+# A small get-up start pool in the temporary folder; every get-up step below uses it.
+export GETUP_START_POOL=$OUT/getup_start_pool.pt
+step "make_getup_start_pool (64 states)" $PY -m humanoid_mjlab.scripts.make_getup_start_pool \
+    --size 64 --num-envs 32 --device "$DEVICE" --preview 4
 step "scripts.check_getup"              env MUJOCO_GL=disable $PY -m humanoid_mjlab.scripts.check_getup --num-envs 8 --seconds 2 --device "$DEVICE"
 
 echo "-- training (2 iterations each)"
