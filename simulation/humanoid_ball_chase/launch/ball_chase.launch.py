@@ -7,7 +7,7 @@ follows /ball_chase/cmd_vel (forward speed and yaw rate, converted per step).
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node, SetParameter
 from launch_ros.substitutions import FindPackageShare
@@ -19,6 +19,22 @@ def generate_launch_description():
     # With the world model the head follows the detection when seen and the prediction while coasting.
     head_target = PythonExpression(["'/ball_chase/head_target' if '", arg('world_model'),
                                     "' == 'true' else '/vision/target_center'"])
+    vision_params = [{
+        'target_timeout_s': ParameterValue(arg('vision_target_timeout_s'), value_type=float),
+        'model_path': ParameterValue(arg('vision_model_path'), value_type=str),
+        'device': ParameterValue(arg('vision_device'), value_type=str),
+        'detector': ParameterValue(arg('vision_detector'), value_type=str),
+        'target_class_id': ParameterValue(arg('vision_target_class'), value_type=int),
+        'world_model': ParameterValue(arg('world_model'), value_type=bool),
+        'kick': ParameterValue(arg('kick'), value_type=bool),
+        'shoot': ParameterValue(arg('shoot'), value_type=bool),
+        'shoot_goal_frame': ParameterValue(arg('shoot_goal_frame'), value_type=str),
+        'shoot_goal_x_m': ParameterValue(arg('shoot_goal_x_m'), value_type=float),
+        'shoot_goal_y_m': ParameterValue(arg('shoot_goal_y_m'), value_type=float),
+        # Measured in this scene (2026-11-10): the MuJoCo ball's speed decays at
+        # ~0.06/s, far less than turf (~0.4/s, the tracker default).
+        'tracker.friction': 0.06,
+    }]
     return LaunchDescription([
         DeclareLaunchArgument('use_viewer', default_value='true'),
         DeclareLaunchArgument('controller', default_value='policy',
@@ -119,6 +135,14 @@ def generate_launch_description():
         # the 16-leg route (input age max 5-10 ms).
         DeclareLaunchArgument('real_time_factor', default_value='0.3',
                               description='With sim_time: physics pace relative to real time'),
+        DeclareLaunchArgument('use_bt', default_value='false', choices=['true', 'false'],
+                              description='Route /ball_chase/cmd_vel and /walk/kick through humanoid_task_bt'),
+        DeclareLaunchArgument('bt_web', default_value='false', choices=['true', 'false'],
+                              description='With use_bt:=true: start bt_web_monitor workbench UI'),
+        DeclareLaunchArgument('bt_web_port', default_value='8082',
+                              description='With use_bt:=true bt_web:=true: HTTP port for bt_web_monitor'),
+        DeclareLaunchArgument('bt_head_search', default_value='true', choices=['true', 'false'],
+                              description='With use_bt:=true: sweep /head/servo_target_rad while ball is lost'),
         SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
         SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1'),
         SetParameter(name='use_sim_time', value=ParameterValue(arg('sim_time'), value_type=bool)),
@@ -169,20 +193,37 @@ def generate_launch_description():
                               # floating_base height when standing in this model (measured 0.632 m).
                               'base_height_m': 0.63}]),
             Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
-                 parameters=[{'target_timeout_s':ParameterValue(arg('vision_target_timeout_s'), value_type=float),
-                             'model_path':ParameterValue(arg('vision_model_path'), value_type=str),
-                             'device':ParameterValue(arg('vision_device'), value_type=str),
-                             'detector':ParameterValue(arg('vision_detector'), value_type=str),
-                             'target_class_id':ParameterValue(arg('vision_target_class'), value_type=int),
-                             'world_model':ParameterValue(arg('world_model'), value_type=bool),
-                             'kick':ParameterValue(arg('kick'), value_type=bool),
-                             'shoot':ParameterValue(arg('shoot'), value_type=bool),
-                             'shoot_goal_frame':ParameterValue(arg('shoot_goal_frame'), value_type=str),
-                             'shoot_goal_x_m':ParameterValue(arg('shoot_goal_x_m'), value_type=float),
-                             'shoot_goal_y_m':ParameterValue(arg('shoot_goal_y_m'), value_type=float),
-                             # Measured in this scene (2026-11-10): the MuJoCo ball's speed decays at
-                             # ~0.06/s, far less than turf (~0.4/s, the tracker default).
-                             'tracker.friction':0.06}]),
+                 condition=UnlessCondition(arg('use_bt')),
+                 parameters=vision_params),
+            Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
+                 condition=IfCondition(arg('use_bt')),
+                 parameters=vision_params,
+                 remappings=[('/ball_chase/cmd_vel', '/ball_chase/legacy_cmd_vel'),
+                             ('/walk/kick', '/ball_chase/legacy_kick')]),
+            Node(package='humanoid_task_bt', executable='task_bt_node', name='task_bt_node',
+                 condition=IfCondition(arg('use_bt')), output='screen',
+                 parameters=[{
+                     'cmd_vel_topic': '/ball_chase/cmd_vel',
+                     'head_yaw_topic': PythonExpression([
+                         "'/head/servo_target_rad' if '", arg('bt_head_search'), "' == 'true' else '/task_bt/head_yaw_rad'"
+                     ]),
+                     'walk_kick_topic': '/walk/kick',
+                     'publish_walk_kick': ParameterValue(arg('kick'), value_type=bool),
+                     'publish_mode_requests': False,
+                     'kick_enabled': ParameterValue(arg('kick'), value_type=bool),
+                     'has_goal': ParameterValue(arg('shoot'), value_type=bool),
+                     'goal_frame': ParameterValue(arg('shoot_goal_frame'), value_type=str),
+                     'goal_x_m': ParameterValue(arg('shoot_goal_x_m'), value_type=float),
+                     'goal_y_m': ParameterValue(arg('shoot_goal_y_m'), value_type=float),
+                     'allow_test_override': False,
+                 }]),
+            Node(package='humanoid_task_bt', executable='bt_web_monitor', name='bt_web_monitor',
+                 condition=IfCondition(PythonExpression([
+                     "'", arg('use_bt'), "' == 'true' and '", arg('bt_web'), "' == 'true'"
+                 ])),
+                 output='screen',
+                 parameters=[{'host': '127.0.0.1',
+                              'port': ParameterValue(arg('bt_web_port'), value_type=int)}]),
             Node(package='humanoid_ball_chase', executable='ball_chase_astar',
                  condition=IfCondition(arg('enable_astar')), output='screen',
                  parameters=[{'odom_topic': PythonExpression(["'/localization/odom' if '", arg('enable_vio'),
