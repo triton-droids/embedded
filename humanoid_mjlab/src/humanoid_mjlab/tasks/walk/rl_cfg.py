@@ -10,8 +10,18 @@ from mjlab.rl import (
 )
 
 
-def make_rl_cfg(*, navigation: bool = False) -> RslRlOnPolicyRunnerCfg:
-    hidden_dims = (768, 512, 256) if navigation else (512, 256, 128)
+def make_rl_cfg(
+    *, navigation: bool = False, sim2real: bool = False, lipm: bool = False
+) -> RslRlOnPolicyRunnerCfg:
+    hidden_dims = (768, 512, 256) if (navigation or sim2real) else (512, 256, 128)
+    if sim2real:
+        experiment_name = "humanoid_sim2real"
+    elif lipm:
+        experiment_name = "humanoid_lipm"
+    elif navigation:
+        experiment_name = "humanoid_navigation"
+    else:
+        experiment_name = "humanoid_forward"
     return RslRlOnPolicyRunnerCfg(
         actor=RslRlModelCfg(
             hidden_dims=hidden_dims,
@@ -42,7 +52,7 @@ def make_rl_cfg(*, navigation: bool = False) -> RslRlOnPolicyRunnerCfg:
             desired_kl=0.01,
             max_grad_norm=1.0,
         ),
-        experiment_name="humanoid_navigation" if navigation else "humanoid_forward",
+        experiment_name=experiment_name,
         save_interval=50,  # iterations between checkpoints
         num_steps_per_env=24,
         max_iterations=5_000,
