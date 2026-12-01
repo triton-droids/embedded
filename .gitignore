@@ -20,3 +20,5 @@ MUJOCO_LOG.TXT
 /humanoid_*_20261126.json
 /diag_*.json
 /humanoid_left_leg_diagnostic_*.png
+# Antioch CLI local state (antioch.yaml is tracked)
+.antioch/

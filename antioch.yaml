@@ -1,0 +1,32 @@
+schema_version: 6
+# Antioch project for training humanoid_mjlab on a cloud GPU (README, "Antioch").
+# The id is the immutable identity Antioch sessions use; keep it.
+id: "embedded-humanoid-9087be036abc47d5bd630b2727e4d4d8"
+name: "embedded-humanoid"
+# No Antioch scenarios: training runs as commands (`antioch service exec`).
+scenario_paths: []
+
+services:
+  sim:
+    # The image adds mjlab at the pinned revision (/opt/mjlab, $MJLAB_PYTHON) to
+    # Antioch's base engine; see antioch/Dockerfile.
+    build:
+      context: antioch
+      dockerfile: Dockerfile
+    resources:
+      gpu: rtx-pro-6000
+    # Copied into the session before every command, and kept in sync while one is
+    # attached. Only what training needs: the package and the simplified robot model
+    # (33 MB); not detailed/ (156 MB CAD), not mjlab/ or runs/ (git-ignored, so never
+    # synced). Nothing is copied back: fetch results with `antioch service cp`.
+    sync:
+      - source: humanoid_mjlab
+        target: /workspace/project/humanoid_mjlab
+        exclude: ["**/__pycache__/**", ".venv/**"]
+      - source: simplified
+        target: /workspace/project/simplified
+    ports:
+      # TensorBoard: `antioch service ports --bind sim.tensorboard=127.0.0.1:6006 --serve`
+      - name: tensorboard
+        port: 6006
+        direction: client-to-service

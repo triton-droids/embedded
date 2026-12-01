@@ -278,16 +278,64 @@ stops with an error that says how if the file is missing. It also writes
 
 ### Train get-up on Antioch
 
+See "Antioch (cloud GPU)" below for connecting. Inside a session shell:
+
 ```bash
-cd embedded && git switch sim-locomotion && git pull --ff-only
-export PYTHONPATH=humanoid_mjlab/src
-DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh          # optional: everything runs (~2 min)
-mjlab/.venv/bin/python -m humanoid_mjlab.scripts.make_getup_start_pool    # runs/getup_start_pool.pt + .png
-mjlab/.venv/bin/python -m humanoid_mjlab.scripts.check_getup              # starts, physics, reward scale
-mjlab/.venv/bin/python -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid \
+DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh                                # optional, ~2 min
+$MJLAB_PYTHON -m humanoid_mjlab.scripts.make_getup_start_pool             # runs/getup_start_pool.pt + .png
+$MJLAB_PYTHON -m humanoid_mjlab.scripts.check_getup                       # starts, physics, reward scale
+$MJLAB_PYTHON -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid \
   --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_pool_v1
-tensorboard --logdir logs/rsl_rl/humanoid_getup     # curves
 ```
+
+## Antioch (cloud GPU)
+
+Antioch is not a machine to SSH into: you start a *session* for an Antioch *project* and
+run commands in its `sim` service. This repository is a project (`antioch.yaml` at the
+root): an RTX PRO 6000 session whose image (`antioch/Dockerfile`) is Antioch's base
+engine plus mjlab at the pinned revision in `/opt/mjlab` (`$MJLAB_PYTHON`,
+`PYTHONPATH` and `MUJOCO_GL=egl` are set). Before every command your local
+`humanoid_mjlab/` and `simplified/` are copied to `/workspace/project` and kept in sync
+while a command is attached, so edit locally and rerun. Nothing comes back by itself:
+copy results out with `antioch service cp` before releasing the session, which deletes
+its files.
+
+Everything below runs on your computer, from the `embedded` root, with the `antioch`
+CLI signed in (`antioch auth login`; `antioch auth whoami` shows the organization).
+
+```bash
+antioch session new --idle-timeout 4h       # first time: builds the image (minutes)
+antioch session list                        # the session id, if you need --session
+antioch service shell                       # interactive shell in the session
+```
+
+In that shell: `nvidia-smi`, then the commands of "Train get-up on Antioch". A long run
+should not depend on one shell staying open: run it from a local `tmux` with
+`antioch service exec`, which keeps it attached (and the session in use) after you
+detach:
+
+```bash
+tmux new -s getup
+antioch service exec -- bash -lc '$MJLAB_PYTHON -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_pool_v1'
+```
+
+TensorBoard (two more local terminals, then open http://127.0.0.1:6006):
+
+```bash
+antioch service exec -- bash -lc '$MJLAB_PYTHON -m tensorboard.main --logdir logs/rsl_rl --host 0.0.0.0 --port 6006'
+antioch service ports --bind sim.tensorboard=127.0.0.1:6006 --serve
+```
+
+Copy results back, then release the session (it stops billing and deletes its files):
+
+```bash
+antioch service cp sim:/workspace/project/logs/rsl_rl/humanoid_getup runs/antioch/humanoid_getup
+antioch service cp sim:/workspace/project/runs/getup_start_pool.pt runs/getup_start_pool.pt
+antioch session release
+```
+
+The session image is built from `antioch/Dockerfile` on the first `session new` and
+reused while it is unchanged; editing synced files never rebuilds it.
 
 ## mjlab navigation training and evaluation
 

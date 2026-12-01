@@ -134,8 +134,11 @@ def main() -> None:
     }
     if args.preview:
         preview = output.with_suffix(".png")
-        render_preview(env, pool, min(args.preview, len(height)), preview, args.seed)
-        summary["preview"] = str(preview)
+        try:  # the pool is saved already; a machine without headless GL only loses the picture
+            render_preview(env, pool, min(args.preview, len(height)), preview, args.seed)
+            summary["preview"] = str(preview)
+        except Exception as error:  # noqa: BLE001
+            summary["preview"] = f"not rendered: {type(error).__name__}: {error}"
     print(json.dumps(summary, indent=2))
 
 

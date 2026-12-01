@@ -13,8 +13,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-PY=mjlab/.venv/bin/python
-[[ -x $PY ]] || { echo "No $PY: set up mjlab first (README, 'mjlab setup')." >&2; exit 1; }
+# mjlab's Python: $MJLAB_PYTHON in an Antioch session (set by antioch/Dockerfile),
+# otherwise the checkout at the repository root.
+PY=${MJLAB_PYTHON:-mjlab/.venv/bin/python}
+[[ -x $PY ]] || { echo "No $PY: set up mjlab first (README, 'Setup')." >&2; exit 1; }
 export PYTHONPATH=humanoid_mjlab/src
 DEVICE=${DEVICE:-cpu}
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/humanoid_mjlab_smoke.XXXXXX")
