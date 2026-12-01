@@ -15,6 +15,11 @@ services:
       dockerfile: Dockerfile
     resources:
       gpu: rtx-pro-6000
+    environment:
+      # Antioch sets PYTHONPATH to /workspace/project:/workspace/project/src at run time,
+      # which overrides the Dockerfile's ENV and makes the outer humanoid_mjlab/ folder
+      # shadow the package in humanoid_mjlab/src.
+      PYTHONPATH: /workspace/project/humanoid_mjlab/src
     # Copied into the session before every command, and kept in sync while one is
     # attached. Only what training needs: the package and the simplified robot model
     # (33 MB); not detailed/ (156 MB CAD), not mjlab/ or runs/ (git-ignored, so never

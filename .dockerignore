@@ -1,0 +1,10 @@
+# Kept out of the Antioch source pack that `antioch session new` uploads (limit 512 MiB).
+# The session only needs what antioch.yaml syncs (humanoid_mjlab/, simplified/); the
+# image is built from antioch/ alone.
+.claude/
+detailed/
+mjlab/
+runs/
+logs/
+**/__pycache__/
+**/.venv/

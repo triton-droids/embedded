@@ -21,6 +21,7 @@ RUN git clone https://github.com/mujocolab/mjlab.git /opt/mjlab \
     && cd /opt/mjlab && uv sync
 
 # Every command in the session: run Python as $MJLAB_PYTHON -m humanoid_mjlab.<...>.
+# Antioch replaces PYTHONPATH at run time; antioch.yaml's `environment` sets the one used.
 ENV MJLAB_PYTHON=/opt/mjlab/.venv/bin/python \
     PYTHONPATH=/workspace/project/humanoid_mjlab/src \
     MUJOCO_GL=egl
