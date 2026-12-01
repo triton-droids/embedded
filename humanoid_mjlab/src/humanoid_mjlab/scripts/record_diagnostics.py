@@ -20,12 +20,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+# Headless rendering: EGL on Linux (Antioch), CGL on macOS (EGL does not exist there).
+os.environ.setdefault("MUJOCO_GL", {"Linux": "egl", "Darwin": "cgl"}.get(platform.system(), "glfw"))
 
 import matplotlib
 
@@ -85,18 +87,18 @@ def xml_joint_ranges() -> dict[str, tuple[float, float]]:
 
 
 # --------------------------------------------------------------------- rollout
-def rollout(checkpoint: Path, seconds: float, seed: int):
+def rollout(checkpoint: Path, seconds: float, seed: int, device: str = "cuda:0"):
     cfg = make_env_cfg(play=True)
     cfg.seed = seed
     cfg.scene.num_envs = 1
     cfg.viewer.width, cfg.viewer.height = VW, VH
     agent_cfg = make_rl_cfg()
-    env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0", render_mode="rgb_array")
+    env = ManagerBasedRlEnv(cfg=cfg, device=device, render_mode="rgb_array")
     wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     try:
-        runner = VelocityOnPolicyRunner(wrapped, asdict(agent_cfg), device="cuda:0")
-        runner.load(str(checkpoint), load_cfg={"actor": True}, strict=True, map_location="cuda:0")
-        policy = runner.get_inference_policy(device="cuda:0")
+        runner = VelocityOnPolicyRunner(wrapped, asdict(agent_cfg), device=device)
+        runner.load(str(checkpoint), load_cfg={"actor": True}, strict=True, map_location=device)
+        policy = runner.get_inference_policy(device=device)
         obs, _ = wrapped.reset()
         robot = env.scene["robot"]
         contact_sensor = env.scene["feet_ground_contact"]
@@ -455,9 +457,10 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--window", type=float, default=3.0, help="rolling plot window, s")
     p.add_argument("--settle", type=float, default=2.0, help="ignore first s in summary")
+    p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     args = p.parse_args()
 
-    tel, meta, frames = rollout(args.checkpoint, args.seconds, args.seed)
+    tel, meta, frames = rollout(args.checkpoint, args.seconds, args.seed, args.device)
     sig, events, bounds = derive(tel, meta)
     dt = meta["dt"]
     label = f"{args.checkpoint.parent.name}/{args.checkpoint.name}   seed {args.seed}"

@@ -69,11 +69,11 @@ assert tuple(GETUP_ACTION_SCALE) == MOTOR_JOINTS, "GETUP_ACTION_SCALE must list 
 # on a side, upside down, ...) with random joint angles, and falls during the first
 # ~0.5 s. Ankle cranks keep the crouch value: a random crank angle would not match
 # the passive foot/rod angles and the four-bar equality would snap them together.
-RESET_EXTRA_HEIGHT = (0.10, 0.20)  # m above the crouch root height (0.66 m)
+RESET_EXTRA_HEIGHT = (0.10, 0.20)  # m above the crouch root height (CROUCH_HEIGHT, 0.64 m)
 RESET_JOINT_OFFSET = (-0.6, 0.6)  # rad around the crouch, clamped to the joint limits
 RESET_JOINTS = tuple(j for j in MOTOR_JOINTS if "ankle" not in j)
 
-# Reward thresholds (torso origin height; crouch = 0.66 m, lying flat about 0.1-0.2 m).
+# Reward thresholds (torso origin height; crouch 0.64 m, lying flat about 0.1-0.2 m).
 LYING_HEIGHT = 0.15  # m, height reward is 0 at or below this
 STANDING_HEIGHT = CROUCH_HEIGHT  # m, height reward is 1 at or above this
 STAND_MIN_HEIGHT = 0.55  # m, "standing" check

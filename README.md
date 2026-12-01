@@ -101,41 +101,125 @@ Use the floating-root frame for mjlab velocity commands and heading calculations
 Verify the adapted model with `mjlab/.venv/bin/python -m humanoid_mjlab.robot.model`,
 then run `mjlab/.venv/bin/python -m humanoid_mjlab.scripts.stand --headless` for the standing check.
 
-## mjlab setup and package layout
+## humanoid_mjlab: start here (setup, layout, daily commands)
+
+### What changed for teammates (`sim-locomotion` after `b1400d91`)
+
+The `humanoid_mjlab` package was split into folders, and a get-up task was added.
+Walking behaves exactly as before: the full walking and navigation configs are
+byte-identical to `b1400d91` (gait clock and support rewards included), and all of
+its tests pass. What you need to change is how you call things:
+
+| Before | Now |
+|---|---|
+| `python -m humanoid_mjlab.train` / `.play` | `python -m humanoid_mjlab.scripts.train` / `.scripts.play` |
+| `python -m humanoid_mjlab.stand`, `.check_crouch`, `.fit_crouch` | `python -m humanoid_mjlab.scripts.stand`, `.scripts.check_crouch`, `.scripts.fit_crouch` |
+| `python -m humanoid_mjlab.record_diagnostics`, `.evaluate_navigation` | `python -m humanoid_mjlab.scripts.record_diagnostics`, `.scripts.evaluate_navigation` |
+| `python -m humanoid_mjlab.robot` | `python -m humanoid_mjlab.robot.model` |
+| `python -m humanoid_mjlab.plan_path` | `python -m humanoid_mjlab.navigation.plan_path` |
+| `from humanoid_mjlab.robot import ...` | `from humanoid_mjlab.robot.model import ...` |
+| `from humanoid_mjlab.crouch import ...` | `from humanoid_mjlab.robot.crouch import ...` |
+| `from humanoid_mjlab.env_cfg import make_env_cfg, ACTION_SCALE, ...` (settings) | `from humanoid_mjlab.tasks.walk.env_cfg import ...` |
+| `from humanoid_mjlab.env_cfg import support_tracking, FixedVelocityCommand, ...` (functions, classes, `GAIT_*`) | `from humanoid_mjlab.tasks.walk.mdp import ...` |
+| `from humanoid_mjlab.rl_cfg import make_rl_cfg` | `from humanoid_mjlab.tasks.walk.rl_cfg import make_rl_cfg` |
+| `import humanoid_mjlab.tasks` (registers tasks) | unchanged |
+
+Task names and log folders (`logs/rsl_rl/humanoid_forward`, `humanoid_navigation`)
+are unchanged, so existing checkpoints load as before. Get-up logs go to
+`logs/rsl_rl/humanoid_getup`.
+
+Update an existing clone (a fast-forward on top of `b1400d91`):
+
+```bash
+git switch sim-locomotion
+git pull --ff-only
+```
+
+Local commits or uncommitted edits on the old flat files (`env_cfg.py`, `crouch.py`,
+`robot.py`, ...): commit them, then `git pull --rebase`. Git follows the renames, so
+edits to `env_cfg.py` usually land in `tasks/walk/env_cfg.py` by themselves; code that
+moved into `tasks/walk/mdp.py` (functions, command classes) needs moving by hand. Run
+`humanoid_mjlab/smoke_test.sh` afterwards.
+
+### Setup
 
 mjlab is a separate, unmodified checkout at the repository root (`mjlab/`, ignored by
 git) at the revision the Antioch runs used. `humanoid_mjlab` installs nothing of its own:
-it runs from source with `PYTHONPATH=humanoid_mjlab/src` and mjlab's environment.
+it runs from source with `PYTHONPATH=humanoid_mjlab/src` and mjlab's environment
+(Python 3.13 via [uv](https://docs.astral.sh/uv/)). From the `embedded` root:
 
 ```bash
 git clone https://github.com/mujocolab/mjlab.git mjlab
 git -C mjlab checkout a982b2105607524dd5f3567e12ae6cbc325113de
-(cd mjlab && uv sync)                 # mjlab/.venv: torch, mujoco-warp, rsl-rl, ...
-export PYTHONPATH=humanoid_mjlab/src MUJOCO_GL=disable
-mjlab/.venv/bin/python -m unittest discover -s humanoid_mjlab/tests
+(cd mjlab && uv sync)                  # mjlab/.venv: torch, mujoco-warp, rsl-rl, ...
+export PYTHONPATH=humanoid_mjlab/src   # in every shell, or put it in your shell profile
 ```
+
+### Check that everything runs
+
+```bash
+humanoid_mjlab/smoke_test.sh                  # CPU, about 2 minutes on a laptop
+DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh    # on Antioch
+```
+
+It runs every entry point once, small: unit tests, the model, crouch and get-up checks,
+`fit_crouch`, a 2-iteration training run of each task (16 envs), then the navigation
+benchmark, route following, a diagnostics video and `play` with those checkpoints.
+Untrained checkpoints: it checks that things run, not that the robot walks. Outputs go
+to a temporary folder; the repo is not touched. Run it after pulling and before pushing.
+Unit tests alone: `mjlab/.venv/bin/python -m unittest discover -s humanoid_mjlab/tests`.
 
 Training needs an NVIDIA GPU (Antioch). On a Mac the same environment runs on the CPU
-with a few envs, which is enough for config checks, `check_getup`, and a short
-`train ... --env.scene.num-envs 16 --gpu-ids None` smoke run (about 0.5 s per iteration).
+with a few envs (pass `--gpu-ids None` to `train`), enough for config changes, checks
+and short smoke runs (about 0.5 s per iteration with 16 envs).
+
+### Layout
 
 ```text
-humanoid_mjlab/src/humanoid_mjlab/
-├── robot/          the robot as an mjlab entity
-│   ├── model.py    MJCF adaptation: +X-forward root, PD actuators, self-collision option
-│   └── crouch.py   walking reset pose, leg gains, joint target bounds
-├── tasks/          one folder per task; importing tasks/ registers them all
-│   ├── common.py   what every task shares (motor joints, timing, actor terms, foot sensor)
-│   ├── walk/       env_cfg.py (settings) · mdp.py (commands, rewards) · rl_cfg.py (PPO)
-│   └── getup/      env_cfg.py (settings) · mdp.py (rewards, critic obs) · rl_cfg.py (PPO)
-├── navigation/     plan_path.py (RRT*) · path_follower.py
-└── scripts/        entry points: python -m humanoid_mjlab.scripts.<name>
-                    train · play · stand · check_crouch · check_getup
-                    record_diagnostics · evaluate_navigation
+humanoid_mjlab/
+├── smoke_test.sh   run every entry point once
+├── tests/          unittest: walking rewards, gait phase, support rewards, navigation,
+│                   walk/get-up interface contract
+└── src/humanoid_mjlab/
+    ├── robot/          the robot as an mjlab entity
+    │   ├── model.py    MJCF adaptation: +X-forward root, PD actuators, self-collision option
+    │   └── crouch.py   walking reset pose (38 deg knees), leg gains, joint target bounds
+    ├── tasks/          one folder per task; importing tasks/ registers them all
+    │   ├── common.py   what every task shares (motor joints, timing, actor terms, foot sensor)
+    │   ├── walk/       env_cfg.py (settings) · mdp.py (gait clock, commands, rewards) · rl_cfg.py (PPO)
+    │   └── getup/      env_cfg.py (settings) · mdp.py (rewards, critic obs) · rl_cfg.py (PPO)
+    ├── navigation/     plan_path.py (RRT*) · path_follower.py
+    └── scripts/        entry points: python -m humanoid_mjlab.scripts.<name>
+                        train · play · stand · check_crouch · fit_crouch · check_getup
+                        record_diagnostics · evaluate_navigation
 ```
 
-Settings are module constants at the top of each `env_cfg.py`; behaviour (reward,
-command and observation functions) is in the task's `mdp.py`.
+Where to put a change:
+
+- a tuning value (weight, scale, threshold, range): the constants at the top of the
+  task's `env_cfg.py`, or `make_env_cfg()` there;
+- a new reward, observation or command function: the task's `mdp.py`, then wire it in
+  `env_cfg.py`;
+- PPO settings: the task's `rl_cfg.py`;
+- anything that must stay the same for walking and get-up (motor joints, timing, the
+  shared actor terms, the robot and its default pose): `tasks/common.py` or `robot/`.
+  `tests/test_task_contract.py` fails if the two tasks drift apart;
+- a new task: a new folder `tasks/<name>/` with the same three files, registered in
+  `tasks/__init__.py`.
+
+### Daily commands
+
+```bash
+# train (Antioch); TensorBoard: tensorboard --logdir logs/rsl_rl
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.train Mjlab-Velocity-Flat-Humanoid \
+  --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name my_run
+# watch a checkpoint (native window with a display, otherwise a viser web viewer)
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.play Mjlab-Velocity-Flat-Humanoid \
+  --checkpoint-file logs/rsl_rl/humanoid_forward/<run>/model_<n>.pt
+# gait video with plots (EGL on Linux, CGL on macOS; add --device cpu without a GPU)
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.record_diagnostics \
+  --checkpoint logs/rsl_rl/humanoid_forward/<run>/model_<n>.pt --output outputs/diag.mp4
+```
 
 ## Get-up task (first version)
 
@@ -172,10 +256,10 @@ mjlab/.venv/bin/python -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid
 
 ## mjlab navigation training and evaluation
 
-The navigation actor uses the same 66 inputs as forward walking: body-frame
+The navigation actor uses the same 68 inputs as forward walking: body-frame
 linear and angular velocity, projected gravity, offsets and velocities for
-18 motor joints, 18 previous actions, and the three-value body-frame twist
-command. The actor and critic use hidden layers of 768, 512, and 256 units.
+18 motor joints, 18 previous actions, the three-value body-frame twist
+command, and the two-value gait clock (sin, cos of the gait phase). The actor and critic use hidden layers of 768, 512, and 256 units.
 PPO samples forward walking up to 0.5 m/s, turns up to ±0.6 rad/s, pivot turns,
 and standing. The navigation rewards increase the weights of planar velocity
 and yaw-rate tracking to 3 and use error scales of 0.25 m/s and 0.30 rad/s.
