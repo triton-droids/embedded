@@ -482,8 +482,10 @@ def _walk_model_parameters(robot):
     # leaning the torso sideways to move the CoM (walking_controller node.py, torso_kp / torso_weight).
     # Torso leaning back 0.2 rad puts the start stance's CoM over the ankle axes, which sit near the heel and give
     # 17 Nm; upright it was 3-5 cm ahead and the ankles saturated in the squat (README "After the orientation fix").
-    return {'urdf_path': os.path.join(share, 'urdf', f'{stem}.urdf'), 'torso_kp': 150.0, 'torso_weight': 5.0,
-            'torso_pitch_rad': 0.2}
+    return {'urdf_path': os.path.join(share, 'urdf', f'{stem}.urdf'),
+            'recovery_robot_xml': os.path.join(share, 'mjcf', 'full_body_sim.xml'),
+            'recovery_mesh_dir': os.path.join(share, 'meshes'),
+            'torso_kp': 150.0, 'torso_weight': 5.0, 'torso_pitch_rad': 0.2}
 
 
 def _fall_recovery_parameters(context, arg):

@@ -11,8 +11,12 @@ RUN grep -R -E 'isaac-ros/release-4\.6[[:space:]]+noble-jetpack' /etc/apt/source
     && ! grep -R -E 'isaac-ros/release-(3|5|4[[:space:]])' /etc/apt/sources.list.d/
 # The CLI-built base can carry a stale, nearly empty Isaac index in its apt
 # lists that apt-get update does not replace; start from clean lists.
-RUN rm -rf /var/lib/apt/lists/* && apt-get update && apt-get install -y --no-install-recommends \
+# Block TensorRT 11.x (which 20-isaac-ros-jetson.pref promotes at 1002 via
+# libnv*) so tensorrt 10.16.* keeps consistent libnvinfer* dependencies.
+RUN printf 'Package: libnvinfer* tensorrt* libnvonnxparsers* python3-libnvinfer*\nPin: version 11.*\nPin-Priority: -1\n' \
+        > /etc/apt/preferences.d/05-isaac-ros-block-tensorrt-11.pref \
+    && rm -rf /var/lib/apt/lists/* && apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-isaac-ros-visual-slam ros-jazzy-rmw-cyclonedds-cpp \
         ros-jazzy-isaac-ros-dnn-image-encoder ros-jazzy-isaac-ros-tensor-rt \
-        ros-jazzy-isaac-ros-yolov8 \
+        ros-jazzy-isaac-ros-yolov8 ros-jazzy-realsense2-camera \
     && rm -rf /var/lib/apt/lists/*

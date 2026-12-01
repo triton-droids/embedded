@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import rclpy
@@ -62,6 +63,26 @@ def ordered(names, values, wanted) -> np.ndarray:
     if any(n not in index for n in wanted) or len(values) != len(names):
         raise ValueError('Missing or malformed entries')
     return np.array([values[index[n]] for n in wanted], dtype=float)
+
+
+def _mjcf_joint_limits(mjcf_path, names, limits):
+    """Clip registry limits to the simulator MJCF joint ranges (joints without a range stay at 0)."""
+    lo, hi = limits.lower.copy(), limits.upper.copy()
+    if not mjcf_path or not Path(mjcf_path).is_file():
+        return lo, hi
+    ranges = {}
+    for j in ET.parse(mjcf_path).getroot().iter('joint'):
+        if 'name' in j.attrib:
+            r = j.attrib.get('range')
+            ranges[j.attrib['name']] = tuple(map(float, r.split())) if r else (0.0, 0.0)
+    for i, name in enumerate(names):
+        if name in ranges:
+            j_lo, j_hi = ranges[name]
+            if 'ankle' in name:
+                lo[i], hi[i] = max(j_lo, lo[i]), min(j_hi, hi[i])
+            else:
+                lo[i], hi[i] = j_lo, j_hi
+    return lo, hi
 
 
 def _behaviour_now(node):
@@ -266,6 +287,19 @@ class WalkingControllerNode(Node):
         self.get_logger().info(f'Model-based walking (MPC + WBC) → {p["output_topic"]}; '
                                'step length on /walk/step_length')
 
+    def _policy_joint_limits(self):
+        """Return (lower, upper) clipped to the simulator MJCF ranges when available."""
+        planner = getattr(self, 'planner', None)
+        if planner is not None:
+            return planner.lo, planner.hi
+        p = self.params
+        mjcf = p.get('recovery_robot_xml') or ''
+        if not mjcf and p.get('urdf_path'):
+            candidate = Path(p['urdf_path']).resolve().parents[1] / 'mjcf' / 'full_body_sim.xml'
+            if candidate.is_file():
+                mjcf = str(candidate)
+        return _mjcf_joint_limits(mjcf, self.names, self.limits)
+
     def _make_controller(self, step_length, turn):
         p = self.params
         if p['walk_policy']:
@@ -274,9 +308,8 @@ class WalkingControllerNode(Node):
             kp = np.array([next(v for k, v in KP.items() if k in n) for n in self.names], float)
             # Clip targets to the simulator model's joint ranges, as in training (rl_env): the registry allows
             # e.g. +-3.14 rad shoulder pitch where the MJCF locks it at 0, and PD torque against a locked joint
-            # yanks the torso. The planner (fall recovery) has those ranges; without it, the registry limits.
-            planner = getattr(self, 'planner', None)
-            lower, upper = (planner.lo, planner.hi) if planner is not None else (self.limits.lower, self.limits.upper)
+            # yanks the torso.
+            lower, upper = self._policy_joint_limits()
             controller = PolicyWalkController(p['walk_policy'], self.names, kp, 0.24 * np.sqrt(kp),
                                               lower, upper, float(p['max_tilt_rad']),
                                               period=float(p['walk_policy_period']))

@@ -135,6 +135,24 @@ localization evaluation. Exercise head pan/tilt, walking, low texture and VO
 loss/recovery; compare drift and output gaps with the JetPack 6 baseline.
 Container build and live GPU execution have not been verified on JetPack 7.
 
+### Real-robot D435 container (`scripts/run_real_perception.sh`)
+
+To run a physical RealSense D435 inside the same `component_container_mt` as
+cuVSLAM and YOLO11n (`realsense2_camera::RealSenseNodeFactory`, NITROS zero-copy,
+IR projector off by default):
+
+```bash
+scripts/run_cuvslam.sh build           # includes ros-jazzy-realsense2-camera
+scripts/run_real_perception.sh         # USB passthrough + D435 + cuVSLAM + /isaac_yolo/detections
+```
+
+This selects `config/cuvslam_d435.yaml` (`base_frame: camera_link`,
+`camera_optical_frames: [camera_infra1_optical_frame, camera_infra2_optical_frame]`,
+`tracking_mode: 0` pure stereo VO, `use_sim_time: false`) and configures
+`DnnImageEncoder` from `realsense_color_profile` (default `640x480x15`). On the
+host, run `vio_localizer` with `rig_frame:=camera_link` and the URDF's
+`floating_base -> camera_link` TF from head joint forward kinematics.
+
 Official references:
 
 - [JetPack downloads and board installation links](https://developer.nvidia.com/embedded/jetpack/downloads)

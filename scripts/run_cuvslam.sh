@@ -50,7 +50,11 @@ name="${ISAAC_CONTAINER_NAME:-humanoid_cuvslam}"
 launch="${ISAAC_LAUNCH:-/workspaces/humanoid/perception/humanoid_localization/launch/cuvslam.launch.py}"
 cpuset=()
 [[ -n "${ISAAC_CPUSET:-}" ]] && cpuset=(--cpuset-cpus "$ISAAC_CPUSET")
-exec docker run --rm --name "$name" --runtime nvidia "${cpuset[@]}" \
+usb_args=()
+if [[ "${ISAAC_USB:-0}" == 1 ]]; then
+  usb_args=(-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule='c 189:* rmw' --device-cgroup-rule='c 81:* rmw')
+fi
+exec docker run --rm --name "$name" --runtime nvidia "${cpuset[@]}" "${usb_args[@]}" \
   --network host --ipc host --pid host \
   -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all \
   -v "$repo_dir":/workspaces/humanoid:ro \

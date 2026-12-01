@@ -1,0 +1,22 @@
+# cuVSLAM (isaac_ros_visual_slam, Isaac ROS 4.6) for a physical RealSense D435
+# inside the shared perception container (enable_realsense:=true).
+# D435 has no IMU and the head pan/tilt decouples it from the body BNO085, so
+# tracking_mode defaults to 0 (pure stereo VO); vio_localizer fuses body attitude
+# on the host using TF floating_base -> camera_link from head kinematics.
+visual_slam_node:
+  ros__parameters:
+    num_cameras: 2
+    rectified_images: true          # D435 infra1/infra2 image_rect_raw streams.
+    tracking_mode: 0                # 4.6: stereo VO (no head IMU on D435).
+    enable_imu_fusion: false        # 3.2 (JetPack 6) equivalent.
+    base_frame: camera_link         # Matches full_body.urdf.xacro and realsense2_camera.
+    camera_optical_frames: [camera_infra1_optical_frame, camera_infra2_optical_frame]
+    # vio_localizer owns the robot base pose; keep TF free of competing odom parents.
+    publish_odom_to_base_tf: false
+    publish_map_to_odom_tf: false
+    enable_localization_n_mapping: false
+    enable_slam_visualization: false
+    enable_landmarks_view: false
+    enable_observations_view: false
+    # Allow 15 Hz or 30 Hz stereo without false jitter drops.
+    image_jitter_threshold_ms: 100.0

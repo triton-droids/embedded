@@ -155,3 +155,18 @@ def test_velocity_gate(ref_file):
     assert task._reference_reward(env, 0, meas) == pytest.approx(math.exp(-16), abs=1e-9)
     with pytest.raises(ValueError, match='ref_gate'):
         Task(ref_file=ref_file, period=1., stance=0.7, ref_gate=-1)
+
+
+def test_fill_sparse_and_stride(tmp_path):
+    """Sparse/empty phase bins (from early touchdown) are circularly interpolated, and stride exports cleanly."""
+    # Bins 0 and 2 populated (>= 5 ticks); bins 1 and 3 empty in a 4-bin circle.
+    episode(tmp_path / 'ep.npz', [0.1] * 6 + [0.6] * 6, vx=0.10)
+    out = tmp_path / 'ref_sparse.npz'
+    ref = build_reference([tmp_path], bins=4, out=out, min_count=5, fill_sparse=True, auto_stride=True)
+    np.testing.assert_array_equal(ref['count'], [6, 0, 6, 0])
+    # Bin 0 has phase=0.1 -> q=q_nom+0.1; bin 2 has phase=0.6 -> q=q_nom+0.6; circular midpoint for bins 1 & 3 is +0.35.
+    np.testing.assert_allclose(ref['q_ref'][1], np.arange(18) / 10 + 0.35)
+    np.testing.assert_allclose(ref['q_ref'][3], np.arange(18) / 10 + 0.35)
+    assert float(ref['stride']) == pytest.approx(0.10)
+    task = Task(ref_file=str(out), ref_w=1., period=1., stance=0.7, ref_speed_scale=True)
+    assert task.ref_stride == pytest.approx(0.10)

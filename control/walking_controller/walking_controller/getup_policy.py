@@ -54,18 +54,29 @@ class GetUpPolicy:
         # RL training clips the network output to +-3.5 (rad, before scale); keep it for deployment.
         self.action_clip = float(z['action_clip']) if 'action_clip' in z.files else 3.5
         self.joint_names = [str(s) for s in z['joint_names']]
+        # A left-right symmetric policy (rl_train.py --symmetric) averages the network with its mirror image.
+        self.mirror = None
+        if 'mirror_obs_index' in z.files:
+            self.mirror = (z['mirror_obs_index'], z['mirror_obs_sign'], z['mirror_act_index'], z['mirror_act_sign'])
         self.reset()
 
     def reset(self):
         self.frames, self.prev = None, np.zeros(len(self.q_nominal))
 
-    def __call__(self, obs):
+    def _net(self, obs):
         x = (obs - self.mean) / self.std
         for i, (w, b) in enumerate(zip(self.w, self.b)):
             x = x @ w.T + b
             if i < len(self.w) - 1:
                 x = np.where(x > 0, x, np.expm1(np.minimum(x, 0)))
         return x
+
+    def __call__(self, obs):
+        if self.mirror is None:
+            return self._net(obs)
+        oi, os_, ai, as_ = self.mirror
+        obs = np.asarray(obs)
+        return 0.5 * (self._net(obs) + self._net(obs[..., oi] * os_)[..., ai] * as_)
 
     def step(self, current_frame, elapsed_s, command=None):
         """Push one frame, return (action, joint targets). command: required when command_dim > 0."""

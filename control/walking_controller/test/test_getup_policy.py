@@ -91,3 +91,72 @@ def test_policy_walk_gait_clock(tmp_path):
     c.set_velocity(0.0, 0.0)
     np.testing.assert_allclose(c._policy_command(0.5), np.zeros(5))
     assert c.gait_phase == 0.0                                     # zero command resets the clock
+
+
+def test_symmetric_mirror_inference(tmp_path):
+    """Policies carrying mirror maps average network output with its left-right reflection."""
+    from walking_controller.getup_policy import GetUpPolicy
+    p = _walk_policy5(tmp_path, n=18, history=2)
+    z = dict(np.load(p))
+    obs_dim, hidden = z['w0'].shape[1], len(z['b0'])
+    z['w0'] = np.linspace(-0.2, 0.3, hidden * obs_dim, dtype=np.float32).reshape(hidden, obs_dim)
+    z['w1'] = np.arange(18 * hidden, dtype=np.float32).reshape(18, hidden) * 0.01
+    z['mirror_obs_index'] = np.arange(obs_dim)[::-1]
+    z['mirror_obs_sign'] = np.ones(obs_dim, dtype=np.float32)
+    z['mirror_act_index'] = np.arange(18)[::-1]
+    z['mirror_act_sign'] = -np.ones(18, dtype=np.float32)
+    sym_path = tmp_path / 'sym.npz'
+    np.savez(sym_path, **z)
+    pol = GetUpPolicy(sym_path)
+    obs = np.linspace(-0.5, 0.5, obs_dim, dtype=np.float32)
+    out = pol(obs)
+    out_m = pol(obs[z['mirror_obs_index']] * z['mirror_obs_sign'])
+    np.testing.assert_allclose(out, out_m[z['mirror_act_index']] * z['mirror_act_sign'], atol=1e-6)
+
+
+def test_mjcf_joint_limits(tmp_path):
+    """MJCF joints without a range attribute are locked at 0, while ankle limits intersect registry bounds."""
+    from types import SimpleNamespace
+    from walking_controller.node import _mjcf_joint_limits
+    mjcf = tmp_path / 'sim.xml'
+    mjcf.write_text('<mujoco><worldbody>'
+                    '<joint name="left_shoulder_pitch_joint"/>'
+                    '<joint name="left_ankle_joint" range="-2.0 1.6"/>'
+                    '</worldbody></mujoco>')
+    limits = SimpleNamespace(lower=np.array([-3.14, -1.1]), upper=np.array([3.14, 1.3]))
+    lo, hi = _mjcf_joint_limits(str(mjcf), ['left_shoulder_pitch_joint', 'left_ankle_joint'], limits)
+    np.testing.assert_allclose(lo, [0.0, -1.1])
+    np.testing.assert_allclose(hi, [0.0, 1.3])
+
+
+def test_export_policy_onnx_matches_numpy(tmp_path):
+    """ONNX export (both plain and --symmetric) matches GetUpPolicy.__call__."""
+    ort = pytest.importorskip('onnxruntime')
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+    from export_policy_onnx import export_npz_to_onnx
+    from walking_controller.getup_policy import GetUpPolicy
+
+    base_npz = _walk_policy5(tmp_path, n=18, history=2)
+    z = dict(np.load(base_npz))
+    obs_dim, hidden = z['w0'].shape[1], len(z['b0'])
+    z['w0'] = np.linspace(-0.2, 0.3, hidden * obs_dim, dtype=np.float32).reshape(hidden, obs_dim)
+    z['w1'] = np.arange(18 * hidden, dtype=np.float32).reshape(18, hidden) * 0.01
+    plain_npz = tmp_path / 'plain.npz'
+    np.savez(plain_npz, **z)
+
+    z['mirror_obs_index'] = np.arange(obs_dim)[::-1]
+    z['mirror_obs_sign'] = np.ones(obs_dim, dtype=np.float32)
+    z['mirror_act_index'] = np.arange(18)[::-1]
+    z['mirror_act_sign'] = -np.ones(18, dtype=np.float32)
+    sym_npz = tmp_path / 'sym.npz'
+    np.savez(sym_npz, **z)
+
+    obs = np.linspace(-0.5, 0.5, obs_dim, dtype=np.float32)
+    for name, path in (('plain', plain_npz), ('sym', sym_npz)):
+        out_onnx = export_npz_to_onnx(path, tmp_path / f'{name}.onnx')
+        sess = ort.InferenceSession(str(out_onnx), providers=['CPUExecutionProvider'])
+        y_ort = sess.run(['actions'], {'obs': obs[None, :]})[0][0]
+        y_np = GetUpPolicy(path)(obs)
+        np.testing.assert_allclose(y_ort, y_np, atol=1e-5)
