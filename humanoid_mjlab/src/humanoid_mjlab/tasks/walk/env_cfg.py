@@ -9,6 +9,7 @@ from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs import mdp as envs_mdp
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.sensor import ObjRef, RingPatternCfg
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
@@ -23,6 +24,7 @@ from humanoid_mjlab.tasks.common import (
     foot_contact_sensor,
     motor_joints,
 )
+from humanoid_mjlab.lipm_dcm import lipm_dcm_capture, lipm_swing_foothold
 from humanoid_mjlab.tasks.walk.mdp import (
     FOOT_CONTACT_FORCE_THRESHOLD_N,
     GAIT_CYCLE_PERIOD_S,  # noqa: F401  (walking setting, defined in mdp.py)
@@ -85,7 +87,13 @@ POSE_STD_RUNNING = {
 }
 
 
-def make_env_cfg(play: bool = False, *, navigation: bool = False) -> ManagerBasedRlEnvCfg:
+def make_env_cfg(
+    play: bool = False,
+    *,
+    navigation: bool = False,
+    sim2real: bool = False,
+    lipm: bool = False,
+) -> ManagerBasedRlEnvCfg:
     cfg = make_velocity_env_cfg()
 
     # Robot and flat ground.
@@ -147,15 +155,19 @@ def make_env_cfg(play: bool = False, *, navigation: bool = False) -> ManagerBase
     foot_height.pattern = RingPatternCfg.single_ring(radius=0.03, num_samples=6)
     cfg.scene.sensors = (foot_height, foot_contact_sensor())
 
-    # Observations. The robot model has no IMU sensors, so read the root velocity.
-    for group in cfg.observations.values():
-        group.terms["base_lin_vel"] = ObservationTermCfg(func=envs_mdp.base_lin_vel)
+    # Observations. Default debugging configs keep base_lin_vel in actor; sim2real
+    # uses asymmetric actor-critic (proprioception + command only in actor).
+    for group_name, group in cfg.observations.items():
+        if sim2real and group_name == "actor":
+            group.terms.pop("base_lin_vel", None)
+        else:
+            group.terms["base_lin_vel"] = ObservationTermCfg(func=envs_mdp.base_lin_vel)
         group.terms["base_ang_vel"] = ObservationTermCfg(func=envs_mdp.base_ang_vel)
         group.terms["joint_pos"].params["asset_cfg"] = motor_joints()
         group.terms["joint_vel"].params["asset_cfg"] = motor_joints()
         del group.terms["height_scan"]
         group.terms["gait_clock"] = ObservationTermCfg(func=gait_clock_observation)
-    cfg.observations["actor"].enable_corruption = False  # no observation noise yet
+    cfg.observations["actor"].enable_corruption = bool(sim2real)
 
     # G1 reward baseline. Tracking, pose, and action-rate weights/stds inherit
     # mjlab's defaults; adapt entity selections to this robot's joint names.
@@ -214,12 +226,44 @@ def make_env_cfg(play: bool = False, *, navigation: bool = False) -> ManagerBase
         rewards["track_angular_velocity"].weight = 3.0
         rewards["track_angular_velocity"].params["std"] = 0.30
 
+    if lipm or sim2real:
+        rewards["lipm_dcm_capture"] = RewardTermCfg(
+            func=lipm_dcm_capture,
+            weight=0.5,
+            params={
+                "sensor_name": "feet_ground_contact",
+                "command_name": "twist",
+                "force_threshold": FOOT_CONTACT_FORCE_THRESHOLD_N,
+            },
+        )
+        rewards["lipm_swing_foothold"] = RewardTermCfg(
+            func=lipm_swing_foothold,
+            weight=0.5,
+            params={
+                "sensor_name": "feet_ground_contact",
+                "command_name": "twist",
+                "force_threshold": FOOT_CONTACT_FORCE_THRESHOLD_N,
+            },
+        )
+
     # Resets: fitted crouch, zero velocity, including consistent passive joints.
     cfg.events["reset_base"].params["pose_range"] = {}
 
-    # First debugging run: no pushes and no randomization.
-    for name in ("push_robot", "foot_friction", "encoder_bias", "base_com"):
-        del cfg.events[name]
+    if sim2real:
+        if "foot_friction" in cfg.events and "asset_cfg" in cfg.events["foot_friction"].params:
+            cfg.events["foot_friction"].params["asset_cfg"] = SceneEntityCfg(
+                "robot", geom_names=("left_foot_collision_box", "right_foot_collision_box")
+            )
+        if "base_com" in cfg.events and "asset_cfg" in cfg.events["base_com"].params:
+            cfg.events["base_com"].params["asset_cfg"] = SceneEntityCfg(
+                "robot", body_names=("torso_link",)
+            )
+        if "encoder_bias" in cfg.events and "asset_cfg" in cfg.events["encoder_bias"].params:
+            cfg.events["encoder_bias"].params["asset_cfg"] = motor_joints()
+    else:
+        # First debugging run: no pushes and no randomization.
+        for name in ("push_robot", "foot_friction", "encoder_bias", "base_com"):
+            del cfg.events[name]
 
     # The floating root and torso origins coincide. On this flat ground, root Z
     # therefore measures torso height; stop collapsed poses even if still upright.

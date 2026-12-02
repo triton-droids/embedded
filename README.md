@@ -401,6 +401,59 @@ stopping behavior across controllers, pass `--goal-hold 1` to both runs and
 compare their goal-entry speeds and the distance traveled after entering
 the goal tolerance.
 
+## LIPM/DCM prior, MPC reference import & Sim2Real ROS 2 bridge
+
+To connect `humanoid_mjlab` with the `sim-experimental-cyclonedds` LIPM MPC and
+ROS 2 deployment stack (`PolicyWalkController` / `motor_control_hybrid`):
+
+- **GPU-vectorized LIPM/DCM prior** (`humanoid_mjlab/lipm_dcm.py`):
+  `lipm_dcm_capture` and `lipm_swing_foothold` compute batched Divergent Component
+  of Motion (DCM) capture-feasibility and Raibert/LIPM foothold targets purely in
+  PyTorch (no `scipy` or Pinocchio QP in the rollout loop, keeping 4096-env GPU
+  throughput intact). Both rewards share the existing gait clock: a 1 s cycle,
+  0.6 stance fraction, and 0.5 s between alternating steps (`humanoid_mjlab/gait.py`).
+  Capture targets blend across planned double support; incorrect measured support
+  earns no LIPM reward. Swing-foot XY follows a smooth lift-off-to-landing path,
+  with a LIPM landing position latched in world coordinates at lift-off and tracking
+  weighted toward touchdown. Existing foot-clearance rewards still handle height;
+  this is a horizontal reference, not a full 3D swing planner. Stopping or resetting
+  an environment invalidates its swing plan. The gait and contact rewards remain active.
+- **Registered opt-in tasks** (`tasks/__init__.py`, `tasks/walk/env_cfg.py`):
+  - `Mjlab-Velocity-Flat-Humanoid-LIPM`: adds the LIPM/DCM capture & foothold
+    rewards onto the navigation baseline.
+  - `Mjlab-Velocity-Flat-Humanoid-Sim2Real`: uses asymmetric Actor-Critic
+    (drops privileged `base_lin_vel` from `actor` while retaining it in `critic`),
+    enables actor observation noise (`enable_corruption = True`), keeps domain
+    randomization events active (`push_robot`, `foot_friction`, `encoder_bias`,
+    `base_com`), and includes the LIPM/DCM terms.
+- **Offline LIPM-MPC trajectory bridge** (`humanoid_mjlab/mpc_ref.py`,
+  `scripts/import_mpc_ref.py`): converts phase-binned `walk_ref.py` NPZ trajectories
+  (`+Y` forward, `*_ankle_joint`) into exact MuJoCo closed-chain
+  `*_ankle_crank_joint` / `*_ankle_rod_joint` targets on `simplified/mjcf/full_body.xml`,
+  and provides `PhaseReferenceTracker` with linear annealing.
+- **ROS 2 contract & ONNX exporter** (`humanoid_mjlab/sim2real_bridge.py`,
+  `scripts/export_ros2_onnx.py`): exports RSL-RL `model_*.pt` checkpoints (with
+  optional `obs_normalizer`) into standalone `.onnx` + `.contract.json` embedding
+  the 18 motor joints, crouch offsets, per-joint `ACTION_SCALE`, PD gains,
+  `+X_forward_+Y_left_+Z_up` frame convention, and `crank_joint` ankle semantics,
+  plus `+Y <-> +X` frame rotation helpers (`ros_vec_to_mjlab`, `ros_quat_to_mjlab`)
+  and the `MjlabOnnxPolicy` inference wrapper.
+
+```bash
+# Train the deployable asymmetric + DR + LIPM/DCM navigation policy:
+mjlab/.venv/bin/python -m humanoid_mjlab.scripts.train Mjlab-Velocity-Flat-Humanoid-Sim2Real \
+  --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name sim2real_lipm_v1
+
+# Export any RSL-RL checkpoint to ONNX with embedded ROS 2 contract metadata:
+PYTHONPATH=humanoid_mjlab/src python3 -m humanoid_mjlab.scripts.export_ros2_onnx \
+  --checkpoint logs/rsl_rl/humanoid_sim2real/<run>/model_4999.pt \
+  --output outputs/sim2real_policy.onnx
+
+# Optional: convert a ROS 2 walk_ref.py (LIPM MPC) NPZ to closed-chain crank targets:
+PYTHONPATH=humanoid_mjlab/src python3 -m humanoid_mjlab.scripts.import_mpc_ref \
+  --src mpc_ref.npz --out outputs/mpc_ref_mjlab.npz
+```
+
 ## Simplified vs detailed
 
 ### Identical in both

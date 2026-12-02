@@ -2,6 +2,8 @@
 
   Mjlab-Velocity-Flat-Humanoid              walk forward at 0.5 m/s     tasks/walk
   Mjlab-Velocity-Flat-Humanoid-Navigation   walk and turn on command    tasks/walk
+  Mjlab-Velocity-Flat-Humanoid-LIPM         navigation + LIPM/DCM prior tasks/walk
+  Mjlab-Velocity-Flat-Humanoid-Sim2Real     asymmetric obs + DR + LIPM  tasks/walk
   Mjlab-Getup-Flat-Humanoid                 get up from a fall          tasks/getup
 
 Each task folder holds env_cfg.py (environment settings), mdp.py (reward, command and
@@ -31,6 +33,24 @@ register_mjlab_task(
     env_cfg=make_env_cfg(navigation=True),
     play_env_cfg=make_env_cfg(play=True, navigation=True),
     rl_cfg=make_rl_cfg(navigation=True),
+    runner_cls=VelocityOnPolicyRunner,
+)
+
+
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-Humanoid-LIPM",
+    env_cfg=make_env_cfg(navigation=True, lipm=True),
+    play_env_cfg=make_env_cfg(play=True, navigation=True, lipm=True),
+    rl_cfg=make_rl_cfg(navigation=True, lipm=True),
+    runner_cls=VelocityOnPolicyRunner,
+)
+
+
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-Humanoid-Sim2Real",
+    env_cfg=make_env_cfg(navigation=True, sim2real=True, lipm=True),
+    play_env_cfg=make_env_cfg(play=True, navigation=True, sim2real=True, lipm=True),
+    rl_cfg=make_rl_cfg(navigation=True, sim2real=True, lipm=True),
     runner_cls=VelocityOnPolicyRunner,
 )
 
