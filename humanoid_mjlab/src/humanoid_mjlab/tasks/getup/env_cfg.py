@@ -9,9 +9,11 @@ Episodes start from a pool of fallen poses already at rest on the floor
 (start_pool.py; generate it once with scripts/make_getup_start_pool.py). The pool is
 made with the "drop" reset below: make_getup_env_cfg(start_pool=False).
 
-FIRST VERSION: the structure is complete and the env trains end to end, but the
-reward weights and action scale are first guesses. They are all module constants or
-make_getup_env_cfg() parameters below; tune them with training runs.
+Rewards (v2, after HoST): a task reward (torso height above the feet x uprightness),
+HoST's regularization terms, and post-task rewards (both feet down, back in the walking
+crouch) that switch on per env once the torso is nearly at standing height. v1 (height,
+upright, standing-on-feet bonus) learned to launch itself up in 0.5 s and balance on one
+leg (run getup_baseline_v1, 2026-12-02). Weights and thresholds are module constants.
 """
 
 import math
@@ -93,12 +95,35 @@ START_POOL_MAX_UPRIGHT = 0.8  # cos(tilt); torso this upright or more: dropped
 START_POOL_XY_RANGE = (-0.2, 0.2)  # m
 START_POOL_YAW_RANGE = (-math.pi, math.pi)  # rad
 
-# Reward thresholds (torso origin height; crouch 0.64 m, lying flat about 0.1-0.2 m).
-LYING_HEIGHT = 0.15  # m, height reward is 0 at or below this
-STANDING_HEIGHT = CROUCH_HEIGHT  # m, height reward is 1 at or above this
-STAND_MIN_HEIGHT = 0.55  # m, "standing" check
+# Rewards after HoST (Huang et al., RSS 2025; mdp.py has the terms). Stage 1 (rising):
+# task + regularization. Stage 2 (torso origin above STAGE2_HEIGHT, per env and step):
+# post-task rewards switch on as well; the task reward stays. No style rewards.
+# Weights below are per second (mjlab multiplies them by the 20 ms step): HoST's
+# regularization and post-task scales are the same per-second numbers; its task reward is
+# per step, so its weight 1 is 1 / 0.02 = 50 here.
+STAGE2_HEIGHT = 0.55  # m; HoST 0.65 m for a G1 standing at 0.75 m (87%); 87% of the crouch
+TASK_WEIGHT = 50.0
+TASK_HEIGHT_TARGET = 0.58  # m torso above the feet for full credit (crouch: 0.59-0.62 m)
+TASK_HEIGHT_MARGIN = 0.5  # m below the target, where the height factor is ...
+TASK_HEIGHT_VALUE_AT_MARGIN = 0.1  # ... this (HoST: head 1.0 m above the feet, 1.0, 0.1)
+TASK_UPRIGHT_TARGET = 0.99  # cos(tilt) for full credit, as HoST
+TASK_UPRIGHT_MARGIN = 1.0
+TASK_UPRIGHT_VALUE_AT_MARGIN = 0.05
+POST_TASK_WEIGHT = 10.0  # each post-task term, as HoST's target_* terms
+# Crouch pose: exp(-CROUCH_JOINT_COEF * sum dq^2) * exp(-CROUCH_TILT_COEF * |g_xy|^2).
+# HoST: 0.1 over the upper-body joints and 5 for the orientation. Here all 18 motor joints,
+# legs included, so stricter: 0.1 rad off on every joint gives 0.91, 0.3 rad gives 0.44.
+CROUCH_JOINT_COEF = 0.5
+CROUCH_TILT_COEF = 5.0
+# Fraction of each joint range before dof_pos_limits applies. HoST: 0.9, but that puts the
+# crouch's elbows (0.08 rad, range 0-2.27) outside it, so the target pose itself would be
+# penalized; 0.95 keeps every crouch joint inside (lower elbow bound 0.057 rad).
+SOFT_JOINT_LIMIT = 0.95
+SELF_COLLISION_WEIGHT = -5.0  # ours, not HoST's: per substep with contact > 10 N (0-4 a step)
+
+# Metrics: "standing" = only soles on the ground, torso this high and upright.
+STAND_MIN_HEIGHT = 0.55  # m
 STAND_MIN_UPRIGHT = math.cos(math.radians(25.0))  # torso within 25 deg of vertical
-RISEN_HEIGHT = 0.45  # m, above this a non-foot ground contact counts as falling again
 
 # Solver: lying on the floor gives many more contacts than walking. With walking's
 # 20 line-search iterations MuJoCo Warp warned "linesearch iterations limit reached";
@@ -111,7 +136,8 @@ SOLVER_LS_ITERATIONS = 50
 
 def getup_robot_cfg(self_collision: bool = SELF_COLLISION):
     """Walking robot (same gains and default pose), optionally with self-collision."""
-    cfg = walking_robot_cfg()
+    cfg = walking_robot_cfg()  # a fresh copy: changing it does not touch walking
+    cfg.articulation.soft_joint_pos_limit_factor = SOFT_JOINT_LIMIT
     if self_collision:
         cfg = replace(cfg, spec_fn=partial(get_spec_with_self_collision, cfg.spec_fn))
     return cfg
@@ -149,7 +175,8 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
             )
         )
     contact_params = {"feet_sensor": feet.name, "body_sensor": body_ground.name}
-    # "Standing": only soles on the floor, torso high and upright (reward and metrics).
+    # "Standing" for the metrics: only soles on the floor (one is enough), torso high and
+    # upright. Kept as in v1 so runs stay comparable; both_feet_at_end is the stricter one.
     stand_params = {
         **contact_params,
         "min_height": STAND_MIN_HEIGHT,
@@ -242,39 +269,68 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
     }
 
     # ------------------------------------------------------------------------- rewards
-    # Weights are per second (mjlab multiplies each term by the 20 ms step).
+    # After HoST; see the settings above. Weights are per second.
+    joints = motor_joints()
+    stage2 = {"min_height": STAGE2_HEIGHT}
     rewards = {
-        # Task: rise, turn upright, end on the feet only.
-        "torso_height": RewardTermCfg(
-            func=mdp.torso_height,
-            weight=1.0,
-            params={"lying_height": LYING_HEIGHT, "standing_height": STANDING_HEIGHT},
+        # Task (both stages): torso high above the feet AND upright.
+        "task_height_upright": RewardTermCfg(
+            func=mdp.task_height_upright,
+            weight=TASK_WEIGHT,
+            params={
+                "feet_bodies": ("left_foot_link", "right_foot_link"),
+                "height_target": TASK_HEIGHT_TARGET,
+                "height_margin": TASK_HEIGHT_MARGIN,
+                "height_value_at_margin": TASK_HEIGHT_VALUE_AT_MARGIN,
+                "upright_target": TASK_UPRIGHT_TARGET,
+                "upright_margin": TASK_UPRIGHT_MARGIN,
+                "upright_value_at_margin": TASK_UPRIGHT_VALUE_AT_MARGIN,
+            },
         ),
-        "upright": RewardTermCfg(func=mdp.upright, weight=1.0),
-        "standing_on_feet": RewardTermCfg(
-            func=mdp.standing_on_feet, weight=2.0, params=stand_params
+        # Post-task (stage 2 only): both soles down, back in the walking crouch.
+        "post_both_feet": RewardTermCfg(
+            func=mdp.both_feet_on_ground,
+            weight=POST_TASK_WEIGHT,
+            params={**contact_params, **stage2},
         ),
-        "body_ground_contact": RewardTermCfg(
-            func=mdp.body_ground_contact,
-            weight=-1.0,
-            params={"body_sensor": body_ground.name, "min_height": RISEN_HEIGHT},
+        "post_crouch_pose": RewardTermCfg(
+            func=mdp.crouch_pose,
+            weight=POST_TASK_WEIGHT,
+            params={
+                "asset_cfg": joints,
+                "joint_coef": CROUCH_JOINT_COEF,
+                "tilt_coef": CROUCH_TILT_COEF,
+                **stage2,
+            },
         ),
-        # Regularization: smooth, within limits, no wasted effort.
-        "action_rate_l2": RewardTermCfg(func=envs_mdp.action_rate_l2, weight=-0.01),
-        "joint_vel_l2": RewardTermCfg(
-            func=envs_mdp.joint_vel_l2, weight=-1e-3, params={"asset_cfg": motor_joints()}
+        # Regularization (both stages), HoST's regu_* terms and scales.
+        "regu_joint_acc": RewardTermCfg(
+            func=envs_mdp.joint_acc_l2, weight=-2.5e-7, params={"asset_cfg": joints}
         ),
-        "joint_torques_l2": RewardTermCfg(
-            func=envs_mdp.joint_torques_l2, weight=-1e-6, params={"asset_cfg": motor_joints()}
+        "regu_action_rate": RewardTermCfg(func=envs_mdp.action_rate_l2, weight=-0.01),
+        "regu_smoothness": RewardTermCfg(func=envs_mdp.action_acc_l2, weight=-0.01),
+        "regu_torques": RewardTermCfg(
+            func=envs_mdp.joint_torques_l2, weight=-2.5e-6, params={"asset_cfg": joints}
         ),
-        "dof_pos_limits": RewardTermCfg(
-            func=envs_mdp.joint_pos_limits, weight=-1.0, params={"asset_cfg": motor_joints()}
+        "regu_joint_power": RewardTermCfg(
+            func=mdp.joint_power, weight=-2.5e-5, params={"asset_cfg": joints}
         ),
+        "regu_joint_vel": RewardTermCfg(
+            func=envs_mdp.joint_vel_l2, weight=-1e-3, params={"asset_cfg": joints}
+        ),
+        "regu_joint_tracking_error": RewardTermCfg(
+            func=mdp.joint_tracking_error, weight=-2.5e-4, params={"asset_cfg": joints}
+        ),
+        "regu_dof_pos_limits": RewardTermCfg(
+            func=envs_mdp.joint_pos_limits, weight=-100.0, params={"asset_cfg": joints}
+        ),
+        # HoST's regu_dof_vel_limits needs joint speed limits, which the robot model does
+        # not have (URDF velocity="0"): add it once the motors' maximum speeds are known.
     }
     if SELF_COLLISION:
         rewards["self_collisions"] = RewardTermCfg(
             func=velocity_mdp.self_collision_cost,
-            weight=-0.5,
+            weight=SELF_COLLISION_WEIGHT,
             params={"sensor_name": "self_collision", "force_threshold": 10.0},
         )
 
@@ -285,15 +341,31 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
     }
 
     # ------------------------------------------------------------------------- metrics
-    # Logged per episode (TensorBoard Episode_Metrics/), not rewarded. "Standing" is the
-    # standing_on_feet reward's test. time_to_stand also logs standing_at_end_face_down
-    # and standing_at_end_face_up (success rate by start side).
+    # Logged per episode (TensorBoard Episode_Metrics/), not rewarded. "Standing" is
+    # mdp.standing_on_feet. time_to_stand also logs standing_at_end_face_down and
+    # standing_at_end_face_up (success rate by start side).
     metrics = {
         "standing_at_end": MetricsTermCfg(
             func=mdp.standing_on_feet, params=stand_params, reduce="last"
         ),
         "stood_up": MetricsTermCfg(func=mdp.standing_on_feet, params=stand_params, reduce="max"),
         "time_to_stand": MetricsTermCfg(func=mdp.TimeToStand, params=stand_params, reduce="last"),
+        # The post-task terms' values at the end of the episode, unweighted (0-1): both
+        # soles down, and how close to the crouch.
+        "both_feet_at_end": MetricsTermCfg(
+            func=mdp.both_feet_on_ground, params={**contact_params, **stage2}, reduce="last"
+        ),
+        "crouch_pose_at_end": MetricsTermCfg(
+            func=mdp.crouch_pose,
+            params={
+                "asset_cfg": joints,
+                "joint_coef": CROUCH_JOINT_COEF,
+                "tilt_coef": CROUCH_TILT_COEF,
+                **stage2,
+            },
+            reduce="last",
+        ),
+        "stage2_fraction": MetricsTermCfg(func=mdp.stage2_fraction, params=stage2),
     }
 
     cfg = ManagerBasedRlEnvCfg(

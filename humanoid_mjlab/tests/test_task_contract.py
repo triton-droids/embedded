@@ -12,9 +12,11 @@ from humanoid_mjlab.tasks.walk.env_cfg import make_env_cfg
 
 
 def entity_without_model(cfg):
-    """Robot entity settings that matter at run time (gains, default pose), not the model edit."""
+    """Robot entity settings that matter at run time (gains, torque limits, default pose),
+    not the model edit (self-collision) or the soft joint limits, which only scale a
+    training penalty (joint_pos_limits)."""
     robot = cfg.scene.entities["robot"]
-    return repr(robot.init_state), repr(robot.articulation)
+    return repr(robot.init_state), repr(robot.articulation.actuators)
 
 
 class TaskContractTest(unittest.TestCase):
