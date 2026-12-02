@@ -281,6 +281,7 @@ stops with an error that says how if the file is missing. It also writes
 See "Antioch (cloud GPU)" below for connecting. Inside a session shell:
 
 ```bash
+export PYTHONPATH=/workspace/project/humanoid_mjlab/src                   # Antioch overrides it
 DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh                                # optional, ~2 min
 $MJLAB_PYTHON -m humanoid_mjlab.scripts.make_getup_start_pool             # runs/getup_start_pool.pt + .png
 $MJLAB_PYTHON -m humanoid_mjlab.scripts.check_getup                       # starts, physics, reward scale
@@ -320,34 +321,66 @@ its files.
 Everything below runs on your computer, from the `embedded` root, with the `antioch`
 CLI signed in (`antioch auth login`; `antioch auth whoami` shows the organization).
 
+Two things the session does that the commands below work around:
+
+- It sets `PYTHONPATH` to `/workspace/project:/workspace/project/src` for every command,
+  over the image's and `antioch.yaml`'s value, and that makes the outer
+  `humanoid_mjlab/` folder hide the package. Every command exports it first.
+- A command started by `antioch service exec` (or a shell) is stopped when that exec
+  ends, `nohup`/`setsid` included, and the session has no tmux. So a training run lives
+  exactly as long as the `exec` that started it: run that `exec` on your computer in a
+  terminal that stays open (a local `tmux`, a terminal tab), and keep the computer
+  awake. While an `exec` is attached the session counts as in use; with none attached
+  it retires after `--idle-timeout` and deletes its files.
+
 ```bash
-antioch session new --idle-timeout 4h       # first time: builds the image (minutes)
+antioch session new --idle-timeout 2h       # first time or after a Dockerfile change: builds the image (minutes)
 antioch session list                        # the session id, if you need --session
-antioch service shell                       # interactive shell in the session
+antioch service shell                       # interactive shell in the session (export PYTHONPATH first)
 ```
 
-In that shell: `nvidia-smi`, then the commands of "Train get-up on Antioch". A long run
-should not depend on one shell staying open: run it from a local `tmux` with
-`antioch service exec`, which keeps it attached (and the session in use) after you
-detach:
+The start pool is not synced (`runs/` is git-ignored): upload yours, or generate it in
+the session (30 s on the GPU):
 
 ```bash
-tmux new -s getup
-antioch service exec -- bash -lc '$MJLAB_PYTHON -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_pool_v1'
+antioch service exec -- mkdir -p /workspace/project/runs
+antioch service cp runs/getup_start_pool.pt sim:/workspace/project/runs/getup_start_pool.pt
 ```
 
-TensorBoard (two more local terminals, then open http://127.0.0.1:6006):
+Train (terminal 1, stays open for the whole run; 10k iterations take about 2.5 h):
 
 ```bash
-antioch service exec -- bash -lc '$MJLAB_PYTHON -m tensorboard.main --logdir logs/rsl_rl --host 0.0.0.0 --port 6006'
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/humanoid_mjlab/src && $MJLAB_PYTHON -u -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid --env.scene.num-envs 4096 --agent.run-name getup_baseline_v1 2>&1 | tee runs/train_getup_baseline_v1.log'
+```
+
+If that exec dies with the run unfinished, resume from its last checkpoint (saved every
+50 iterations) with `--agent.resume True --agent.load-run <run directory name>`.
+
+TensorBoard (terminals 2 and 3, then open http://127.0.0.1:6006):
+
+```bash
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && $MJLAB_PYTHON -m tensorboard.main --logdir logs/rsl_rl --host 0.0.0.0 --port 6006'
+```
+
+```bash
 antioch service ports --bind sim.tensorboard=127.0.0.1:6006 --serve
 ```
 
-Copy results back, then release the session (it stops billing and deletes its files):
+Videos of the run so far, then copy them to your computer:
+
+```bash
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/humanoid_mjlab/src && $MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --run latest --every 1000'
+```
 
 ```bash
 antioch service cp sim:/workspace/project/logs/rsl_rl/humanoid_getup runs/antioch/humanoid_getup
-antioch service cp sim:/workspace/project/runs/getup_start_pool.pt runs/getup_start_pool.pt
+```
+
+Copy everything back, then release the session (it stops billing and deletes its files):
+
+```bash
+antioch service cp sim:/workspace/project/logs/rsl_rl/humanoid_getup runs/antioch/humanoid_getup
+antioch service cp sim:/workspace/project/runs/train_getup_baseline_v1.log runs/antioch/
 antioch session release
 ```
 

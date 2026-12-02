@@ -19,6 +19,8 @@ ARG MJLAB_REVISION=a982b2105607524dd5f3567e12ae6cbc325113de
 RUN git clone https://github.com/mujocolab/mjlab.git /opt/mjlab \
     && git -C /opt/mjlab checkout "$MJLAB_REVISION" \
     && cd /opt/mjlab && uv sync
+# TensorBoard 2.20 still imports pkg_resources, which setuptools 81+ no longer has.
+RUN uv pip install --python /opt/mjlab/.venv/bin/python "setuptools<81"
 
 # Every command in the session: run Python as $MJLAB_PYTHON -m humanoid_mjlab.<...>.
 # Antioch replaces PYTHONPATH at run time; antioch.yaml's `environment` sets the one used.
