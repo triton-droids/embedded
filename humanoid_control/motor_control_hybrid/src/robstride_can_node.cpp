@@ -325,7 +325,9 @@ class RobstrideCanNode : public rclcpp::Node {
     declare_parameter<int>("can_tx_rt_priority", 20);
     declare_parameter<int>("can_rx_rt_priority", 21);
     declare_parameter<double>("publish_rate_hz", 50.0);
-    // Legacy launch compatibility only: RX continuously consumes frames.
+    // RX continuously consumes frames. feedback_poll_when_idle: probe enabled
+    // joints that have no motion command yet at feedback_poll_hz (see
+    // poll_idle_feedback); RobStride firmware only reports in reply to a frame.
     declare_parameter<double>("feedback_poll_hz", 50.0);
     declare_parameter<bool>("feedback_poll_when_idle", true);
     declare_parameter<double>("feedback_timeout_s", 0.1);
@@ -357,6 +359,12 @@ class RobstrideCanNode : public rclcpp::Node {
       throw std::invalid_argument("publish_rate_hz must be finite and positive");
     }
     tx_period_s_ = 1.0 / publish_rate;
+    poll_when_idle_ = get_parameter("feedback_poll_when_idle").as_bool();
+    const double poll_rate = get_parameter("feedback_poll_hz").as_double();
+    if (!std::isfinite(poll_rate) || poll_rate <= 0) {
+      throw std::invalid_argument("feedback_poll_hz must be finite and positive");
+    }
+    feedback_poll_period_s_ = 1.0 / poll_rate;
 
     load_and_connect(get_parameter("motor_config_file").as_string());
     for (const auto& j : joints_) {
@@ -678,6 +686,7 @@ class RobstrideCanNode : public rclcpp::Node {
         for (const auto& cmd : active) {
           send_active_command(cmd);
         }
+        poll_idle_feedback();
       }
       const double end = mono();
       {
@@ -688,6 +697,9 @@ class RobstrideCanNode : public rclcpp::Node {
       // Wait only the remainder of the period, or wake immediately on a new
       // command, stop request, or an earlier per-joint deadline.
       double wake_at = begin + tx_period_s_;
+      if (poll_when_idle_) {
+        wake_at = std::min(wake_at, begin + feedback_poll_period_s_);
+      }
       for (const auto& entry : command_deadlines_) {
         wake_at = std::min(wake_at, entry.second);
       }
@@ -1097,6 +1109,62 @@ class RobstrideCanNode : public rclcpp::Node {
     }
   }
 
+  // RobStride firmware reports status only in reply to a frame. Between a
+  // verified ENABLE and the first motion command nothing else is sent, so
+  // /joint_states goes stale and a controller that waits for fresh, aligned
+  // feedback never sends that first command. Probe such joints with a
+  // zero-gain, zero-torque MIT frame: the motor has no motion target yet, so
+  // its output does not change. A probe never extends the command deadline;
+  // the joint still times out unless a real command arrives.
+  void poll_idle_feedback() {
+    if (!poll_when_idle_) {
+      return;
+    }
+    const double now = mono();
+    for (const auto& jp : joints_) {
+      JointRuntime& j = *jp;
+      const std::string& name = j.cfg.name;
+      if (!enabled_at_.count(name) || enable_pending_.count(name) ||
+          firmware_pending_.count(name) || pending_disable_.count(name) ||
+          inhibited_since_.count(name) || zero_owns(name)) {
+        continue;
+      }
+      const auto deadline = command_deadlines_.find(name);
+      if (deadline == command_deadlines_.end() || now >= deadline->second) {
+        continue;
+      }
+      {
+        std::lock_guard<std::mutex> lock(active_command_lock_);
+        if (active_commands_.count(name)) {
+          continue;
+        }
+      }
+      const auto mode = current_mode_.find(name);
+      if (mode != current_mode_.end() && mode->second && *mode->second != 0) {
+        continue;  // MIT (operation) mode only; ENABLE selects it
+      }
+      double& last = last_idle_poll_[name];
+      if (now - last < feedback_poll_period_s_) {
+        continue;
+      }
+      last = now;
+      try {
+        std::lock_guard<std::mutex> lock(j.bus->lock);
+        send(j, robstride::operation_frame(j.profile, j.cfg.motor_id, 0.0, 0.0, 0.0, 0.0, 0.0));
+        std::lock_guard<std::mutex> timing(timing_lock_);
+        idle_polls_++;
+      } catch (const std::exception& exc) {
+        {
+          std::lock_guard<std::mutex> timing(timing_lock_);
+          tx_errors_++;
+        }
+        RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 1000,
+                              "Failed to send idle feedback probe to %s: %s", name.c_str(),
+                              exc.what());
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- ROS side
   double now_ros() { return get_clock()->now().nanoseconds() * 1e-9; }
 
@@ -1443,7 +1511,7 @@ class RobstrideCanNode : public rclcpp::Node {
     {
       std::lock_guard<std::mutex> lock(timing_lock_);
       os << "{\"tx_cycles\": " << tx_cycles_ << ", \"tx_max_work_ms\": " << json_number(tx_max_work_ms_)
-         << ", \"tx_errors\": " << tx_errors_;
+         << ", \"tx_errors\": " << tx_errors_ << ", \"idle_feedback_polls\": " << idle_polls_;
     }
     os << ", \"rx_frames\": " << rx_frames_.load() << ", \"rx_ignored\": " << rx_ignored_.load()
        << ", \"pending_commands\": " << command_queue_.size()
@@ -1520,6 +1588,10 @@ class RobstrideCanNode : public rclcpp::Node {
   uint64_t tx_cycles_{0};
   double tx_max_work_ms_{0.0};
   uint64_t tx_errors_{0};
+  uint64_t idle_polls_{0};
+  bool poll_when_idle_{true};
+  double feedback_poll_period_s_{0.02};
+  std::map<std::string, double> last_idle_poll_;  // TX thread only
   std::atomic<uint64_t> rx_frames_{0};
   std::atomic<uint64_t> rx_ignored_{0};
 

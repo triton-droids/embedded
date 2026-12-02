@@ -83,7 +83,8 @@ def generate_launch_description():
     feedback_poll_rate_arg = DeclareLaunchArgument(
         'feedback_poll_hz',
         default_value='50.0',
-        description='Legacy compatibility parameter; CAN RX now runs continuously'
+        description='Idle feedback probe rate for enabled joints without a motion command '
+                    '(zero-gain, zero-torque frame); CAN RX runs continuously'
     )
 
     cmd_timeout_arg = DeclareLaunchArgument(

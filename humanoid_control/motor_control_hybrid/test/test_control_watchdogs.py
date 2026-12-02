@@ -59,7 +59,8 @@ def can_node():
     node.estop_active = threading.Event()
     node.transport_fault = threading.Event()
     node._tx_wakeup = threading.Event()
-    node.timing = {'tx_errors': 0}
+    node.timing = {'tx_errors': 0, 'idle_feedback_polls': 0}
+    node.poll_when_idle, node.feedback_poll_period_s, node.last_idle_poll = True, 0.02, {}
     node.get_clock = lambda: ros_clock(100)
     node.logger = Mock()
     node.get_logger = lambda: node.logger
@@ -280,6 +281,58 @@ def test_tx_waits_only_period_remainder(can_node, monkeypatch):
     node._tx_wakeup = SimpleNamespace(clear=lambda: None, wait=wait)
     node._can_tx_loop()
     assert waits == pytest.approx([0.014])
+
+
+def _idle_probes(node):
+    return [c for c in node.bus_by_joint['a'].write_operation_frame.call_args_list
+            if c.args == ('motor_1', 0.0, 0.0, 0.0, 0.0, 0.0)]
+
+
+def test_enabled_joint_without_motion_command_is_probed_for_feedback(can_node):
+    node = can_node
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10), \
+            patch('motor_control_hybrid.python_can_node.time.sleep'):
+        command(node, MotorCommand.MODE_ENABLE)
+        deadline = node.command_deadlines['a']
+        node._poll_idle_feedback()
+        node._poll_idle_feedback()  # same instant: rate limited
+    assert len(_idle_probes(node)) == 1
+    assert node.timing['idle_feedback_polls'] == 1
+    # The probe is zero gain / zero torque and never extends the watchdog.
+    assert node.command_deadlines['a'] == deadline
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10.03):
+        node._poll_idle_feedback()
+    assert len(_idle_probes(node)) == 2
+
+
+def test_idle_probe_stops_for_motion_pending_enable_and_expired_deadline(can_node):
+    node = can_node
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10), \
+            patch('motor_control_hybrid.python_can_node.time.sleep'):
+        # ENABLE not yet acknowledged: nothing to probe.
+        node._cmd_callback(stamp(MotorCommand(joint_name=['a'], mode=[MotorCommand.MODE_ENABLE])))
+        node._drain_command_queue()
+        node._poll_idle_feedback()
+        assert not _idle_probes(node)
+        node.enable_reports['a'] = (10, 2)
+        node._process_enable_reports()
+        command(node, MotorCommand.MODE_MOTION)
+        node._poll_idle_feedback()  # an active motion command owns the joint
+        assert not _idle_probes(node)
+    node.active_commands.clear()
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10.6):
+        node._poll_idle_feedback()  # deadline passed: the watchdog acts, no probe
+    assert not _idle_probes(node)
+
+
+def test_idle_probe_can_be_disabled(can_node):
+    node = can_node
+    node.poll_when_idle = False
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10), \
+            patch('motor_control_hybrid.python_can_node.time.sleep'):
+        command(node, MotorCommand.MODE_ENABLE)
+        node._poll_idle_feedback()
+    assert not _idle_probes(node)
 
 
 def test_transport_fault_cannot_be_reset_by_supervisor_false(can_node):

@@ -51,8 +51,19 @@ Send failures are counted and retry on later worker passes while commands remain
 valid. `/can_timing` exposes per-interface submission/error counts, worker cycles,
 maximum work duration, RX counts and mailbox size. Worker cycles are not motor
 update rate. Actual arbitration/adapter/motor latency still requires measurement.
-The old `feedback_poll_hz` and `feedback_poll_when_idle` parameters are accepted
-for launch compatibility only; they no longer schedule synchronous reads.
+`feedback_poll_hz` and `feedback_poll_when_idle` no longer schedule synchronous
+reads. They control one narrow case: a joint whose ENABLE is verified but which
+has no motion command yet. RobStride firmware reports status only in reply to a
+frame, so nothing would refresh its feedback, and a controller that waits for
+fresh, aligned `/joint_states` before its first command would never start (on
+the Jetson with emulated motors this locked up roughly 3 of 10 start-ups). Such
+a joint is sent a zero-gain, zero-torque MIT frame at `feedback_poll_hz`; it has
+no motion target, so its output does not change. The probe never extends the
+command deadline (the joint still times out and is disabled unless a real
+command arrives), stops as soon as a motion command is active, and is skipped
+for velocity mode, pending enables and zero transactions. Both backends do the
+same (`idle_feedback_polls` in `/can_timing`); `feedback_poll_when_idle:=false`
+turns it off.
 RX is passive and continuously consumes the motor's status reports. Disabled
 motors that do not emit status cannot be made fresh by reading cached values;
 their feedback-report behavior must be commissioned separately. No automatic
