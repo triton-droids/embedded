@@ -276,7 +276,9 @@ def simulation_and_stack(context):
                                          for cfg in motors.values()],
                     'control_rate_hz': float(arg('wbc_command_rate_hz').perform(context) if enable_wbc else control_rate),
                     'cmd_timeout_s': float(arg('cmd_timeout_s').perform(context)),
-                    'control_rt_enabled': False,
+                    # realtime:=true (robot role): SCHED_RR executor, as the hardware launch.
+                    'control_rt_enabled': flag(context, 'realtime'),
+                    'control_rt_priority': int(arg('control_rt_priority').perform(context)),
                     **({'default_source': 'walk' if model_walk else 'policy',
                         'policy_topic': command_topic,
                         'home_kp': 100.0 if arg('robot').perform(context) != 'legs' else 20.0,
@@ -312,6 +314,8 @@ def simulation_and_stack(context):
                 'hold_first_frame': ParameterValue(arg('hold_first_frame'), value_type=bool),
                 'joint_states_topic': '/joint_states',
                 'joint_feedback_mode': 'joint_states',
+                'output_lifetime_s': float(arg('policy_output_lifetime_s').perform(context)),
+                'rt_priority': int(arg('policy_rt_priority').perform(context)) if flag(context, 'realtime') else 0,
                 'calibration_seconds': ParameterValue(arg('calibration_seconds'), value_type=float),
                 'imu_accel_outlier': accel_outlier,
                 'wait_for_sim_release': wait_for_release,
@@ -598,6 +602,13 @@ def generate_launch_description():
         ('walk_max_turn_rad', '0.08', 'controller:=model_walk: velocity input turn cap per step, rad (node clamps to 0.15)'),
         ('walk_cmd_vel_topic', '', 'controller:=model_walk: optional TwistStamped velocity input, e.g. /ball_chase/cmd_vel'),
         ('enable_policy', 'true', 'Run tracking_policy_node on simulated IMU/joint feedback'),
+        ('policy_output_lifetime_s', '0.15', 'Tracking policy command lifetime, counted from publication '
+                                     '(0.1 s left no room for 4-5 skipped 50 Hz ticks on the Jetson)'),
+        ('realtime', 'false', 'Real-time scheduling for the control chain: policy SCHED_FIFO '
+                              'policy_rt_priority, cpp_control_node SCHED_RR control_rt_priority '
+                              '(needs an rtprio limit; robot role on the target)'),
+        ('policy_rt_priority', '15', 'With realtime: tracking policy executor/inference SCHED_FIFO priority'),
+        ('control_rt_priority', '10', 'With realtime: cpp_control_node executor SCHED_RR priority'),
         ('model_paths', '[]', 'YAML list of extra tracking models preloaded for /policy/switch_model '
                               '(each needs a registry approval, see docs/tracking_policy_ros2.md)'),
         ('enable_wbc', 'false', 'Deprecated: insert TSID between RL and C++ (less stable than tuned PD; see docs/reports/2026-11-08-wbc-deprecation.md)'),

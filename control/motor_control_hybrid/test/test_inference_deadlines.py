@@ -27,6 +27,7 @@ def node(monkeypatch):
     n.ros_seconds = lambda: n.clock_values[1]
     n.get_logger = lambda: Mock()
     n.rate, n.timeout, n.max_input_skew, n.max_inference = 50, .1, .02, .02
+    n.output_lifetime = .1
     n.policy = SimpleNamespace(
         names=[f'joint_{i}' for i in range(10)], offset=np.zeros(10), frames=299,
         kp=np.full(10, 20.), kd=np.ones(10), observation=Mock(return_value=np.zeros((1, 56))),
@@ -59,14 +60,28 @@ def test_publish_error_latches_policy_without_advancing_or_replaying(node):
     assert node.command_pub.publish.call_count == 1
 
 
-def test_preserves_snapshot_stamp_and_absolute_expiry(node):
+def test_preserves_snapshot_stamp_and_expiry_counts_from_publication(node):
     node.tick()
     message = node.command_pub.publish.call_args.args[0]
+    # The header keeps the oldest input stamp for downstream source-age checks;
+    # the lifetime is counted from the checked publication time, not the source.
     assert TrackingPolicyNode.stamp_seconds(message) == pytest.approx(99.985)
     expiry = message.valid_until.sec + message.valid_until.nanosec * 1e-9
-    assert expiry == pytest.approx(100.085)
+    assert expiry == pytest.approx(100.1)
     np.testing.assert_array_equal(node.previous, np.ones(10))
     assert node.count == 1
+
+
+def test_old_but_fresh_inputs_keep_a_full_output_lifetime(node):
+    # Inputs 90 ms old still pass input_timeout_s; the command must not expire
+    # 10 ms after publication as it did with source_stamp + input_timeout_s.
+    node.imu = (9.92, 99.91, np.zeros(3), np.array([0., 0., -1.]))
+    node.joints = (9.92, 99.91, np.zeros(10), np.zeros(10))
+    node.tick()
+    message = node.command_pub.publish.call_args.args[0]
+    assert TrackingPolicyNode.stamp_seconds(message) == pytest.approx(99.91)
+    expiry = message.valid_until.sec + message.valid_until.nanosec * 1e-9
+    assert expiry == pytest.approx(100.1)
 
 
 def test_slow_inference_is_discarded_and_does_not_advance_history(node):

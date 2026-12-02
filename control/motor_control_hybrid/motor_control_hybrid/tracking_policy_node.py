@@ -3,6 +3,7 @@
 from collections import deque
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 import threading
@@ -47,6 +48,11 @@ class TrackingPolicyNode(Node):
             'motor_config_file': '',
             'imu_topic': '/imu/data_raw', 'joint_states_topic': '/joint_states',
             'joint_feedback_mode': 'zero', 'input_timeout_s': 0.1,
+            # Command lifetime from publication (as walking_controller's output_lifetime_s).
+            # The header keeps the source stamp, so downstream source-age checks still apply.
+            'output_lifetime_s': 0.15,
+            # >0: SCHED_FIFO for the executor and inference threads (1-99); 0 keeps the default.
+            'rt_priority': 0,
             'calibration_seconds': 2.0, 'imu_frame': 'imu_link',
             'max_input_skew_s': 0.02, 'max_inference_s': 0.02,
             'orientation_source': 'message',
@@ -66,6 +72,12 @@ class TrackingPolicyNode(Node):
         param = lambda name: self.get_parameter(name).value
         self.rate = float(param('control_rate_hz'))
         self.timeout = float(param('input_timeout_s'))
+        self.output_lifetime = float(param('output_lifetime_s'))
+        if not (np.isfinite(self.output_lifetime) and 0 < self.output_lifetime <= 1.0):
+            raise ValueError('output_lifetime_s must be in (0, 1] s')
+        self.rt_priority = int(param('rt_priority'))
+        if not 0 <= self.rt_priority <= 99:
+            raise ValueError('rt_priority must be 0 (off) or 1-99')
         self.max_input_skew = float(param('max_input_skew_s'))
         self.max_inference = float(param('max_inference_s'))
         if not (0 < self.max_input_skew <= self.timeout and 0 < self.max_inference <= 1 / self.rate):
@@ -177,6 +189,15 @@ class TrackingPolicyNode(Node):
         if self.wait_for_sim_release:
             self.create_subscription(String, '/sim/status', self.on_sim_status, 2)
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        if self.rt_priority:
+            # This thread runs the executor; the worker created below inherits the policy.
+            # ROS/DDS threads started earlier keep theirs.
+            try:
+                os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(self.rt_priority))
+                self.get_logger().info(f'Executor and inference threads: SCHED_FIFO priority={self.rt_priority}')
+            except OSError as exc:
+                self.get_logger().warning(
+                    f'Cannot set SCHED_FIFO priority {self.rt_priority}: {exc}; continuing with existing scheduling')
         # Single inference worker, no pending FIFO: every iteration snapshots latest inputs.
         self.worker = threading.Thread(target=self.run_worker, name='tracking-inference', daemon=True)
         self.worker.start()
@@ -401,7 +422,6 @@ class TrackingPolicyNode(Node):
             index = 0 if origin is None else max(0, int((begin - origin) * 50))
             frame, self.reference_cycles = self.reference_frame(index)
             source_stamp = min(imu[1], joints[1]) if joints else imu[1]
-            valid_until = source_stamp + self.timeout
             previous = (np.zeros_like(self.previous) if self.wait_for_sim_release and self.reference_started is None
                         else self.previous.copy())
         try:
@@ -453,7 +473,7 @@ class TrackingPolicyNode(Node):
                 angles.position = targets.astype(float).tolist()
                 command = MotorCommand()
                 command.header = angles.header
-                command.valid_until = self.time_message(valid_until)
+                command.valid_until = self.time_message(checked_ros + self.output_lifetime)
                 command.joint_name = policy.names
                 command.mode = [MotorCommand.MODE_MOTION] * 10
                 command.position = angles.position
