@@ -362,7 +362,14 @@ ROS 2 deployment stack (`PolicyWalkController` / `motor_control_hybrid`):
   `lipm_dcm_capture` and `lipm_swing_foothold` compute batched Divergent Component
   of Motion (DCM) capture-feasibility and Raibert/LIPM foothold targets purely in
   PyTorch (no `scipy` or Pinocchio QP in the rollout loop, keeping 4096-env GPU
-  throughput intact).
+  throughput intact). Both rewards share the existing gait clock: a 1 s cycle,
+  0.6 stance fraction, and 0.5 s between alternating steps (`humanoid_mjlab/gait.py`).
+  Capture targets blend across planned double support; incorrect measured support
+  earns no LIPM reward. Swing-foot XY follows a smooth lift-off-to-landing path,
+  with a LIPM landing position latched in world coordinates at lift-off and tracking
+  weighted toward touchdown. Existing foot-clearance rewards still handle height;
+  this is a horizontal reference, not a full 3D swing planner. Stopping or resetting
+  an environment invalidates its swing plan. The gait and contact rewards remain active.
 - **Registered opt-in tasks** (`tasks/__init__.py`, `tasks/walk/env_cfg.py`):
   - `Mjlab-Velocity-Flat-Humanoid-LIPM`: adds the LIPM/DCM capture & foothold
     rewards onto the navigation baseline.

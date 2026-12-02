@@ -55,6 +55,7 @@ def _mock_env(
     commands: list[list[float]],
     root_pos_w: list[list[float]] | None = None,
     root_quat_w: list[list[float]] | None = None,
+    gait_phase: list[float] | None = None,
 ):
     n = len(vel_b)
     if root_pos_w is None:
@@ -75,9 +76,11 @@ def _mock_env(
         data=SimpleNamespace(force=torch.tensor(forces, dtype=torch.float32), found=None),
     )
     cmd = torch.tensor(commands, dtype=torch.float32)
+    # Walking cases use scheduled left stance, right swing unless overridden.
+    term = SimpleNamespace(gait_phase=torch.tensor(gait_phase or [0.3] * n))
     return SimpleNamespace(
         scene={"robot": robot, "feet_ground_contact": sensor},
-        command_manager=SimpleNamespace(get_command=lambda _: cmd),
+        command_manager=SimpleNamespace(get_command=lambda _: cmd, get_term=lambda _: term),
     )
 
 

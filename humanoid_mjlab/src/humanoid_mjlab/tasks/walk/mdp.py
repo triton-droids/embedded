@@ -15,9 +15,13 @@ from mjlab.tasks.velocity.mdp import (
     feet_air_time,
 )
 
-# Gait timing and support settings.
-GAIT_CYCLE_PERIOD_S = 1.0  # full left/right cycle: two steps per second
-GAIT_STANCE_FRACTION = 0.6  # each foot: 0.6 s stance, 0.4 s swing at this period
+# Shared with the LIPM landing and capture-point rewards.
+from humanoid_mjlab.gait import (
+    GAIT_CYCLE_PERIOD_S,
+    GAIT_STANCE_FRACTION,
+    support_schedule,
+)
+
 FOOT_CONTACT_FORCE_THRESHOLD_N = 20.0  # provisional vertical support-force threshold
 
 
@@ -79,16 +83,8 @@ def expected_support_mask(env, command_name: str = "twist") -> torch.Tensor:
     not measured ground contact. A zero movement command requests both feet down.
     """
     command = env.command_manager.get_term(command_name)
-    phase = command.gait_phase
-    stance = torch.stack(
-        (
-            phase < GAIT_STANCE_FRACTION,
-            (phase + 0.5) % 1.0 < GAIT_STANCE_FRACTION,
-        ),
-        dim=-1,
-    )
-    standing = command.command.abs().sum(dim=-1) == 0.0
-    return stance | standing.unsqueeze(-1)
+    moving = command.command.abs().sum(dim=-1) > 0.0
+    return support_schedule(command.gait_phase, moving)
 
 
 def gait_clock_observation(env, command_name: str = "twist") -> torch.Tensor:

@@ -15,12 +15,22 @@ from dataclasses import dataclass
 
 import torch
 
+from humanoid_mjlab.gait import (
+    GAIT_CYCLE_PERIOD_S,
+    GAIT_STANCE_FRACTION,
+    left_support_weight,
+    support_schedule,
+    swing_progress,
+)
+
+STEP_PERIOD_S = GAIT_CYCLE_PERIOD_S / 2.0
+
 
 @dataclass(frozen=True)
 class LipmDcmConfig:
     gravity: float = 9.81
     com_height: float = 0.64
-    step_period: float = 0.50
+    step_period: float = STEP_PERIOD_S
     capture_gain: float = 1.0
     nominal_stance_width: float = 0.22
     force_threshold: float = 20.0
@@ -60,7 +70,7 @@ def desired_capture_offset(
     cmd_vel_xy: torch.Tensor,
     actual_vel_xy: torch.Tensor,
     omega: float,
-    step_period: float = 0.50,
+    step_period: float = STEP_PERIOD_S,
     capture_gain: float = 1.0,
 ) -> torch.Tensor:
     """Desired foothold offset relative to CoM in heading frame:
@@ -97,57 +107,120 @@ def _foot_state(env, sensor_name: str, force_threshold: float):
     return data.root_link_lin_vel_b[:, :2], feet_h, loaded
 
 
+def _schedule(env, command_name: str):
+    command = env.command_manager.get_command(command_name)
+    phase = env.command_manager.get_term(command_name).gait_phase
+    moving = command.abs().sum(dim=-1) > 0.0
+    return command, phase, moving, support_schedule(phase, moving)
+
+
 def lipm_dcm_capture(
     env,
     sensor_name: str = "feet_ground_contact",
     command_name: str = "twist",
     com_height: float = 0.64,
-    step_period: float = 0.50,
     capture_std: float = 0.14,
     force_threshold: float = 20.0,
-    command_threshold: float = 0.05,
 ) -> torch.Tensor:
-    """Reward keeping the LIPM DCM within the feasible stance capture region.
+    """Scheduled stance capture target, blended through double support.
 
-    - Standing command with both feet loaded: keeps the zero-step capture point
-      near the midpoint of both soles.
-    - Single support while walking: keeps the sagittal DCM aligned with the
-      periodic LIPM mid-step offset over the stance foot and prevents lateral
-      overshoot away from the stance-to-midline corridor.
+    Root position/velocity approximate the CoM. A score is awarded only when
+    measured loading matches the planned support, including during standing.
     """
     omega = lipm_omega(com_height)
     vel_b, feet_h, loaded = _foot_state(env, sensor_name, force_threshold)
-    cmd = env.command_manager.get_command(command_name)
-    cmd_xy = cmd[:, :2]
-    xi_rel = vel_b / omega  # CoM xy is ~0 in root heading frame
+    cmd, phase, moving, expected = _schedule(env, command_name)
+    xi_rel = vel_b / omega
+    mid_feet = feet_h.mean(dim=1)
 
-    # Double support / standing target: midpoint between left and right soles.
-    mid_feet = 0.5 * (feet_h[:, 0] + feet_h[:, 1])
-    stand_err2 = (xi_rel - mid_feet).square().sum(dim=-1)
-    stand_score = torch.exp(-stand_err2 / (capture_std**2))
+    # Targets associated with each stance foot, using the common step interval.
+    sagittal = STEP_PERIOD_S / (2.0 * math.sinh(0.5 * omega * STEP_PERIOD_S))
+    target_x = feet_h[:, :, 0] + sagittal * cmd[:, :1]
+    target_y = 0.5 * feet_h[:, :, 1] + 0.5 * STEP_PERIOD_S * cmd[:, 1:2]
+    targets = torch.stack((target_x, target_y), dim=-1)
+    left_weight = left_support_weight(phase).unsqueeze(-1)
+    target = left_weight * targets[:, 0] + (1.0 - left_weight) * targets[:, 1]
+    target = torch.where(moving.unsqueeze(-1), target, mid_feet)
+    score = torch.exp(-(xi_rel - target).square().sum(dim=-1) / capture_std**2)
+    return torch.where((loaded == expected).all(dim=-1), score, torch.zeros_like(score))
 
-    # Single support target relative to the loaded stance foot.
-    left_stance = loaded[:, 0] & ~loaded[:, 1]
-    right_stance = ~loaded[:, 0] & loaded[:, 1]
-    single_support = left_stance | right_stance
-    stance_foot = torch.where(left_stance.unsqueeze(-1), feet_h[:, 0], feet_h[:, 1])
 
-    # Periodic mid-step sagittal DCM ahead of stance foot: v * T / (2 * sinh(omega * T / 2)).
-    sagittal_mid_offset = step_period / (2.0 * math.sinh(0.5 * omega * step_period))
-    desired_rel_x = stance_foot[:, 0] + sagittal_mid_offset * cmd_xy[:, 0]
-    # Laterally, keep the DCM between the stance foot and the torso midline.
-    desired_rel_y = 0.5 * stance_foot[:, 1] + (step_period * 0.5) * cmd_xy[:, 1]
-    desired_xi = torch.stack((desired_rel_x, desired_rel_y), dim=-1)
-    ss_err2 = (xi_rel - desired_xi).square().sum(dim=-1)
-    ss_score = torch.exp(-ss_err2 / (capture_std**2))
+class _SwingPlan:
+    """Per-environment lift-off/landing XY, latched in world coordinates.
 
-    cmd_mag = torch.norm(cmd[:, :2], dim=-1) + torch.abs(cmd[:, 2])
-    is_standing = (cmd_mag <= command_threshold) & loaded[:, 0] & loaded[:, 1]
-    return torch.where(
-        is_standing,
-        stand_score,
-        torch.where(single_support, ss_score, torch.zeros_like(ss_score)),
+    Stored on the environment, never globally: vectorized resets, stopped commands
+    and skipped/restarted phases invalidate the affected feet independently.
+    """
+
+    def __init__(self, feet_xy: torch.Tensor):
+        self.start = feet_xy.clone()
+        self.landing = feet_xy.clone()
+        self.active = torch.zeros(feet_xy.shape[:2], dtype=torch.bool, device=feet_xy.device)
+        self.progress = torch.zeros_like(self.active, dtype=feet_xy.dtype)
+        self.episode_step = None
+
+
+def scheduled_foothold_targets(
+    env,
+    command_name: str = "twist",
+    com_height: float = 0.64,
+    capture_gain: float = 1.0,
+    nominal_stance_width: float = 0.22,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return world XY trajectory, per-foot progress and scheduled swing mask.
+
+    Latch the LIPM landing target at lift-off. Predict commanded body translation
+    over the remaining swing, then add the capture/stance-width offset. Smoothstep
+    connects the measured lift-off position to that fixed landing point. Vertical
+    clearance remains the responsibility of the existing clearance rewards.
+    """
+    cmd, phase, moving, expected = _schedule(env, command_name)
+    robot = env.scene["robot"]
+    data = robot.data
+    indices = [robot.site_names.index(f"{side}_foot") for side in ("left", "right")]
+    feet_xy = data.site_pos_w[:, indices, :2]
+    progress = swing_progress(phase)
+    swing = ~expected
+    key = "_lipm_swing_plans"
+    plans = getattr(env, key, None)
+    if plans is None:
+        plans = {}
+        setattr(env, key, plans)
+    # Separate plans for independently configured reward terms.
+    plan_key = (command_name, com_height, capture_gain, nominal_stance_width)
+    if plan_key not in plans:
+        plans[plan_key] = _SwingPlan(feet_xy)
+    plan = plans[plan_key]
+    restart = progress < plan.progress
+    episode_step = getattr(env, "episode_length_buf", None)
+    if episode_step is not None and plan.episode_step is not None:
+        restart = restart | (episode_step < plan.episode_step).unsqueeze(-1)
+    begin = swing & (~plan.active | restart)
+
+    offset = desired_capture_offset(
+        cmd[:, :2], data.root_link_lin_vel_b[:, :2], lipm_omega(com_height),
+        step_period=STEP_PERIOD_S, capture_gain=capture_gain,
     )
+    remaining = (1.0 - progress) * (1.0 - GAIT_STANCE_FRACTION) * GAIT_CYCLE_PERIOD_S
+    local = offset.unsqueeze(1) + remaining.unsqueeze(-1) * cmd[:, None, :2]
+    side = feet_xy.new_tensor([1.0, -1.0])
+    local[:, :, 1] += side * (0.5 * nominal_stance_width)
+    yaw = root_yaw_wxyz(data.root_link_quat_w).unsqueeze(-1)
+    c, s = torch.cos(yaw), torch.sin(yaw)
+    world_offset = torch.stack(
+        (c * local[:, :, 0] - s * local[:, :, 1],
+         s * local[:, :, 0] + c * local[:, :, 1]), dim=-1,
+    )
+    landing = data.root_link_pos_w[:, None, :2] + world_offset
+    plan.start = torch.where(begin.unsqueeze(-1), feet_xy, plan.start)
+    plan.landing = torch.where(begin.unsqueeze(-1), landing, plan.landing)
+    plan.active = swing.clone()
+    plan.progress = progress.clone()
+    if episode_step is not None:
+        plan.episode_step = episode_step.clone()
+    blend = progress.square() * (3.0 - 2.0 * progress)
+    target = torch.lerp(plan.start, plan.landing, blend.unsqueeze(-1))
+    return torch.where(swing.unsqueeze(-1), target, feet_xy), progress, swing
 
 
 def lipm_swing_foothold(
@@ -155,39 +228,24 @@ def lipm_swing_foothold(
     sensor_name: str = "feet_ground_contact",
     command_name: str = "twist",
     com_height: float = 0.64,
-    step_period: float = 0.50,
     capture_gain: float = 1.0,
     nominal_stance_width: float = 0.22,
     foothold_std: float = 0.12,
     force_threshold: float = 20.0,
-    command_threshold: float = 0.05,
 ) -> torch.Tensor:
-    """Guide the swing foot toward the capture-feasible LIPM foothold during SS."""
-    omega = lipm_omega(com_height)
-    vel_b, feet_h, loaded = _foot_state(env, sensor_name, force_threshold)
-    cmd = env.command_manager.get_command(command_name)
-    cmd_xy = cmd[:, :2]
+    """Track the scheduled XY swing; emphasize placement near touchdown.
 
-    left_stance = loaded[:, 0] & ~loaded[:, 1]
-    right_stance = ~loaded[:, 0] & loaded[:, 1]
-    single_support = left_stance | right_stance
-
-    swing_foot = torch.where(left_stance.unsqueeze(-1), feet_h[:, 1], feet_h[:, 0])
-    # In +Y left frame, right swing sits at -w/2 and left swing at +w/2.
-    lateral_sign = torch.where(left_stance, -1.0, 1.0)
-    target_offset = desired_capture_offset(
-        cmd_xy, vel_b, omega, step_period=step_period, capture_gain=capture_gain
+    Incorrect contact states never earn this reward. Standing and scheduled
+    double support have no swing target; the capture reward handles those phases.
+    """
+    target, progress, swing = scheduled_foothold_targets(
+        env, command_name, com_height, capture_gain, nominal_stance_width,
     )
-    target_xy = torch.stack(
-        (
-            target_offset[:, 0],
-            target_offset[:, 1] + lateral_sign * (0.5 * nominal_stance_width),
-        ),
-        dim=-1,
-    )
-    err2 = (swing_foot - target_xy).square().sum(dim=-1)
-    score = torch.exp(-err2 / (foothold_std**2))
-
-    cmd_mag = torch.norm(cmd[:, :2], dim=-1) + torch.abs(cmd[:, 2])
-    active = single_support & (cmd_mag > command_threshold)
-    return torch.where(active, score, torch.zeros_like(score))
+    _, _, loaded = _foot_state(env, sensor_name, force_threshold)
+    robot = env.scene["robot"]
+    indices = [robot.site_names.index(f"{side}_foot") for side in ("left", "right")]
+    feet_xy = robot.data.site_pos_w[:, indices, :2]
+    score = torch.exp(-(feet_xy - target).square().sum(dim=-1) / foothold_std**2)
+    per_foot = score * progress.square() * swing
+    correct_support = (loaded == ~swing).all(dim=-1)
+    return torch.where(correct_support, per_foot.sum(dim=-1), torch.zeros_like(score[:, 0]))
