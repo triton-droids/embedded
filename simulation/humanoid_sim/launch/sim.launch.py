@@ -316,6 +316,10 @@ def simulation_and_stack(context):
                 'joint_feedback_mode': 'joint_states',
                 'output_lifetime_s': float(arg('policy_output_lifetime_s').perform(context)),
                 'rt_priority': int(arg('policy_rt_priority').perform(context)) if flag(context, 'realtime') else 0,
+                # auto: on for real time (a CAN backend's 50 Hz joint_states timer), off for
+                # simulated time (200 Hz simulated joint_states, nothing to lock onto).
+                'joint_phase_lock': (not sim_time if arg('policy_joint_phase_lock').perform(context) == 'auto'
+                                     else flag(context, 'policy_joint_phase_lock')),
                 'calibration_seconds': ParameterValue(arg('calibration_seconds'), value_type=float),
                 'imu_accel_outlier': accel_outlier,
                 'wait_for_sim_release': wait_for_release,
@@ -607,6 +611,8 @@ def generate_launch_description():
         ('realtime', 'false', 'Real-time scheduling for the control chain: policy SCHED_FIFO '
                               'policy_rt_priority, cpp_control_node SCHED_RR control_rt_priority '
                               '(needs an rtprio limit; robot role on the target)'),
+        ('policy_joint_phase_lock', 'auto', 'Lock the policy 50 Hz clock to /joint_states arrivals: '
+                                            'true, false or auto (on unless sim_time)'),
         ('policy_rt_priority', '15', 'With realtime: tracking policy executor/inference SCHED_FIFO priority'),
         ('control_rt_priority', '10', 'With realtime: cpp_control_node executor SCHED_RR priority'),
         ('model_paths', '[]', 'YAML list of extra tracking models preloaded for /policy/switch_model '

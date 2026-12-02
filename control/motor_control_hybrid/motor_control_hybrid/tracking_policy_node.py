@@ -53,6 +53,15 @@ class TrackingPolicyNode(Node):
             'output_lifetime_s': 0.15,
             # >0: SCHED_FIFO for the executor and inference threads (1-99); 0 keeps the default.
             'rt_priority': 0,
+            # Phase-lock the 50 Hz inference clock to /joint_states arrivals: a
+            # backend publishing joint_states on its own 50 Hz timer otherwise
+            # drifts against this clock, and the max_input_skew_s check then
+            # skips tick after tick. Ticks are moved by at most
+            # joint_phase_max_step_s per period toward
+            # (joint_states receipt + joint_phase_offset_s).
+            'joint_phase_lock': False,
+            'joint_phase_offset_s': 0.002,
+            'joint_phase_max_step_s': 0.002,
             'calibration_seconds': 2.0, 'imu_frame': 'imu_link',
             'max_input_skew_s': 0.02, 'max_inference_s': 0.02,
             'orientation_source': 'message',
@@ -76,6 +85,12 @@ class TrackingPolicyNode(Node):
         if not (np.isfinite(self.output_lifetime) and 0 < self.output_lifetime <= 1.0):
             raise ValueError('output_lifetime_s must be in (0, 1] s')
         self.rt_priority = int(param('rt_priority'))
+        self.phase_lock = bool(param('joint_phase_lock'))
+        self.phase_offset = float(param('joint_phase_offset_s'))
+        self.phase_max_step = float(param('joint_phase_max_step_s'))
+        if not (0 <= self.phase_offset < 1 / self.rate and 0 < self.phase_max_step <= 0.25 / self.rate):
+            raise ValueError('joint_phase_offset_s must be in [0, period); '
+                             'joint_phase_max_step_s in (0, period / 4]')
         if not 0 <= self.rt_priority <= 99:
             raise ValueError('rt_priority must be 0 (off) or 1-99')
         self.max_input_skew = float(param('max_input_skew_s'))
@@ -160,6 +175,8 @@ class TrackingPolicyNode(Node):
         self.started = None
         self.state = 'waiting_for_imu'
         self.count = self.overruns = 0
+        self.skew_skips = 0  # ticks skipped by the max_input_skew_s check
+        self.phase_error_ms = None
         self.rejected_imu_timestamps = 0
         self.imu_accel_outlier = str(param('imu_accel_outlier'))
         if self.imu_accel_outlier not in ('latch', 'skip'):
@@ -356,11 +373,31 @@ class TrackingPolicyNode(Node):
             self.imu = None
             self.latch_fault(str(exc))
 
+    @staticmethod
+    def phase_correction(next_tick, receipt, period, offset, max_step):
+        """Shift of next_tick toward receipt + offset modulo period, bounded by max_step.
+
+        Returns (shift, error): next_tick - shift is the corrected tick; error is
+        the wrapped phase error in (-period / 2, period / 2].
+        """
+        error = (next_tick - (receipt + offset)) % period
+        if error > period / 2:
+            error -= period
+        return max(-max_step, min(max_step, error)), error
+
     def run_worker(self):
         next_tick = time.monotonic()
+        period = 1 / self.rate
         while not self.stopping.is_set():
             self.tick()
-            next_tick += 1 / self.rate
+            next_tick += period
+            if self.phase_lock:
+                joints = self.joints  # an immutable tuple, replaced by on_joints
+                if joints is not None:
+                    shift, error = self.phase_correction(
+                        next_tick, joints[0], period, self.phase_offset, self.phase_max_step)
+                    next_tick -= shift
+                    self.phase_error_ms = error * 1000
             now = time.monotonic()
             # Missed periods are skipped, never replayed in a catch-up burst.
             if next_tick < now:
@@ -412,6 +449,7 @@ class TrackingPolicyNode(Node):
                     return
                 if abs(imu[1] - joints[1]) > self.max_input_skew:
                     self.state = 'waiting_for_aligned_inputs'
+                    self.skew_skips += 1
                     return
                 q, dq = joints[2:]
             else:
@@ -535,6 +573,9 @@ class TrackingPolicyNode(Node):
                 'control_callback_ms': None,
                 'tick_interval_ms': None,
                 'callback_overruns_20ms': self.overruns,
+                'skew_skips': self.skew_skips,
+                'joint_phase_lock': self.phase_lock,
+                'joint_phase_error_ms': self.phase_error_ms,
             }
             timing_samples = {
                 'inference_ms': tuple(self.inference_ms),

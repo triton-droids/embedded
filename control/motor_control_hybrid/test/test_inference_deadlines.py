@@ -28,6 +28,7 @@ def node(monkeypatch):
     n.get_logger = lambda: Mock()
     n.rate, n.timeout, n.max_input_skew, n.max_inference = 50, .1, .02, .02
     n.output_lifetime = .1
+    n.skew_skips = 0
     n.policy = SimpleNamespace(
         names=[f'joint_{i}' for i in range(10)], offset=np.zeros(10), frames=299,
         kp=np.full(10, 20.), kd=np.ones(10), observation=Mock(return_value=np.zeros((1, 56))),
@@ -152,6 +153,7 @@ def test_skewed_inputs_wait_without_running_policy(node):
     node.joints = (10., 99.95, *node.joints[2:])
     node.tick()
     assert node.state == 'waiting_for_aligned_inputs'
+    assert node.skew_skips == 1
     node.policy.run.assert_not_called()
     node.command_pub.publish.assert_not_called()
 
@@ -217,3 +219,31 @@ def test_imu_filter_uses_capture_time_and_rejects_reordered_samples(node):
     assert node.imu is accepted
     assert node.filter.update.call_count == 1
     assert node.rejected_imu_timestamps == 1
+
+
+def test_phase_correction_wraps_and_bounds_the_shift():
+    # 13 ms late relative to receipt + 2 ms is the same as 7 ms early.
+    shift, error = TrackingPolicyNode.phase_correction(10.015, 10.0, .02, .002, .002)
+    assert error == pytest.approx(-.007)
+    assert shift == pytest.approx(-.002)
+    shift, error = TrackingPolicyNode.phase_correction(10.0035, 10.0, .02, .002, .002)
+    assert error == pytest.approx(.0015) and shift == pytest.approx(.0015)
+
+
+def test_phase_lock_converges_onto_a_drifting_50hz_publisher():
+    period, offset, step = .02, .002, .002
+    publisher_period = .02 * (1 + 2e-4)  # 200 ppm clock difference
+    tick, receipt = 0.0, .0113  # start 9.3 ms out of phase
+    spacings, errors = [], []
+    for _ in range(500):
+        while receipt + publisher_period <= tick:  # latest arrival before this tick
+            receipt += publisher_period
+        nxt = tick + period
+        shift, error = TrackingPolicyNode.phase_correction(nxt, receipt, period, offset, step)
+        nxt -= shift
+        spacings.append(nxt - tick)
+        errors.append(error)
+        tick = nxt
+    assert max(abs(s - period) for s in spacings) <= step + 1e-12  # never more than 2 ms off 50 Hz
+    assert max(abs(e) for e in errors[20:]) < 5e-4                  # locked within 0.5 ms
+
