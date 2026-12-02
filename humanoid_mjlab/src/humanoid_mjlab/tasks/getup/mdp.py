@@ -107,20 +107,55 @@ def both_feet_on_ground(env, feet_sensor: str, body_sensor: str, min_height: flo
     return (feet & ~others & stage2(env, min_height)).float()
 
 
-def crouch_pose(
-    env, asset_cfg, joint_coef: float, tilt_coef: float, min_height: float
-) -> torch.Tensor:
-    """Post-task (stage 2 only): how close the robot is to the crouch it hands to the
+def _wrap_to_pi(x: torch.Tensor) -> torch.Tensor:
+    return torch.atan2(torch.sin(x), torch.cos(x))
+
+
+def _cauchy(x: torch.Tensor, scale: float) -> torch.Tensor:
+    """1 / (1 + (x / scale)^2): 1 at 0, 0.5 at `scale`. Unlike exp(-x^2) its slope decays
+    only like 1/x^3, so a joint far from the crouch is still pulled back."""
+    return 1.0 / (1.0 + (x / scale) ** 2)
+
+
+class crouch_pose:
+    """Post-task (stage 2 only): pulls the robot back into the crouch it hands to the
     walking policy, from all motor joint angles and the torso tilt:
-    exp(-joint_coef * sum (q - q_crouch)^2) * exp(-tilt_coef * |gravity_xy in torso frame|^2).
-    The crouch torso is upright (tilt 0), so the tilt part is HoST's target_orientation.
+
+        mean over joints of cauchy(angle error, joint_scale) * cauchy(|g_xy|, tilt_scale)
+
+    - Angle errors of continuous joints (`wrap_joints`: shoulder pitch, shoulder yaw) are
+      wrapped to [-pi, pi], so an arm that has turned a full circle counts as on target.
+    - Each joint scores on its own and the scores are averaged: one joint far off costs
+      only its share, and every other joint keeps its gradient. (exp(-k * sum d^2)
+      multiplied them all, so one far joint flattened the reward for the whole body.)
+    - |g_xy| is the horizontal part of gravity in the torso frame, sin(tilt); the crouch
+      torso is upright, so its target is 0.
     """
-    data = env.scene[asset_cfg.name].data
-    ids = asset_cfg.joint_ids
-    joint_error = (data.joint_pos[:, ids] - data.default_joint_pos[:, ids]).square().sum(dim=1)
-    tilt = data.projected_gravity_b[:, :2].square().sum(dim=1)
-    pose = torch.exp(-joint_coef * joint_error) * torch.exp(-tilt_coef * tilt)
-    return pose * stage2(env, min_height).float()
+
+    def __init__(self, cfg, env):
+        self._wrap = None  # [joints] bool, resolved on the first call (joint ids are known then)
+
+    def __call__(
+        self,
+        env,
+        asset_cfg,
+        joint_scale: float,
+        tilt_scale: float,
+        min_height: float,
+        wrap_joints: tuple[str, ...],
+    ) -> torch.Tensor:
+        robot = env.scene[asset_cfg.name]
+        data = robot.data
+        ids = asset_cfg.joint_ids
+        if self._wrap is None:
+            names = [robot.joint_names[i] for i in range(len(robot.joint_names))]
+            names = names[ids] if isinstance(ids, slice) else [names[i] for i in ids]
+            self._wrap = torch.tensor([n in wrap_joints for n in names], device=env.device)
+        error = data.joint_pos[:, ids] - data.default_joint_pos[:, ids]
+        error = torch.where(self._wrap, _wrap_to_pi(error), error)
+        joints = _cauchy(error, joint_scale).mean(dim=1)
+        tilt = _cauchy(data.projected_gravity_b[:, :2].norm(dim=1), tilt_scale)
+        return joints * tilt * stage2(env, min_height).float()
 
 
 def joint_power(env, asset_cfg) -> torch.Tensor:
@@ -218,3 +253,27 @@ class TimeToStand:
 def stage2_fraction(env, min_height: float) -> torch.Tensor:
     """Metric: 1 while in stage 2 (averaged over the episode: the time share spent there)."""
     return stage2(env, min_height).float()
+
+
+class reward_rate:
+    """Metric: reward per second of one multi-critic group (rl_cfg.REWARD_GROUPS), or of
+    all terms with group "total": the sum of the group's weighted terms this step, / dt.
+    Averaged over the episode it shows the reward groups side by side in TensorBoard
+    (Episode_Metrics/reward_*), on the scale the policy actually gets them."""
+
+    def __init__(self, cfg, env):
+        self._terms = None
+
+    def __call__(self, env, group: str) -> torch.Tensor:
+        term_rewards = env.reward_manager.term_rewards  # [N, terms], weighted, x dt
+        if self._terms is None:
+            from humanoid_mjlab.tasks.getup.multi_critic import group_matrix
+            from humanoid_mjlab.tasks.getup.rl_cfg import REWARD_GROUPS
+
+            names = env.reward_manager.active_terms
+            if group == "total":
+                self._terms = torch.ones(len(names), dtype=torch.bool, device=env.device)
+            else:
+                column = list(REWARD_GROUPS).index(group)
+                self._terms = group_matrix(names, REWARD_GROUPS)[:, column].bool().to(env.device)
+        return term_rewards[:, self._terms].sum(dim=1) / env.step_dt

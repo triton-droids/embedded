@@ -298,7 +298,7 @@ success rate means the policy found a way to score without standing.
 
 Training follows HoST (Huang et al., RSS 2025): reward groups task / regularization /
 post-task with one critic output each (`tasks/getup/multi_critic.py`; advantages
-standardized per group, weighted task 3.33, regu 0.1, post 1), and two aids that relax
+standardized per group, weighted task 2.5, regu 0.1, post 1), and two aids that relax
 together whenever the envs being reset ended high (`tasks/getup/assist.py`): an upward
 pull of 195 N on an upright torso, removed in five steps, and the action bound beta
 (target = current angle + beta x action), from 1.0 down to 0.25. TensorBoard shows both

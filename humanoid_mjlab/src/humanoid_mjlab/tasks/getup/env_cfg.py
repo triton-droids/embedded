@@ -37,7 +37,12 @@ from mjlab.tasks.velocity import mdp as velocity_mdp
 from mjlab.terrains import TerrainEntityCfg
 from mjlab.viewer import ViewerConfig
 
-from humanoid_mjlab.robot.crouch import CROUCH_HEIGHT, joint_target_bounds, walking_robot_cfg
+from humanoid_mjlab.robot.crouch import (
+    CROUCH_HEIGHT,
+    continuous_joints,
+    joint_target_bounds,
+    walking_robot_cfg,
+)
 from humanoid_mjlab.robot.model import get_spec_with_self_collision
 from humanoid_mjlab.tasks.common import (
     DECIMATION,
@@ -112,11 +117,12 @@ TASK_UPRIGHT_TARGET = 0.99  # cos(tilt) for full credit, as HoST
 TASK_UPRIGHT_MARGIN = 1.0
 TASK_UPRIGHT_VALUE_AT_MARGIN = 0.05
 POST_TASK_WEIGHT = 10.0  # each post-task term, as HoST's target_* terms
-# Crouch pose: exp(-CROUCH_JOINT_COEF * sum dq^2) * exp(-CROUCH_TILT_COEF * |g_xy|^2).
-# HoST: 0.1 over the upper-body joints and 5 for the orientation. Here all 18 motor joints,
-# legs included, so stricter: 0.1 rad off on every joint gives 0.91, 0.3 rad gives 0.44.
-CROUCH_JOINT_COEF = 0.5
-CROUCH_TILT_COEF = 5.0
+# Crouch pose (mdp.crouch_pose): mean over the 18 motor joints of
+# 1 / (1 + (angle error / CROUCH_JOINT_SCALE)^2), times the same kernel on sin(torso tilt)
+# with CROUCH_TILT_SCALE. Half credit at the scale: 0.3 rad (17 deg) per joint, 20 deg of
+# tilt. Continuous joints (shoulder pitch and yaw) have their error wrapped to [-pi, pi].
+CROUCH_JOINT_SCALE = 0.3  # rad
+CROUCH_TILT_SCALE = math.sin(math.radians(20.0))
 # Fraction of each joint range before dof_pos_limits applies. HoST: 0.9, but that puts the
 # crouch's elbows (0.08 rad, range 0-2.27) outside it, so the target pose itself would be
 # penalized; 0.95 keeps every crouch joint inside (lower elbow bound 0.057 rad).
@@ -314,6 +320,13 @@ def make_getup_env_cfg(
     # After HoST; see the settings above. Weights are per second.
     joints = motor_joints()
     stage2 = {"min_height": STAGE2_HEIGHT}
+    crouch_params = {
+        "asset_cfg": joints,
+        "joint_scale": CROUCH_JOINT_SCALE,
+        "tilt_scale": CROUCH_TILT_SCALE,
+        "wrap_joints": continuous_joints(MOTOR_JOINTS),
+        **stage2,
+    }
     rewards = {
         # Task (both stages): torso high above the feet AND upright.
         "task_height_upright": RewardTermCfg(
@@ -338,12 +351,7 @@ def make_getup_env_cfg(
         "post_crouch_pose": RewardTermCfg(
             func=mdp.crouch_pose,
             weight=POST_TASK_WEIGHT,
-            params={
-                "asset_cfg": joints,
-                "joint_coef": CROUCH_JOINT_COEF,
-                "tilt_coef": CROUCH_TILT_COEF,
-                **stage2,
-            },
+            params=crouch_params,
         ),
         # Regularization (both stages), HoST's regu_* terms and scales.
         "regu_joint_acc": RewardTermCfg(
@@ -399,15 +407,15 @@ def make_getup_env_cfg(
         ),
         "crouch_pose_at_end": MetricsTermCfg(
             func=mdp.crouch_pose,
-            params={
-                "asset_cfg": joints,
-                "joint_coef": CROUCH_JOINT_COEF,
-                "tilt_coef": CROUCH_TILT_COEF,
-                **stage2,
-            },
+            params=crouch_params,
             reduce="last",
         ),
         "stage2_fraction": MetricsTermCfg(func=mdp.stage2_fraction, params=stage2),
+        # Reward per second of each multi-critic group and in total, over the episode.
+        **{
+            f"reward_{group}": MetricsTermCfg(func=mdp.reward_rate, params={"group": group})
+            for group in ("task", "regu", "post", "total")
+        },
     }
 
     cfg = ManagerBasedRlEnvCfg(

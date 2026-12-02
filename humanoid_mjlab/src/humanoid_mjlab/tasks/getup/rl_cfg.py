@@ -25,9 +25,9 @@ REWARD_GROUPS = {
     "regu": ("regu_", "self_collisions"),
     "post": ("post_",),
 }
-# Advantage weights after per-group standardization. HoST: task 2.5, regu 0.1, style 1,
-# target 1. Task 3.33 here = 2.5 x 4/3, as requested on 2026-12-02.
-REWARD_GROUP_WEIGHTS = {"task": 3.33, "regu": 0.1, "post": 1.0}
+# Advantage weights after per-group standardization: HoST's (task 2.5, regu 0.1, style 1,
+# target 1), without the style group.
+REWARD_GROUP_WEIGHTS = {"task": 2.5, "regu": 0.1, "post": 1.0}
 
 
 

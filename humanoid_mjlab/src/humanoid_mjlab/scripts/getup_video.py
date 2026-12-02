@@ -16,7 +16,9 @@ mjlab's play script, whose video needs its viewer running.
   # no policy (zero action): what the starts look like
   mjlab/.venv/bin/python -m humanoid_mjlab.scripts.getup_video --agent zero
 
-Videos go to <run>/videos/getup_<checkpoint>.mp4 (--output-dir to change). The start
+Videos go to <run>/videos/getup_<checkpoint>.mp4 (--output-dir to change), each with a
+getup_<checkpoint>_rewards.png: reward per second of each reward group and in total, and
+the share of attempts in stage 2 and on both feet, over the episode. The start
 pool comes from $GETUP_START_POOL or runs/getup_start_pool.pt, as in training.
 """
 
@@ -41,6 +43,8 @@ from PIL import Image, ImageDraw  # noqa: E402
 import humanoid_mjlab.tasks  # noqa: E402, F401  (registers the tasks)
 from humanoid_mjlab.tasks.getup import assist as aid, mdp  # noqa: E402
 from humanoid_mjlab.tasks.getup.env_cfg import make_getup_env_cfg  # noqa: E402
+from humanoid_mjlab.tasks.getup.multi_critic import group_matrix  # noqa: E402
+from humanoid_mjlab.tasks.getup.rl_cfg import REWARD_GROUPS  # noqa: E402
 
 TASK = "Mjlab-Getup-Flat-Humanoid"
 LOG_ROOT = Path("logs/rsl_rl/humanoid_getup")
@@ -82,7 +86,9 @@ def actor_inputs(model: Path) -> int:
 # ----------------------------------------------------------------------------- rollout
 def rollout(env, wrapped, policy, steps: int, clips: list[int], seed: int):
     """One episode from pool starts. Returns qpos per clip and frame, start side, first
-    stand time (s, inf if never) and standing at the end, for every env."""
+    stand time (s, inf if never) and standing at the end, for every env, and a timeline
+    (per step, mean over all envs): reward per second of each multi-critic group, and the
+    share of envs standing on both feet and in stage 2."""
     torch.manual_seed(seed)  # same pool starts for every checkpoint
     wrapped.reset()
     obs = wrapped.get_observations()
@@ -90,6 +96,9 @@ def rollout(env, wrapped, policy, steps: int, clips: list[int], seed: int):
     side = mdp.start_side(env)
     first_stand = torch.full((env.num_envs,), float("inf"), device=env.device)
     frames = [env.sim.data.qpos[clips].cpu().numpy()]
+    groups = group_matrix(env.reward_manager.active_terms, REWARD_GROUPS).to(env.device)
+    post = env.cfg.metrics["both_feet_at_end"].params
+    timeline = {**{g: [] for g in REWARD_GROUPS}, "total": [], "both feet": [], "stage 2": []}
     # no_grad, not inference_mode: env buffers made in inference mode cannot be reset in
     # place afterwards, and the env is reused for the next checkpoint.
     with torch.no_grad():
@@ -98,7 +107,41 @@ def rollout(env, wrapped, policy, steps: int, clips: list[int], seed: int):
             standing = mdp.standing_on_feet(env, **stand_params).bool()
             first_stand = torch.where(standing & first_stand.isinf(), step * env.step_dt, first_stand)
             frames.append(env.sim.data.qpos[clips].cpu().numpy())
-    return np.stack(frames, axis=1), side.cpu(), first_stand.cpu(), standing.cpu()
+            rate = env.reward_manager.term_rewards / env.step_dt  # [N, terms], per second
+            for g, value in zip(REWARD_GROUPS, (rate @ groups).mean(dim=0).tolist()):
+                timeline[g].append(value)
+            timeline["total"].append(rate.sum(dim=1).mean().item())
+            timeline["both feet"].append(mdp.both_feet_on_ground(env, **post).mean().item())
+            timeline["stage 2"].append(mdp.stage2(env, post["min_height"]).float().mean().item())
+    return np.stack(frames, axis=1), side.cpu(), first_stand.cpu(), standing.cpu(), timeline
+
+
+def plot_timeline(timeline: dict, step_dt: float, title: str, path: Path) -> None:
+    """Rewards per group and the share of attempts up, over the episode, in one PNG."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    t = np.arange(1, len(timeline["total"]) + 1) * step_dt
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(9, 6), sharex=True, height_ratios=(2, 1))
+    for name in (*REWARD_GROUPS, "total"):
+        top.plot(t, timeline[name], label=name, lw=2.2 if name == "total" else 1.4)
+    top.axhline(0.0, color="0.6", lw=0.8)
+    top.set_ylabel("reward per second\n(mean over attempts)")
+    top.legend(loc="upper left", ncol=4, frameon=False)
+    top.set_title(title)
+    for name in ("stage 2", "both feet"):
+        bottom.plot(t, timeline[name], label=name)
+    bottom.set_ylim(-0.02, 1.02)
+    bottom.set_ylabel("share of attempts")
+    bottom.set_xlabel("time in episode (s)")
+    bottom.legend(loc="lower right", frameon=False)
+    for ax in (top, bottom):
+        ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
 
 
 def pick_clips(side: torch.Tensor, count: int) -> list[int]:
@@ -221,7 +264,7 @@ def main() -> None:
             zeros = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
             policy = lambda obs: zeros  # noqa: E731
             name = "zero_action"
-        qpos, side, first_stand, standing = rollout(env, wrapped, policy, steps, clips, args.seed)
+        qpos, side, first_stand, standing, timeline = rollout(env, wrapped, policy, steps, clips, args.seed)
 
         rates = {"all": standing.float().mean().item()}
         for code in (mdp.FACE_DOWN, mdp.FACE_UP):
@@ -244,6 +287,9 @@ def main() -> None:
         path = out_dir / f"getup_{name}.mp4"
         imageio.mimwrite(path, frames, fps=round(1 / env.step_dt), codec="libx264", quality=7, macro_block_size=1)
         print(f"  video: {path}")
+        chart = out_dir / f"getup_{name}_rewards.png"
+        plot_timeline(timeline, env.step_dt, f"{name}: rewards and progress over the episode ({summary})", chart)
+        print(f"  rewards: {chart}")
     env.close()
 
 

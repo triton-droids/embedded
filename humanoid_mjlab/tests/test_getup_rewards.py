@@ -51,19 +51,42 @@ class PostTaskTest(unittest.TestCase):
         # standing on both; one leg; a knee down too; both soles but still low (stage 1)
         torch.testing.assert_close(out, torch.tensor([1.0, 0.0, 0.0, 0.0]))
 
-    def test_crouch_pose_kernel_and_gate(self):
+    def crouch(self, joint_pos, gravity, root_z, wrap=("a",)):
         asset = SimpleNamespace(name="robot", joint_ids=slice(None))
-        tilt = math.sin(math.radians(20.0))
         env = fake_env(
-            root_z=[0.6, 0.6, 0.6, 0.3],
-            feet_found=[[1, 1]] * 4,
-            others_found=[[0]] * 4,
-            joint_pos=[[0.0, 0.0], [0.3, 0.0], [0.0, 0.0], [0.0, 0.0]],
-            gravity=[[0, 0, -1.0], [0, 0, -1.0], [tilt, 0, -math.cos(math.radians(20.0))], [0, 0, -1.0]],
+            root_z=root_z,
+            feet_found=[[1, 1]] * len(root_z),
+            others_found=[[0]] * len(root_z),
+            joint_pos=joint_pos,
+            gravity=gravity,
         )
-        out = mdp.crouch_pose(env, asset, joint_coef=0.5, tilt_coef=5.0, min_height=0.55)
-        expected = torch.tensor([1.0, math.exp(-0.5 * 0.09), math.exp(-5.0 * tilt**2), 0.0])
+        env.scene["robot"].joint_names = ["a", "b"]
+        env.device = "cpu"
+        term = mdp.crouch_pose(None, env)
+        return term(env, asset, joint_scale=0.3, tilt_scale=0.34, min_height=0.55, wrap_joints=wrap)
+
+    def test_crouch_pose_kernel_and_gate(self):
+        tilt = math.sin(math.radians(20.0))
+        up = [0.0, 0.0, -1.0]
+        out = self.crouch(
+            joint_pos=[[0.0, 0.0], [0.0, 0.3], [0.0, 0.0], [0.0, 0.0]],
+            gravity=[up, up, [tilt, 0.0, -math.cos(math.radians(20.0))], up],
+            root_z=[0.6, 0.6, 0.6, 0.3],
+        )
+        cauchy = lambda x, s: 1.0 / (1.0 + (x / s) ** 2)  # noqa: E731
+        expected = torch.tensor([1.0, (1.0 + 0.5) / 2, cauchy(tilt, 0.34), 0.0])
         torch.testing.assert_close(out, expected)
+
+    def test_continuous_joint_error_is_wrapped(self):
+        # Joint "a" (continuous) a full turn away is on target; joint "b" is not wrapped.
+        out = self.crouch(joint_pos=[[2 * math.pi, 0.0], [0.0, 2 * math.pi]], gravity=None, root_z=[0.6, 0.6])
+        self.assertAlmostEqual(out[0].item(), 1.0, places=5)
+        self.assertLess(out[1].item(), 0.51)
+
+    def test_one_far_joint_costs_only_its_share(self):
+        # The old exp(-0.5 * sum d^2) gave exp(-0.5 * 9) = 0.011 for one joint 3 rad off.
+        out = self.crouch(joint_pos=[[0.0, 3.0]], gravity=None, root_z=[0.6], wrap=())
+        self.assertGreater(out.item(), 0.5)
 
 
 class SettingsTest(unittest.TestCase):

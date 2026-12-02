@@ -8,6 +8,7 @@ the left sole starts 1.00 mm and the right 5.55 mm above the ground.
 The zero-pose robot adapter remains available for its original standing check.
 """
 
+import math
 import re
 import xml.etree.ElementTree as ET
 from copy import deepcopy
@@ -89,3 +90,22 @@ def joint_target_bounds(patterns: tuple[str, ...]) -> dict[str, tuple[float, flo
             if not lo < CROUCH_JOINT_POS[name] < hi:
                 raise ValueError(f"Crouch target outside margins: {name}")
     return bounds
+
+
+def continuous_joints(patterns: tuple[str, ...]) -> tuple[str, ...]:
+    """Joints whose angle wraps around: no range in the MJCF (shoulder pitch turns freely)
+    or a range of a full turn (shoulder yaw, -pi to pi, where -pi and pi are the same
+    pose). Angle errors on these must be wrapped to [-pi, pi]. The ankle crank is
+    unlimited in the MJCF but has a range and is held by the four-bar: not continuous."""
+    names = []
+    for joint in ET.parse(ROBOT_XML).getroot().findall(".//worldbody//joint"):
+        name = joint.attrib["name"]
+        if not any(re.fullmatch(pattern, name) for pattern in patterns):
+            continue
+        if "range" not in joint.attrib:
+            names.append(name)
+        else:
+            lo, hi = map(float, joint.attrib["range"].split())
+            if hi - lo >= 2 * math.pi - 1e-3:
+                names.append(name)
+    return tuple(names)
