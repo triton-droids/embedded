@@ -1,0 +1,2971 @@
+{
+ "wall_s": 75.0,
+ "ros_clock_s": 74.0,
+ "sim": {
+  "sim_time_s": [
+   null,
+   null
+  ],
+  "rtf_median": null,
+  "rtf_min": null,
+  "physics_overruns": null,
+  "faults": {}
+ },
+ "base": null,
+ "bt": {
+  "state_share": {
+   "kick": 0.476,
+   "safety": 0.219,
+   "dribble": 0.195,
+   "search": 0.089,
+   "chase": 0.022
+  },
+  "ball_state_share": {
+   "coasting": 0.896,
+   "lost": 0.103,
+   "tentative": 0.001
+  },
+  "tick_us": {
+   "median": 195.847,
+   "p99": 3407.917,
+   "max": 7699.86
+  },
+  "cmd_nonzero_share": 0.713,
+  "kick_requests_msgs": 0,
+  "kick_block": {
+   "kick:window_x": 709,
+   "dribble:outside_kick_zone": 177,
+   "search:ball_not_tracked": 133,
+   "dribble:ball_moving": 113,
+   "chase:ball_uncertain": 20,
+   "chase:outside_kick_zone": 13
+  },
+  "transitions_count": 17,
+  "transitions": [
+   [
+    0.5,
+    "search",
+    "SweepHeadLastKnown",
+    "stand",
+    "lost"
+   ],
+   [
+    3.04,
+    "safety",
+    "HaltAndClearMemory",
+    "boot",
+    "lost"
+   ],
+   [
+    7.44,
+    "chase",
+    "WalkTowardBall",
+    "stand",
+    "coasting"
+   ],
+   [
+    8.09,
+    "dribble",
+    "DribblePush",
+    "walk",
+    "coasting"
+   ],
+   [
+    21.8,
+    "kick",
+    "SlowLineUpApproach",
+    "walk",
+    "coasting"
+   ],
+   [
+    27.89,
+    "dribble",
+    "DribblePush",
+    "walk",
+    "coasting"
+   ],
+   [
+    28.19,
+    "kick",
+    "SlowLineUpApproach",
+    "walk",
+    "coasting"
+   ],
+   [
+    47.4,
+    "dribble",
+    "DribblePush",
+    "walk",
+    "coasting"
+   ],
+   [
+    47.64,
+    "kick",
+    "TurnToLineUpFoot",
+    "walk",
+    "coasting"
+   ],
+   [
+    48.59,
+    "kick",
+    "SlowLineUpApproach",
+    "walk",
+    "coasting"
+   ],
+   [
+    51.7,
+    "dribble",
+    "DribblePush",
+    "walk",
+    "coasting"
+   ],
+   [
+    51.94,
+    "kick",
+    "SlowLineUpApproach",
+    "walk",
+    "coasting"
+   ],
+   [
+    53.49,
+    "chase",
+    "WalkTowardBall",
+    "walk",
+    "coasting"
+   ],
+   [
+    54.49,
+    "search",
+    "SweepHeadLastKnown",
+    "walk",
+    "lost"
+   ],
+   [
+    57.04,
+    "search",
+    "TurnInPlaceSearch",
+    "stand",
+    "lost"
+   ],
+   [
+    58.59,
+    "kick",
+    "SlowLineUpApproach",
+    "walk",
+    "coasting"
+   ],
+   [
+    63.14,
+    "safety",
+    "HaltAndClearMemory",
+    "damping",
+    "coasting"
+   ]
+  ]
+ },
+ "walk": {
+  "keys": [],
+  "kicks": 0,
+  "faults": {},
+  "states": {},
+  "standing": {},
+  "tilt_rad": {
+   "median": null,
+   "max": null
+  },
+  "com_z_m": {
+   "median": null,
+   "min": null
+  }
+ },
+ "mode": {
+  "seen": {
+   "boot/unknown": 6,
+   "disabled/unknown": 17,
+   "gantry/unknown": 1,
+   "stand/unknown": 10,
+   "walk/unknown": 272,
+   "damping/unknown": 6,
+   "fault/unknown": 27,
+   "estop/unknown": 27
+  },
+  "transitions": [
+   [
+    3.0,
+    "boot/unknown"
+   ],
+   [
+    3.13,
+    "estop=False"
+   ],
+   [
+    4.11,
+    "disabled/unknown"
+   ],
+   [
+    7.4,
+    "gantry/unknown"
+   ],
+   [
+    7.42,
+    "stand/unknown"
+   ],
+   [
+    7.46,
+    "walk/unknown"
+   ],
+   [
+    55.5,
+    "stand/unknown"
+   ],
+   [
+    57.06,
+    "walk/unknown"
+   ],
+   [
+    63.1,
+    "damping/unknown"
+   ],
+   [
+    64.12,
+    "fault/unknown"
+   ],
+   [
+    69.36,
+    "estop=True"
+   ],
+   [
+    69.88,
+    "estop/unknown"
+   ]
+  ]
+ },
+ "safety": {
+  "worst_level": "ERROR",
+  "estop_true_msgs": 1,
+  "non_ok": {
+   "ERROR humanoid_safety/supervisor: imu_freshness: IMU age=0.305s limit=0.300s": 6,
+   "ERROR humanoid_safety/imu_freshness: IMU age=0.305s limit=0.300s": 1
+  }
+ },
+ "ball_world_model": {
+  "none": 2,
+  "tentative": 1,
+  "coasting": 1322,
+  "lost": 82
+ },
+ "ball_chase_state": {
+  "none": 2,
+  "tentative": 1,
+  "tracking": 1290,
+  "coasting": 32,
+  "lost": 82
+ },
+ "motor_command_modes": {},
+ "joints": null,
+ "rates": {
+  "/ball_chase/status": {
+   "msgs": 1407,
+   "wall_hz": 18.75,
+   "ros_hz": 19.01,
+   "max_gap_wall_s": 0.817
+  },
+  "/mode_manager/state": {
+   "msgs": 366,
+   "wall_hz": 4.88,
+   "ros_hz": 4.95,
+   "max_gap_wall_s": 0.868
+  },
+  "/policy/status": {
+   "msgs": 71,
+   "wall_hz": 0.95,
+   "ros_hz": 0.96,
+   "max_gap_wall_s": 1.195
+  },
+  "/safety/estop": {
+   "msgs": 2,
+   "wall_hz": 0.03,
+   "ros_hz": 0.03,
+   "max_gap_wall_s": 66.232
+  },
+  "/safety/status": {
+   "msgs": 73,
+   "wall_hz": 0.97,
+   "ros_hz": 0.99,
+   "max_gap_wall_s": 1.147
+  },
+  "/sim/status": {
+   "msgs": 136,
+   "wall_hz": 1.81,
+   "ros_hz": 1.84,
+   "max_gap_wall_s": 0.516
+  },
+  "/task_bt/state": {
+   "msgs": 1491,
+   "wall_hz": 19.87,
+   "ros_hz": 20.15,
+   "max_gap_wall_s": 0.269
+  },
+  "/task_bt/tree_snapshot": {
+   "msgs": 1491,
+   "wall_hz": 19.87,
+   "ros_hz": 20.15,
+   "max_gap_wall_s": 0.269
+  }
+ },
+ "policy_status": [
+  [
+   4.08,
+   "calibrating",
+   null,
+   0,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   5.08,
+   "calibrating",
+   null,
+   0,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   6.08,
+   "running",
+   null,
+   50,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   7.08,
+   "running",
+   null,
+   98,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   8.08,
+   "running",
+   null,
+   147,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   9.08,
+   "running",
+   null,
+   197,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   10.07,
+   "running",
+   null,
+   246,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   11.08,
+   "running",
+   null,
+   296,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   12.08,
+   "running",
+   null,
+   347,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   13.08,
+   "waiting_for_aligned_inputs",
+   null,
+   396,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   14.08,
+   "running",
+   null,
+   445,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   15.07,
+   "running",
+   null,
+   495,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   16.08,
+   "running",
+   null,
+   544,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   17.08,
+   "running",
+   null,
+   594,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   18.07,
+   "running",
+   null,
+   644,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   19.07,
+   "running",
+   null,
+   694,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   20.08,
+   "running",
+   null,
+   742,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   21.08,
+   "running",
+   null,
+   792,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   22.08,
+   "running",
+   null,
+   841,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   23.08,
+   "running",
+   null,
+   891,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   24.08,
+   "running",
+   null,
+   939,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   25.07,
+   "running",
+   null,
+   988,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   26.07,
+   "running",
+   null,
+   1038,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   27.08,
+   "running",
+   null,
+   1087,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   28.08,
+   "running",
+   null,
+   1135,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   29.08,
+   "running",
+   null,
+   1184,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   30.08,
+   "waiting_for_aligned_inputs",
+   null,
+   1233,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   31.08,
+   "running",
+   null,
+   1283,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   32.08,
+   "running",
+   null,
+   1333,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   33.08,
+   "running",
+   null,
+   1382,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   34.08,
+   "running",
+   null,
+   1431,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   35.08,
+   "running",
+   null,
+   1481,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   36.08,
+   "running",
+   null,
+   1531,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   37.08,
+   "running",
+   null,
+   1581,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   38.27,
+   "running",
+   null,
+   1631,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   39.08,
+   "running",
+   null,
+   1676,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   40.08,
+   "running",
+   null,
+   1725,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   41.08,
+   "running",
+   null,
+   1774,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   42.09,
+   "running",
+   null,
+   1821,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   43.08,
+   "running",
+   null,
+   1871,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   44.08,
+   "running",
+   null,
+   1919,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   45.08,
+   "running",
+   null,
+   1967,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   46.08,
+   "running",
+   null,
+   2017,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   47.08,
+   "running",
+   null,
+   2065,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   48.08,
+   "running",
+   null,
+   2114,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   49.08,
+   "running",
+   null,
+   2163,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   50.08,
+   "running",
+   null,
+   2211,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   51.08,
+   "running",
+   null,
+   2260,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   52.08,
+   "running",
+   null,
+   2309,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   53.07,
+   "running",
+   null,
+   2358,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   54.07,
+   "running",
+   null,
+   2408,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   55.08,
+   "running",
+   null,
+   2458,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   56.08,
+   "running",
+   null,
+   2508,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   57.07,
+   "running",
+   null,
+   2558,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   58.07,
+   "running",
+   null,
+   2607,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   59.09,
+   "running",
+   null,
+   2656,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   60.08,
+   "running",
+   null,
+   2705,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   61.08,
+   "running",
+   null,
+   2754,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   62.09,
+   "running",
+   null,
+   2803,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   63.08,
+   "fault",
+   "Inference result expired",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   64.08,
+   "fault",
+   "Inference result expired",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   65.08,
+   "fault",
+   "Inference result expired",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   66.07,
+   "fault",
+   "Inference result expired",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   67.08,
+   "fault",
+   "Inference result expired",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   68.08,
+   "fault",
+   "Inference result expired",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   69.27,
+   "fault",
+   "Inference result expired",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   70.08,
+   "fault",
+   "estop",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   71.08,
+   "fault",
+   "estop",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   72.08,
+   "fault",
+   "estop",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   73.08,
+   "fault",
+   "estop",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   74.09,
+   "fault",
+   "estop",
+   2840,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.061574986670166,
+    "prepare_ms": 0.41473301826044917,
+    "inference_ms": 25.640473992098123,
+    "result_lock_wait_ms": 0.002207991201430559,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 33.79511833190918,
+    "imu_receipt_age_ms": 30.96400498179719,
+    "joint_source_age_ms": 38.7110710144043,
+    "joint_receipt_age_ms": 27.58389600785449,
+    "reference_frame": 158,
+    "hold_first_frame": false
+   }
+  ]
+ ],
+ "rates_window": {
+  "start_wall_s": 37.5,
+  "length_s": 20.0,
+  "note": "subscribed only in this window; first second dropped",
+  "topics": {
+   "/joint_states": {
+    "wall_hz": 98.98,
+    "max_gap_wall_s": 0.03
+   },
+   "/motor_commands": {
+    "wall_hz": 198.71,
+    "max_gap_wall_s": 0.019
+   },
+   "/imu/data_raw": {
+    "wall_hz": 193.28,
+    "max_gap_wall_s": 0.021
+   },
+   "/sim/ground_truth/odom": {
+    "wall_hz": 0.0,
+    "max_gap_wall_s": null
+   },
+   "/camera/camera/color/image_raw": {
+    "wall_hz": 21.12,
+    "max_gap_wall_s": 0.05
+   },
+   "/camera/camera/aligned_depth_to_color/image_raw": {
+    "wall_hz": 21.12,
+    "max_gap_wall_s": 0.054
+   }
+  }
+ },
+ "bt_snapshot": {
+  "samples": 149,
+  "reject_reason": {
+   "": 149
+  },
+  "ball_dist_m": {
+   "min": 0.377,
+   "median": 0.479
+  },
+  "ball_to_goal_m": {
+   "min": null,
+   "median": null
+  },
+  "ball_speed": {
+   "median": 0.093,
+   "p10": 0.033
+  },
+  "ball_pos_std": {
+   "median": 0.026,
+   "p10": 0.025
+  },
+  "series": [
+   [
+    0.94,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    1.45,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    1.95,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    2.46,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    2.94,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    3.44,
+    "HaltAndClearMemory",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    3.95,
+    "HaltAndClearMemory",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    4.45,
+    "HaltAndClearMemory",
+    [
+     1.024,
+     -0.134
+    ],
+    null,
+    0.17811352424330484,
+    0.030321857239993675,
+    ""
+   ],
+   [
+    4.95,
+    "HaltAndClearMemory",
+    [
+     1.061,
+     0.027
+    ],
+    null,
+    0.4478818870807531,
+    0.02789876788224165,
+    ""
+   ],
+   [
+    5.44,
+    "HaltAndClearMemory",
+    [
+     0.992,
+     0.119
+    ],
+    null,
+    0.17420451001132362,
+    0.030578766364651812,
+    ""
+   ],
+   [
+    5.94,
+    "HaltAndClearMemory",
+    [
+     0.984,
+     0.075
+    ],
+    null,
+    0.051291211697867996,
+    0.027097827015253522,
+    ""
+   ],
+   [
+    6.45,
+    "HaltAndClearMemory",
+    [
+     0.963,
+     -0.036
+    ],
+    null,
+    0.1774078105384305,
+    0.027124237364045106,
+    ""
+   ],
+   [
+    6.95,
+    "HaltAndClearMemory",
+    [
+     0.92,
+     -0.064
+    ],
+    null,
+    0.10514744222658236,
+    0.027224105803132812,
+    ""
+   ],
+   [
+    7.45,
+    "WalkTowardBall",
+    [
+     0.894,
+     0.009
+    ],
+    null,
+    0.13858561581022555,
+    0.027099071839278396,
+    ""
+   ],
+   [
+    7.95,
+    "WalkTowardBall",
+    [
+     0.856,
+     0.002
+    ],
+    null,
+    0.10534365788040942,
+    0.027358478157425356,
+    ""
+   ],
+   [
+    8.45,
+    "DribblePush",
+    [
+     0.819,
+     0.025
+    ],
+    null,
+    0.0724226633094254,
+    0.030734031057945334,
+    ""
+   ],
+   [
+    8.94,
+    "DribblePush",
+    [
+     0.789,
+     0.039
+    ],
+    null,
+    0.0849848711254288,
+    0.026372961146912486,
+    ""
+   ],
+   [
+    9.45,
+    "DribblePush",
+    [
+     0.767,
+     0.046
+    ],
+    null,
+    0.10644784669917065,
+    0.026750051415589175,
+    ""
+   ],
+   [
+    9.94,
+    "DribblePush",
+    [
+     0.731,
+     0.24
+    ],
+    null,
+    0.2879011489107488,
+    0.026206130917654415,
+    ""
+   ],
+   [
+    10.44,
+    "DribblePush",
+    [
+     0.69,
+     0.304
+    ],
+    null,
+    0.18810763501160457,
+    0.026466730608137538,
+    ""
+   ],
+   [
+    10.95,
+    "DribblePush",
+    [
+     0.692,
+     0.254
+    ],
+    null,
+    0.11478879886620215,
+    0.02625329655229696,
+    ""
+   ],
+   [
+    11.44,
+    "DribblePush",
+    [
+     0.708,
+     0.169
+    ],
+    null,
+    0.26672016195950327,
+    0.02865358239695482,
+    ""
+   ],
+   [
+    11.95,
+    "DribblePush",
+    [
+     0.776,
+     0.073
+    ],
+    null,
+    0.12637375290480454,
+    0.030669726232191753,
+    ""
+   ],
+   [
+    12.44,
+    "DribblePush",
+    [
+     0.741,
+     0.163
+    ],
+    null,
+    0.13214746865357724,
+    0.026490825771345067,
+    ""
+   ],
+   [
+    12.95,
+    "DribblePush",
+    [
+     0.678,
+     0.35
+    ],
+    null,
+    0.3028185178894643,
+    0.030458411295911737,
+    ""
+   ],
+   [
+    13.44,
+    "DribblePush",
+    [
+     0.724,
+     0.249
+    ],
+    null,
+    0.03332962951265098,
+    0.026878020755416863,
+    ""
+   ],
+   [
+    13.94,
+    "DribblePush",
+    [
+     0.722,
+     0.174
+    ],
+    null,
+    0.2038238091302053,
+    0.02611470074391649,
+    ""
+   ],
+   [
+    14.44,
+    "DribblePush",
+    [
+     0.687,
+     0.185
+    ],
+    null,
+    0.10014124321117716,
+    0.026226574822627153,
+    ""
+   ],
+   [
+    14.95,
+    "DribblePush",
+    [
+     0.657,
+     0.2
+    ],
+    null,
+    0.09274761569002438,
+    0.026146799624875934,
+    ""
+   ],
+   [
+    15.44,
+    "DribblePush",
+    [
+     0.626,
+     0.207
+    ],
+    null,
+    0.09808118935833196,
+    0.027834692120531492,
+    ""
+   ],
+   [
+    15.94,
+    "DribblePush",
+    [
+     0.619,
+     0.21
+    ],
+    null,
+    0.014885735878161855,
+    0.028086380068053855,
+    ""
+   ],
+   [
+    16.45,
+    "DribblePush",
+    [
+     0.676,
+     0.087
+    ],
+    null,
+    0.17260441478580638,
+    0.026317449224422182,
+    ""
+   ],
+   [
+    16.94,
+    "DribblePush",
+    [
+     0.637,
+     0.177
+    ],
+    null,
+    0.10940022177555479,
+    0.026104300311884893,
+    ""
+   ],
+   [
+    17.45,
+    "DribblePush",
+    [
+     0.601,
+     0.248
+    ],
+    null,
+    0.17656777168661614,
+    0.0305522699083706,
+    ""
+   ],
+   [
+    17.94,
+    "DribblePush",
+    [
+     0.608,
+     0.192
+    ],
+    null,
+    0.10526958025552814,
+    0.028030716741996302,
+    ""
+   ],
+   [
+    18.44,
+    "DribblePush",
+    [
+     0.609,
+     0.169
+    ],
+    null,
+    0.1409056348017476,
+    0.026036030202726074,
+    ""
+   ],
+   [
+    18.95,
+    "DribblePush",
+    [
+     0.626,
+     0.14
+    ],
+    null,
+    0.06909165864439845,
+    0.026236351668024207,
+    ""
+   ],
+   [
+    19.44,
+    "DribblePush",
+    [
+     0.579,
+     0.164
+    ],
+    null,
+    0.08466986970539687,
+    0.026253002871237295,
+    ""
+   ],
+   [
+    19.95,
+    "DribblePush",
+    [
+     0.584,
+     0.274
+    ],
+    null,
+    0.15550845982754286,
+    0.026394117542599512,
+    ""
+   ],
+   [
+    20.44,
+    "DribblePush",
+    [
+     0.597,
+     0.193
+    ],
+    null,
+    0.023494601203437493,
+    0.02582240759359562,
+    ""
+   ],
+   [
+    20.96,
+    "DribblePush",
+    [
+     0.593,
+     0.15
+    ],
+    null,
+    0.13203920560176136,
+    0.026183878280172292,
+    ""
+   ],
+   [
+    21.45,
+    "DribblePush",
+    [
+     0.568,
+     0.175
+    ],
+    null,
+    0.07720703448183888,
+    0.02800167705535161,
+    ""
+   ],
+   [
+    21.95,
+    "SlowLineUpApproach",
+    [
+     0.527,
+     0.172
+    ],
+    null,
+    0.10228040968267497,
+    0.026113214029153804,
+    ""
+   ],
+   [
+    22.45,
+    "SlowLineUpApproach",
+    [
+     0.52,
+     0.205
+    ],
+    null,
+    0.035409228352262255,
+    0.030885952757743227,
+    ""
+   ],
+   [
+    22.95,
+    "SlowLineUpApproach",
+    [
+     0.503,
+     0.193
+    ],
+    null,
+    0.030805238286392336,
+    0.02572817976443815,
+    ""
+   ],
+   [
+    23.44,
+    "SlowLineUpApproach",
+    [
+     0.542,
+     0.091
+    ],
+    null,
+    0.1449225423873463,
+    0.026445788198287086,
+    ""
+   ],
+   [
+    23.94,
+    "SlowLineUpApproach",
+    [
+     0.514,
+     0.157
+    ],
+    null,
+    0.07144994766715795,
+    0.025444553181030154,
+    ""
+   ],
+   [
+    24.45,
+    "SlowLineUpApproach",
+    [
+     0.5,
+     0.227
+    ],
+    null,
+    0.1862674548666781,
+    0.02868331923520207,
+    ""
+   ],
+   [
+    24.94,
+    "SlowLineUpApproach",
+    [
+     0.484,
+     0.176
+    ],
+    null,
+    0.11862481085196878,
+    0.026317616936150694,
+    ""
+   ],
+   [
+    25.44,
+    "SlowLineUpApproach",
+    [
+     0.49,
+     0.157
+    ],
+    null,
+    0.11527774068014435,
+    0.02556877808303719,
+    ""
+   ],
+   [
+    25.95,
+    "SlowLineUpApproach",
+    [
+     0.509,
+     0.118
+    ],
+    null,
+    0.0188428432821325,
+    0.02983782758446528,
+    ""
+   ],
+   [
+    26.45,
+    "SlowLineUpApproach",
+    [
+     0.462,
+     0.158
+    ],
+    null,
+    0.09280217909016922,
+    0.02556891630141324,
+    ""
+   ],
+   [
+    26.95,
+    "SlowLineUpApproach",
+    [
+     0.446,
+     0.233
+    ],
+    null,
+    0.13418422744873884,
+    0.026469125460216927,
+    ""
+   ],
+   [
+    27.45,
+    "SlowLineUpApproach",
+    [
+     0.441,
+     0.163
+    ],
+    null,
+    0.07812786681421116,
+    0.025539751305574343,
+    ""
+   ],
+   [
+    27.95,
+    "DribblePush",
+    [
+     0.49,
+     0.032
+    ],
+    null,
+    0.32428956162427475,
+    0.025571140601338516,
+    ""
+   ],
+   [
+    28.44,
+    "SlowLineUpApproach",
+    [
+     0.521,
+     0.131
+    ],
+    null,
+    0.20458404534071073,
+    0.025666500560150997,
+    ""
+   ],
+   [
+    28.95,
+    "SlowLineUpApproach",
+    [
+     0.48,
+     0.171
+    ],
+    null,
+    0.19260204323961788,
+    0.025432886213472807,
+    ""
+   ],
+   [
+    29.44,
+    "SlowLineUpApproach",
+    [
+     0.498,
+     0.184
+    ],
+    null,
+    0.1503189114262328,
+    0.025915470358001534,
+    ""
+   ],
+   [
+    29.95,
+    "SlowLineUpApproach",
+    [
+     0.478,
+     0.174
+    ],
+    null,
+    0.08088006986494559,
+    0.026202143226931113,
+    ""
+   ],
+   [
+    30.44,
+    "SlowLineUpApproach",
+    [
+     0.503,
+     0.093
+    ],
+    null,
+    0.11861996242628976,
+    0.025816881989811316,
+    ""
+   ],
+   [
+    30.95,
+    "SlowLineUpApproach",
+    [
+     0.447,
+     0.159
+    ],
+    null,
+    0.1147876836268519,
+    0.026171108118248215,
+    ""
+   ],
+   [
+    31.45,
+    "SlowLineUpApproach",
+    [
+     0.443,
+     0.206
+    ],
+    null,
+    0.13220387203621156,
+    0.025562185828135593,
+    ""
+   ],
+   [
+    31.95,
+    "SlowLineUpApproach",
+    [
+     0.43,
+     0.156
+    ],
+    null,
+    0.11221499010955474,
+    0.02555530724319365,
+    ""
+   ],
+   [
+    32.45,
+    "SlowLineUpApproach",
+    [
+     0.438,
+     0.154
+    ],
+    null,
+    0.09553989263122774,
+    0.025604125084396957,
+    ""
+   ],
+   [
+    32.94,
+    "SlowLineUpApproach",
+    [
+     0.448,
+     0.125
+    ],
+    null,
+    0.04423735656591818,
+    0.025708373120925606,
+    ""
+   ],
+   [
+    33.44,
+    "SlowLineUpApproach",
+    [
+     0.401,
+     0.131
+    ],
+    null,
+    0.08384270239824927,
+    0.025422202666864714,
+    ""
+   ],
+   [
+    33.95,
+    "SlowLineUpApproach",
+    [
+     0.416,
+     0.232
+    ],
+    null,
+    0.13672746156898793,
+    0.02556145029769809,
+    ""
+   ],
+   [
+    34.45,
+    "SlowLineUpApproach",
+    [
+     0.412,
+     0.154
+    ],
+    null,
+    0.04024828405584454,
+    0.025337867908063513,
+    ""
+   ],
+   [
+    34.95,
+    "SlowLineUpApproach",
+    [
+     0.433,
+     0.111
+    ],
+    null,
+    0.1575056716376954,
+    0.025560854095505937,
+    ""
+   ],
+   [
+    35.44,
+    "SlowLineUpApproach",
+    [
+     0.41,
+     0.147
+    ],
+    null,
+    0.0923339516046229,
+    0.026237169960106378,
+    ""
+   ],
+   [
+    35.94,
+    "SlowLineUpApproach",
+    [
+     0.446,
+     0.078
+    ],
+    null,
+    0.04275772726411241,
+    0.0252972493221011,
+    ""
+   ],
+   [
+    36.44,
+    "SlowLineUpApproach",
+    [
+     0.413,
+     0.126
+    ],
+    null,
+    0.05437995443322946,
+    0.025515079998370292,
+    ""
+   ],
+   [
+    36.94,
+    "SlowLineUpApproach",
+    [
+     0.416,
+     0.224
+    ],
+    null,
+    0.22439011168840342,
+    0.02552473229110517,
+    ""
+   ],
+   [
+    37.44,
+    "SlowLineUpApproach",
+    [
+     0.428,
+     0.137
+    ],
+    null,
+    0.08934059557103063,
+    0.02534198766068454,
+    ""
+   ],
+   [
+    37.94,
+    "SlowLineUpApproach",
+    [
+     0.423,
+     0.148
+    ],
+    null,
+    0.11622551087960954,
+    0.025314016720211708,
+    ""
+   ],
+   [
+    38.45,
+    "SlowLineUpApproach",
+    [
+     0.439,
+     0.142
+    ],
+    null,
+    0.05312319459399228,
+    0.02800343453157334,
+    ""
+   ],
+   [
+    38.94,
+    "SlowLineUpApproach",
+    [
+     0.424,
+     0.073
+    ],
+    null,
+    0.12899073917062545,
+    0.03017972525865422,
+    ""
+   ],
+   [
+    39.45,
+    "SlowLineUpApproach",
+    [
+     0.457,
+     0.142
+    ],
+    null,
+    0.05091316461781648,
+    0.029486923045028375,
+    ""
+   ],
+   [
+    39.95,
+    "SlowLineUpApproach",
+    [
+     0.47,
+     0.138
+    ],
+    null,
+    0.09624605450649444,
+    0.02997340030872315,
+    ""
+   ],
+   [
+    40.45,
+    "SlowLineUpApproach",
+    [
+     0.444,
+     0.131
+    ],
+    null,
+    0.09614926558940219,
+    0.03967816339172922,
+    ""
+   ],
+   [
+    40.95,
+    "SlowLineUpApproach",
+    [
+     0.445,
+     0.241
+    ],
+    null,
+    0.14877654510696506,
+    0.029782500678337227,
+    ""
+   ],
+   [
+    41.44,
+    "SlowLineUpApproach",
+    [
+     0.443,
+     0.164
+    ],
+    null,
+    0.025982950419334676,
+    0.026962138571044125,
+    ""
+   ],
+   [
+    41.94,
+    "SlowLineUpApproach",
+    [
+     0.436,
+     0.127
+    ],
+    null,
+    0.12283132767596655,
+    0.027149699999885007,
+    ""
+   ],
+   [
+    42.45,
+    "SlowLineUpApproach",
+    [
+     0.42,
+     0.157
+    ],
+    null,
+    0.08296510446167897,
+    0.02951797138899376,
+    ""
+   ],
+   [
+    42.95,
+    "SlowLineUpApproach",
+    [
+     0.445,
+     0.085
+    ],
+    null,
+    0.09318492206953659,
+    0.034052953802186786,
+    ""
+   ],
+   [
+    43.44,
+    "SlowLineUpApproach",
+    [
+     0.411,
+     0.147
+    ],
+    null,
+    0.06961093854983806,
+    0.029166382682042375,
+    ""
+   ],
+   [
+    43.95,
+    "SlowLineUpApproach",
+    [
+     0.413,
+     0.213
+    ],
+    null,
+    0.15209118186839618,
+    0.02774195115566257,
+    ""
+   ],
+   [
+    44.44,
+    "SlowLineUpApproach",
+    [
+     0.412,
+     0.138
+    ],
+    null,
+    0.10616926787219111,
+    0.03372132800282622,
+    ""
+   ],
+   [
+    44.94,
+    "SlowLineUpApproach",
+    [
+     0.402,
+     0.155
+    ],
+    null,
+    0.04794417294805203,
+    0.03215851322788507,
+    ""
+   ],
+   [
+    45.44,
+    "SlowLineUpApproach",
+    [
+     0.415,
+     0.127
+    ],
+    null,
+    0.02572854748662266,
+    0.03097489306972302,
+    ""
+   ],
+   [
+    45.94,
+    "SlowLineUpApproach",
+    [
+     0.353,
+     0.132
+    ],
+    null,
+    0.10142265194341846,
+    0.027694373832183927,
+    ""
+   ],
+   [
+    46.44,
+    "SlowLineUpApproach",
+    [
+     0.397,
+     0.242
+    ],
+    null,
+    0.1495527903364585,
+    0.03462678414502507,
+    ""
+   ],
+   [
+    46.94,
+    "SlowLineUpApproach",
+    [
+     0.374,
+     0.131
+    ],
+    null,
+    0.1246578515476055,
+    0.032757191946438294,
+    ""
+   ],
+   [
+    47.44,
+    "DribblePush",
+    [
+     0.436,
+     0.019
+    ],
+    null,
+    0.3179711151804519,
+    0.03096414094738356,
+    ""
+   ],
+   [
+    47.95,
+    "TurnToLineUpFoot",
+    [
+     0.432,
+     0.113
+    ],
+    null,
+    0.13723893870339465,
+    0.029681016742546588,
+    ""
+   ],
+   [
+    48.45,
+    "TurnToLineUpFoot",
+    [
+     0.392,
+     0.151
+    ],
+    null,
+    0.1548226048112545,
+    0.030179169312645134,
+    ""
+   ],
+   [
+    48.95,
+    "SlowLineUpApproach",
+    [
+     0.42,
+     0.175
+    ],
+    null,
+    0.06305398033523464,
+    0.03391007467810176,
+    ""
+   ],
+   [
+    49.45,
+    "SlowLineUpApproach",
+    [
+     0.39,
+     0.181
+    ],
+    null,
+    0.08795742950123364,
+    0.02935145306225694,
+    ""
+   ],
+   [
+    49.95,
+    "SlowLineUpApproach",
+    [
+     0.43,
+     0.097
+    ],
+    null,
+    0.07983740515538366,
+    0.032076222538455844,
+    ""
+   ],
+   [
+    50.44,
+    "SlowLineUpApproach",
+    [
+     0.4,
+     0.109
+    ],
+    null,
+    0.06839155995256599,
+    0.031510671343685535,
+    ""
+   ],
+   [
+    50.95,
+    "SlowLineUpApproach",
+    [
+     0.435,
+     0.138
+    ],
+    null,
+    0.11193414613761382,
+    0.030715498829726604,
+    ""
+   ],
+   [
+    51.44,
+    "SlowLineUpApproach",
+    [
+     0.401,
+     0.12
+    ],
+    null,
+    0.04759408698389219,
+    0.03753902048097767,
+    ""
+   ],
+   [
+    51.94,
+    "SlowLineUpApproach",
+    [
+     0.435,
+     0.21
+    ],
+    null,
+    0.07798218815372723,
+    0.02651406425695799,
+    ""
+   ],
+   [
+    52.44,
+    "SlowLineUpApproach",
+    [
+     0.42,
+     0.181
+    ],
+    null,
+    0.04409554825866486,
+    0.030100588246721533,
+    ""
+   ],
+   [
+    52.94,
+    "SlowLineUpApproach",
+    [
+     0.39,
+     0.207
+    ],
+    null,
+    0.06457245770027506,
+    0.09669430357712945,
+    ""
+   ],
+   [
+    53.44,
+    "SlowLineUpApproach",
+    [
+     0.365,
+     0.226
+    ],
+    null,
+    0.06265308378092108,
+    0.22486507105439524,
+    ""
+   ],
+   [
+    53.94,
+    "WalkTowardBall",
+    [
+     0.34,
+     0.244
+    ],
+    null,
+    0.06080988356800589,
+    0.38361278233364965,
+    ""
+   ],
+   [
+    54.44,
+    "WalkTowardBall",
+    [
+     0.316,
+     0.262
+    ],
+    null,
+    0.05901557552344481,
+    0.5691569985948988,
+    ""
+   ],
+   [
+    54.95,
+    "SweepHeadLastKnown",
+    [
+     0.292,
+     0.279
+    ],
+    null,
+    0.05726897831538262,
+    0.7784147231003408,
+    ""
+   ],
+   [
+    55.44,
+    "SweepHeadLastKnown",
+    [
+     0.27,
+     0.295
+    ],
+    null,
+    0.05557773046196728,
+    1.0080234860867088,
+    ""
+   ],
+   [
+    55.94,
+    "SweepHeadLastKnown",
+    [
+     0.245,
+     0.313
+    ],
+    null,
+    0.05377451975389691,
+    1.2826458568179517,
+    ""
+   ],
+   [
+    56.44,
+    "SweepHeadLastKnown",
+    [
+     0.224,
+     0.329
+    ],
+    null,
+    0.05218412797757505,
+    1.5511927536057282,
+    ""
+   ],
+   [
+    56.95,
+    "SweepHeadLastKnown",
+    [
+     0.205,
+     0.343
+    ],
+    null,
+    0.05079204054449571,
+    1.80729057525909,
+    ""
+   ],
+   [
+    57.45,
+    "TurnInPlaceSearch",
+    [
+     0.185,
+     0.358
+    ],
+    null,
+    0.049290951192965206,
+    2.1063833400250362,
+    ""
+   ],
+   [
+    57.95,
+    "TurnInPlaceSearch",
+    [
+     0.166,
+     0.372
+    ],
+    null,
+    0.04783145599322858,
+    2.4210840459697933,
+    ""
+   ],
+   [
+    58.44,
+    "TurnInPlaceSearch",
+    [
+     0.147,
+     0.386
+    ],
+    null,
+    0.046423384931841415,
+    2.748182846559418,
+    ""
+   ],
+   [
+    58.95,
+    "SlowLineUpApproach",
+    [
+     0.428,
+     0.099
+    ],
+    null,
+    0.20077080225733504,
+    0.03228854854763261,
+    ""
+   ],
+   [
+    59.45,
+    "SlowLineUpApproach",
+    [
+     0.387,
+     0.144
+    ],
+    null,
+    0.06699383855069542,
+    0.025089277152534735,
+    ""
+   ],
+   [
+    59.95,
+    "SlowLineUpApproach",
+    [
+     0.388,
+     0.114
+    ],
+    null,
+    0.014857458217686595,
+    0.029274007498677833,
+    ""
+   ],
+   [
+    60.45,
+    "SlowLineUpApproach",
+    [
+     0.414,
+     0.105
+    ],
+    null,
+    0.10102753528914675,
+    0.025325324409835155,
+    ""
+   ],
+   [
+    60.95,
+    "SlowLineUpApproach",
+    [
+     0.445,
+     0.15
+    ],
+    null,
+    0.0885865343089136,
+    0.026007768871939584,
+    ""
+   ],
+   [
+    61.44,
+    "SlowLineUpApproach",
+    [
+     0.467,
+     0.092
+    ],
+    null,
+    0.04681386675924986,
+    0.02695515814624132,
+    ""
+   ],
+   [
+    61.95,
+    "SlowLineUpApproach",
+    [
+     0.434,
+     0.155
+    ],
+    null,
+    0.08861135817695072,
+    0.02611022351109431,
+    ""
+   ],
+   [
+    62.45,
+    "SlowLineUpApproach",
+    [
+     0.419,
+     0.25
+    ],
+    null,
+    0.22354392666863407,
+    0.02919112168702652,
+    ""
+   ],
+   [
+    62.94,
+    "SlowLineUpApproach",
+    [
+     0.455,
+     0.148
+    ],
+    null,
+    0.08665505997641183,
+    0.026218894790841964,
+    ""
+   ],
+   [
+    63.45,
+    "HaltAndClearMemory",
+    [
+     0.46,
+     0.078
+    ],
+    null,
+    0.29735705258505035,
+    0.023460161416051707,
+    ""
+   ],
+   [
+    63.94,
+    "HaltAndClearMemory",
+    [
+     0.451,
+     0.141
+    ],
+    null,
+    0.1003664595558229,
+    0.036588153268840025,
+    ""
+   ],
+   [
+    64.45,
+    "HaltAndClearMemory",
+    [
+     0.386,
+     0.144
+    ],
+    null,
+    0.09434926212759587,
+    0.025793514474940916,
+    ""
+   ],
+   [
+    64.94,
+    "HaltAndClearMemory",
+    [
+     0.414,
+     0.204
+    ],
+    null,
+    0.06883750618707463,
+    0.025554065898770552,
+    ""
+   ],
+   [
+    65.45,
+    "HaltAndClearMemory",
+    [
+     0.414,
+     0.194
+    ],
+    null,
+    0.061724709752131235,
+    0.025486559316281458,
+    ""
+   ],
+   [
+    65.94,
+    "HaltAndClearMemory",
+    [
+     0.434,
+     0.099
+    ],
+    null,
+    0.14162823557313153,
+    0.02352680483439817,
+    ""
+   ],
+   [
+    66.45,
+    "HaltAndClearMemory",
+    [
+     0.405,
+     0.128
+    ],
+    null,
+    0.07273892533649713,
+    0.02542101663426418,
+    ""
+   ],
+   [
+    66.94,
+    "HaltAndClearMemory",
+    [
+     0.4,
+     0.139
+    ],
+    null,
+    0.11496944894639574,
+    0.025646155234117302,
+    ""
+   ],
+   [
+    67.45,
+    "HaltAndClearMemory",
+    [
+     0.408,
+     0.1
+    ],
+    null,
+    0.08730822084587016,
+    0.026203386717681996,
+    ""
+   ],
+   [
+    67.94,
+    "HaltAndClearMemory",
+    [
+     0.445,
+     0.156
+    ],
+    null,
+    0.07717929314443808,
+    0.025493407987609285,
+    ""
+   ],
+   [
+    68.45,
+    "HaltAndClearMemory",
+    [
+     0.485,
+     0.155
+    ],
+    null,
+    0.18865202682797433,
+    0.023714413175349988,
+    ""
+   ],
+   [
+    68.94,
+    "HaltAndClearMemory",
+    [
+     0.479,
+     0.122
+    ],
+    null,
+    0.08278354828517002,
+    0.02552009619560749,
+    ""
+   ],
+   [
+    69.44,
+    "HaltAndClearMemory",
+    [
+     0.476,
+     0.111
+    ],
+    null,
+    0.07301176157780885,
+    0.023741586286310363,
+    ""
+   ],
+   [
+    69.95,
+    "HaltAndClearMemory",
+    [
+     0.463,
+     0.065
+    ],
+    null,
+    0.057628687705225494,
+    0.19404090601035898,
+    ""
+   ],
+   [
+    70.45,
+    "HaltAndClearMemory",
+    [
+     0.469,
+     0.151
+    ],
+    null,
+    0.0492014645829433,
+    0.026541899938206374,
+    ""
+   ],
+   [
+    70.95,
+    "HaltAndClearMemory",
+    [
+     0.47,
+     0.245
+    ],
+    null,
+    0.16934691325752552,
+    0.025848938463894737,
+    ""
+   ],
+   [
+    71.45,
+    "HaltAndClearMemory",
+    [
+     0.465,
+     0.162
+    ],
+    null,
+    0.10177885357916852,
+    0.02572333570117958,
+    ""
+   ],
+   [
+    71.94,
+    "HaltAndClearMemory",
+    [
+     0.488,
+     0.045
+    ],
+    null,
+    0.33157595345623275,
+    0.02573222950962539,
+    ""
+   ],
+   [
+    72.44,
+    "HaltAndClearMemory",
+    [
+     0.541,
+     0.112
+    ],
+    null,
+    0.2310119685843118,
+    0.025917415162517814,
+    ""
+   ],
+   [
+    72.94,
+    "HaltAndClearMemory",
+    [
+     0.497,
+     0.114
+    ],
+    null,
+    0.07542912565849397,
+    0.025616312400427138,
+    ""
+   ],
+   [
+    73.45,
+    "HaltAndClearMemory",
+    [
+     0.48,
+     0.224
+    ],
+    null,
+    0.07751271194022745,
+    0.02554129362870889,
+    ""
+   ],
+   [
+    73.94,
+    "HaltAndClearMemory",
+    [
+     0.505,
+     0.175
+    ],
+    null,
+    0.07043565111107011,
+    0.02604371551902253,
+    ""
+   ],
+   [
+    74.44,
+    "HaltAndClearMemory",
+    [
+     0.505,
+     0.11
+    ],
+    null,
+    0.1356125283568493,
+    0.02588573993446808,
+    ""
+   ],
+   [
+    74.95,
+    "HaltAndClearMemory",
+    [
+     0.489,
+     0.189
+    ],
+    null,
+    0.09398974151581267,
+    0.025782986228387938,
+    ""
+   ]
+  ]
+ }
+}

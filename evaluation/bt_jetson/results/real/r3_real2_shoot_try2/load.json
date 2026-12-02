@@ -1,0 +1,160 @@
+{
+ "run": "evaluation/bt_jetson/results/real/r3_real2_shoot_try2",
+ "baseline": {
+  "samples": 19,
+  "cpu_avg_pct": 4.3,
+  "cpu_avg_p95": 10.5,
+  "cpu_busiest_core_p95": 18,
+  "ram_mb_mean": 3620.9,
+  "ram_mb_max": 3635,
+  "gpu_pct_mean": 0.0,
+  "gpu_pct_p95": 0,
+  "temp_max_c": 51.1,
+  "power_w_mean": 3.7
+ },
+ "board": {
+  "samples": 419,
+  "cpu_avg_pct": 70.8,
+  "cpu_avg_p95": 82.3,
+  "cpu_busiest_core_p95": 100,
+  "ram_mb_mean": 4757.1,
+  "ram_mb_max": 4808,
+  "gpu_pct_mean": 27.2,
+  "gpu_pct_p95": 85,
+  "temp_max_c": 54.9,
+  "power_w_mean": 8.4
+ },
+ "processes": {
+  "ball_chase_vision": {
+   "cpu_mean": 171.8,
+   "cpu_max": 196.0,
+   "rss_mb_max": 937.0,
+   "procs": 1
+  },
+  "mode_manager": {
+   "cpu_mean": 52.8,
+   "cpu_max": 63.5,
+   "rss_mb_max": 63.9,
+   "procs": 1
+  },
+  "tracking_policy_node": {
+   "cpu_mean": 43.1,
+   "cpu_max": 53.5,
+   "rss_mb_max": 104.5,
+   "procs": 1
+  },
+  "safety_node": {
+   "cpu_mean": 30.2,
+   "cpu_max": 49.0,
+   "rss_mb_max": 61.8,
+   "procs": 1
+  },
+  "fake_imu.py": {
+   "cpu_mean": 24.1,
+   "cpu_max": 31.0,
+   "rss_mb_max": 65.9,
+   "procs": 1
+  },
+  "robstride_can_node": {
+   "cpu_mean": 14.7,
+   "cpu_max": 26.0,
+   "rss_mb_max": 19.1,
+   "procs": 1
+  },
+  "system_monitor.py": {
+   "cpu_mean": 12.7,
+   "cpu_max": 59.5,
+   "rss_mb_max": 66.8,
+   "procs": 1
+  },
+  "motor_web_node": {
+   "cpu_mean": 11.4,
+   "cpu_max": 34.0,
+   "rss_mb_max": 67.8,
+   "procs": 1
+  },
+  "fake_motors_runner.py": {
+   "cpu_mean": 10.4,
+   "cpu_max": 17.5,
+   "rss_mb_max": 27.2,
+   "procs": 1
+  },
+  "camera_replay.py": {
+   "cpu_mean": 7.7,
+   "cpu_max": 21.5,
+   "rss_mb_max": 402.5,
+   "procs": 1
+  },
+  "cpp_control_node": {
+   "cpu_mean": 6.3,
+   "cpu_max": 9.0,
+   "rss_mb_max": 19.4,
+   "procs": 1
+  },
+  "bt_web_monitor": {
+   "cpu_mean": 5.8,
+   "cpu_max": 33.0,
+   "rss_mb_max": 64.7,
+   "procs": 1
+  },
+  "ball_chase.launch.py": {
+   "cpu_mean": 5.2,
+   "cpu_max": 46.1,
+   "rss_mb_max": 40.2,
+   "procs": 1
+  },
+  "task_bt_node": {
+   "cpu_mean": 5.1,
+   "cpu_max": 7.5,
+   "rss_mb_max": 23.4,
+   "procs": 1
+  },
+  "pitch_tracker": {
+   "cpu_mean": 1.8,
+   "cpu_max": 5.0,
+   "rss_mb_max": 17.6,
+   "procs": 1
+  },
+  "track_node": {
+   "cpu_mean": 1.7,
+   "cpu_max": 4.5,
+   "rss_mb_max": 17.7,
+   "procs": 1
+  },
+  "test_operator.py": {
+   "cpu_mean": 0.7,
+   "cpu_max": 45.1,
+   "rss_mb_max": 58.3,
+   "procs": 1
+  },
+  "safety_diagnostics": {
+   "cpu_mean": 0.6,
+   "cpu_max": 34.8,
+   "rss_mb_max": 59.5,
+   "procs": 1
+  },
+  "tegrastats": {
+   "cpu_mean": 0.5,
+   "cpu_max": 1.0,
+   "rss_mb_max": 1.8,
+   "procs": 1
+  }
+ },
+ "deaths_before_shutdown": [],
+ "log_errors": {
+  "WARN rcl: ROS_LOCALHOST_ONLY is deprecated but still honored if it is enabled# Use ROS_AUTOMATIC_DIS": 11,
+  "WARN rcl: 'localhost_only' is enabled, 'automatic_discovery_range' and 'static_peers' will be ignore": 11,
+  "WARN ball_chase_vision: Ball chase target invalidated: stale_image_stamp": 7,
+  "WARN mode_manager: stand -> walk: velocity command": 5,
+  "WARN mode_manager: walk -> stand: no velocity command": 4,
+  "WARN mode_manager: Mode manager (DRY RUN: no actions executed), controller policy, status /policy/status": 1,
+  "WARN mode_manager: boot -> disabled: inputs ready": 1,
+  "WARN mode_manager: disabled -> gantry: enabled externally": 1,
+  "WARN mode_manager: gantry -> stand: gantry released": 1,
+  "ERROR tracking_policy_node: JointState timeout; restart the node to reset": 1,
+  "WARN mode_manager: walk -> damping: controller fault: JointState timeout": 1,
+  "WARN mode_manager: damping -> fault: controller fault: JointState timeout": 1,
+  "WARN ball_chase_vision: Ball chase target invalidated: unexpected_frame_error:RCLError": 1,
+  "ERROR ball_chase_vision: Chase command publication failed; zero request latched: Failed to publish: publisher's con": 1
+ }
+}

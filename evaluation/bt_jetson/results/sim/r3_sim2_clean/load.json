@@ -1,0 +1,158 @@
+{
+ "run": "evaluation/bt_jetson/results/sim/r3_sim2_clean",
+ "baseline": {
+  "samples": 19,
+  "cpu_avg_pct": 3.2,
+  "cpu_avg_p95": 5.0,
+  "cpu_busiest_core_p95": 17,
+  "ram_mb_mean": 3530.7,
+  "ram_mb_max": 3543,
+  "gpu_pct_mean": 0.0,
+  "gpu_pct_p95": 0,
+  "temp_max_c": 49.8,
+  "power_w_mean": 3.6
+ },
+ "board": {
+  "samples": 602,
+  "cpu_avg_pct": 52.2,
+  "cpu_avg_p95": 57.0,
+  "cpu_busiest_core_p95": 62,
+  "ram_mb_mean": 4575.6,
+  "ram_mb_max": 4685,
+  "gpu_pct_mean": 3.5,
+  "gpu_pct_p95": 23,
+  "temp_max_c": 51.8,
+  "power_w_mean": 6.8
+ },
+ "processes": {
+  "mujoco_sim": {
+   "cpu_mean": 81.4,
+   "cpu_max": 93.5,
+   "rss_mb_max": 756.1,
+   "procs": 1
+  },
+  "walking_controller": {
+   "cpu_mean": 49.7,
+   "cpu_max": 71.0,
+   "rss_mb_max": 231.5,
+   "procs": 1
+  },
+  "ball_chase_vision": {
+   "cpu_mean": 34.4,
+   "cpu_max": 58.3,
+   "rss_mb_max": 945.0,
+   "procs": 1
+  },
+  "mode_manager": {
+   "cpu_mean": 28.4,
+   "cpu_max": 54.0,
+   "rss_mb_max": 64.7,
+   "procs": 1
+  },
+  "sim_autostart": {
+   "cpu_mean": 22.2,
+   "cpu_max": 43.0,
+   "rss_mb_max": 60.0,
+   "procs": 1
+  },
+  "safety_node": {
+   "cpu_mean": 18.2,
+   "cpu_max": 55.5,
+   "rss_mb_max": 62.6,
+   "procs": 1
+  },
+  "sim_imu_publisher": {
+   "cpu_mean": 16.3,
+   "cpu_max": 57.4,
+   "rss_mb_max": 166.6,
+   "procs": 1
+  },
+  "system_monitor.py": {
+   "cpu_mean": 14.3,
+   "cpu_max": 54.5,
+   "rss_mb_max": 65.9,
+   "procs": 1
+  },
+  "bt_web_monitor": {
+   "cpu_mean": 11.0,
+   "cpu_max": 49.5,
+   "rss_mb_max": 65.4,
+   "procs": 1
+  },
+  "motor_web_node": {
+   "cpu_mean": 9.9,
+   "cpu_max": 46.0,
+   "rss_mb_max": 68.6,
+   "procs": 1
+  },
+  "safety_diagnostics": {
+   "cpu_mean": 7.5,
+   "cpu_max": 40.5,
+   "rss_mb_max": 59.7,
+   "procs": 1
+  },
+  "cpp_control_node": {
+   "cpu_mean": 7.2,
+   "cpu_max": 8.0,
+   "rss_mb_max": 19.8,
+   "procs": 1
+  },
+  "ball_chase.launch.py": {
+   "cpu_mean": 3.4,
+   "cpu_max": 41.7,
+   "rss_mb_max": 42.0,
+   "procs": 1
+  },
+  "task_bt_node": {
+   "cpu_mean": 3.4,
+   "cpu_max": 6.5,
+   "rss_mb_max": 24.2,
+   "procs": 1
+  },
+  "pitch_tracker": {
+   "cpu_mean": 1.5,
+   "cpu_max": 4.5,
+   "rss_mb_max": 18.4,
+   "procs": 1
+  },
+  "track_node": {
+   "cpu_mean": 1.4,
+   "cpu_max": 4.5,
+   "rss_mb_max": 18.4,
+   "procs": 1
+  },
+  "tegrastats": {
+   "cpu_mean": 0.5,
+   "cpu_max": 1.0,
+   "rss_mb_max": 1.8,
+   "procs": 1
+  },
+  "bash": {
+   "cpu_mean": 0.1,
+   "cpu_max": 0.5,
+   "rss_mb_max": 5.9,
+   "procs": 2
+  }
+ },
+ "deaths_before_shutdown": [],
+ "log_errors": {
+  "WARN ball_chase_vision: Ball chase target invalidated: detection_failed": 21,
+  "WARN rcl: ROS_LOCALHOST_ONLY is deprecated but still honored if it is enabled# Use ROS_AUTOMATIC_DIS": 14,
+  "WARN rcl: 'localhost_only' is enabled, 'automatic_discovery_range' and 'static_peers' will be ignore": 14,
+  "WARN mode_manager: stand -> walk: velocity command": 6,
+  "WARN mode_manager: walk -> stand: no velocity command": 5,
+  "ERROR rclpy.signals: rcl_trigger_guard_condition() failed: guard condition implementation is invalid, at #/src/": 2,
+  "WARN mujoco_sim: Simulation clock on /clock, physics paced at #x real time": 1,
+  "WARN mujoco_sim: MuJoCo # simulation: # actuators, timestep # ms, registry /home/rcli/bt-verify/sim/": 1,
+  "WARN sim_motor_backend: SIMULATED motor backend for # joints; no CAN hardware is used": 1,
+  "WARN mode_manager: Mode manager (DRY RUN: no actions executed), controller walk, status /walk/status": 1,
+  "WARN mode_manager: boot -> disabled: inputs ready": 1,
+  "WARN sim_autostart: Policy started; sent ENABLE for # motors": 1,
+  "WARN sim_autostart: Gantry released": 1,
+  "WARN mode_manager: disabled -> gantry: enabled externally": 1,
+  "WARN mode_manager: gantry -> stand: gantry released": 1,
+  "WARN sim_head_imu: Head IMU: no still window for gyro bias calibration; publishing uncorrected rates": 1,
+  "WARN ball_chase_vision: Ball chase target invalidated: command_publish_failed_restart_required": 1,
+  "ERROR ball_chase_vision: Chase command publication failed; zero request latched: Failed to publish: publisher's con": 1
+ }
+}

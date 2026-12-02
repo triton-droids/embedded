@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Round 3 on the Jetson: system xacro / python3-can, the policy command lifetime counted
+# from publication (output_lifetime_s) and the launch's own realtime:=true option.
+#   evaluation/bt_jetson/run_round3.sh [sim] [real] [trials]   (default: all three)
+#
+#   sim     MuJoCo, simulated time: shoot / clean / hard scenes, 600 s wall each
+#   real    robot role on vcan + camera replay: kick 420 s, shoot 420 s, endurance 900 s
+#   trials  75 s start-up trials, 10 with the default scheduling and 10 with RT=1
+#   lt15    10 more start-up trials with policy_output_lifetime_s:=0.15
+cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." || exit 1
+bag="${CAMERA_BAG:-$HOME/bt-verify/camera_bag}"
+R=evaluation/bt_jetson/results
+parts=("$@"); [[ ${#parts[@]} == 0 ]] && parts=(sim real trials)
+
+trial_line() {  # one line per start-up trial: CAN deadline hits and policy faults
+  local d=$R/real/$1
+  echo "$1 can_timeout=$(grep -c 'Command timeout' "$d/robstride_can_node.log")" \
+       "jointstate_timeout=$(grep -c 'JointState timeout' "$d/launch.log")" \
+       "inference_expired=$(grep -c 'Inference result expired' "$d/launch.log")"
+}
+
+for part in "${parts[@]}"; do
+  case "$part" in
+    sim)
+      export ROS_DOMAIN_ID=187
+      evaluation/bt_jetson/run_sim.sh r3_sim1_shoot 600 kick:=true shoot:=true scene:=shoot; sleep 15
+      evaluation/bt_jetson/run_sim.sh r3_sim2_clean 600 kick:=true scene:=clean; sleep 15
+      evaluation/bt_jetson/run_sim.sh r3_sim3_hard 600 kick:=true scene:=hard; sleep 15
+      for r in r3_sim1_shoot r3_sim2_clean r3_sim3_hard; do
+        python3 evaluation/bt_jetson/tools/analyze.py $R/sim/$r > /dev/null
+      done
+      echo SIMDONE ;;
+    real)
+      export ROS_DOMAIN_ID=188
+      evaluation/bt_jetson/run_real.sh r3_real1_kick 420 "$bag" kick:=true; sleep 15
+      evaluation/bt_jetson/run_real.sh r3_real2_shoot 420 "$bag" kick:=true shoot:=true; sleep 15
+      CPP_DIAG=1 evaluation/bt_jetson/run_real.sh r3_real3_endurance 900 "$bag" kick:=true; sleep 15
+      for r in r3_real1_kick r3_real2_shoot r3_real3_endurance; do
+        python3 evaluation/bt_jetson/tools/analyze.py $R/real/$r > /dev/null
+        trial_line $r
+      done
+      echo REALDONE ;;
+    trials)
+      export ROS_DOMAIN_ID=188
+      for i in $(seq -w 1 10); do
+        BASELINE_S=0 CPP_DIAG=1 evaluation/bt_jetson/run_real.sh r3_lt_$i 75 "$bag" kick:=true > /dev/null 2>&1
+        trial_line r3_lt_$i; sleep 5
+      done
+      for i in $(seq -w 1 10); do
+        BASELINE_S=0 CPP_DIAG=1 RT=1 evaluation/bt_jetson/run_real.sh r3_rt_$i 75 "$bag" kick:=true > /dev/null 2>&1
+        trial_line r3_rt_$i; sleep 5
+      done
+      echo TRIALSDONE ;;
+    lt15)  # same start-up trials, default scheduling, 0.15 s command lifetime
+      export ROS_DOMAIN_ID=188
+      for i in $(seq -w 1 10); do
+        BASELINE_S=0 CPP_DIAG=1 evaluation/bt_jetson/run_real.sh r3_lt15_$i 75 "$bag" kick:=true \
+          policy_output_lifetime_s:=0.15 > /dev/null 2>&1
+        trial_line r3_lt15_$i; sleep 5
+      done
+      echo LT15DONE ;;
+  esac
+done
+echo ALLDONE

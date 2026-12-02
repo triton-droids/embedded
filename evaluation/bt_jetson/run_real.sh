@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Test 2: the robot-side stack without MuJoCo, on real time, motors on vcan.
+#   evaluation/bt_jetson/run_real.sh <run_name> <wall_seconds> <camera_bag> [ball_chase args...]
+#
+#   ball_chase.launch.py role:=robot   control, tracking policy, mode manager, safety + web,
+#                                      ball-chase vision/world model, behavior tree, head tracker
+#   robstride_can_node (real-port-from-sim, C++ CAN backend) on the vcan link
+#   fake_robstride_motors (real-port-from-sim) answering as the 10 leg motors on that link
+#   fake_imu        body/head IMU at rest + operator gantry release
+#   camera_replay   D435 color/depth/CameraInfo replayed from a recording at 30 Hz
+# test_operator.py enables the motors (the control service the Web console calls) and releases the gantry.
+set -o pipefail   # no -u: ROS setup scripts read unset variables
+repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+name="$1"; wall="$2"; bag="$3"; shift 3
+realport="${REALPORT_WS:-$HOME/bt-verify/realport}"
+vcan="${VCAN:-vcandiff}"
+web_port="${WEB_PORT:-8091}"
+out="$repo/evaluation/bt_jetson/results/real/$name"
+tools="$repo/evaluation/bt_jetson/tools"
+rm -rf "$out"; mkdir -p "$out"
+cd "$repo"
+
+[[ "$(ip -details -json link show "$vcan" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0].get("linkinfo",{}).get("info_kind",""))')" == vcan ]] \
+  || { echo "$vcan is not a vcan link; refusing" >&2; exit 2; }
+
+source scripts/activate_rosenv.sh || exit 1
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-188}" ROS_LOCALHOST_ONLY=1
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export CYCLONEDDS_URI="file://$(ros2 pkg prefix humanoid_sim)/share/humanoid_sim/config/cyclonedds_sim.xml"
+pidstat_bin="$(command -v pidstat || echo "$HOME/bin/pidstat")"
+
+# Temporary registry for the CAN backend: the tracked file stays hardware_verified: false.
+python3 - "$realport/humanoid_control/motor_control_hybrid/config/motors.yaml" "$out/motors_vcan.yaml" "$vcan" <<'EOF'
+import sys, yaml
+src, dst, link = sys.argv[1:4]
+raw = yaml.safe_load(open(src))
+p = raw['motor_control_node']['ros__parameters']
+p['hardware_verified'] = True          # vcan copy only
+p['default_can_interface'] = link
+for m in p['motors'].values():
+    m['can_interface'] = link
+yaml.safe_dump(raw, open(dst, 'w'), sort_keys=False)   # motor order is the tracking contract
+EOF
+
+{ echo "run=$name wall_s=$wall start=$(date -Is) host=$(hostname) bag=$bag vcan=$vcan"
+  echo "args: $*"; echo "domain=$ROS_DOMAIN_ID rmw=$RMW_IMPLEMENTATION"
+  uptime; free -m | head -2; } > "$out/meta.txt"
+[[ "${BASELINE_S:-20}" -gt 0 ]] && timeout "${BASELINE_S:-20}" tegrastats --interval 1000 --logfile "$out/baseline_tegrastats.log" >/dev/null 2>&1
+# CPP_DIAG=1: cpp_control_node prints per-second command-age / control-loop-gap maxima (CPPDIAG lines).
+[[ "${CPP_DIAG:-0}" == 1 ]] && export HUMANOID_CPP_DIAG=1
+
+pids=()
+start() {  # start <log name> <command...>  (own process group)
+  local log="$1"; shift
+  setsid "$@" > "$out/$log.log" 2>&1 &
+  pids+=($!)
+}
+# System python3-can (apt); the simulation rosenv does not see system site-packages.
+can_python="${CAN_PYTHON:-/usr/bin/python3}"
+start fake_motors "$can_python" "$tools/fake_motors_runner.py" \
+  "$realport/humanoid_control/motor_control_hybrid/test" "$vcan" "$out/motors_vcan.yaml"
+start robstride_can_node env -i HOME="$HOME" PATH=/usr/bin:/bin ROS_DOMAIN_ID="$ROS_DOMAIN_ID" \
+  ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" CYCLONEDDS_URI="$CYCLONEDDS_URI" \
+  bash -c "source /opt/ros/jazzy/setup.bash && source '$realport/install/setup.bash' && \
+    exec ros2 run motor_control_hybrid robstride_can_node --ros-args \
+      -p motor_config_file:='$out/motors_vcan.yaml' -p command_timeout_s:=0.5 -p feedback_timeout_s:=0.3 \
+      $([[ "${RT:-0}" == 1 ]] && echo '-p can_rt_enabled:=true') ${ROBSTRIDE_ARGS:-}"
+start fake_imu python3 "$tools/fake_imu.py"
+# ROBSTRIDE_ARGS='-p publish_rate_hz:=100.0': extra robstride_can_node parameters.
+# NO_CAMERA=1: no camera input (vision idle), to separate its CPU load from the control chain.
+[[ "${NO_CAMERA:-0}" == 1 ]] || start camera_replay python3 "$tools/camera_replay.py" --ros-args -p bag:="$bag" -p rate_hz:=30.0
+sleep 3
+# RT=1: the stack's own real-time options (policy SCHED_FIFO 15, cpp_control SCHED_RR 10,
+# CAN backend RT threads); the emulated motors get SCHED_FIFO 35 below, standing in for
+# motor firmware that does not share the host CPU.
+rt_args=()
+[[ "${RT:-0}" == 1 ]] && rt_args=(realtime:=true)
+start launch ros2 launch humanoid_ball_chase ball_chase.launch.py role:=robot sim_time:=false \
+  controller:=policy auto_start:=false use_viewer:=false "${rt_args[@]}" \
+  use_bt:=true bt_web:=true mode_manager:=true ros_domain_id:="$ROS_DOMAIN_ID" \
+  web_port:="$web_port" bt_web_port:=8092 "$@"
+
+# PIN=1: control chain (policy, C++ scheduler, CAN backend, emulated motors) on cores 4-5,
+# every other process of this run on cores 0-3 (all threads, applied as the PIDs appear).
+if [[ "${PIN:-0}" == 1 ]]; then
+  (
+    for _ in $(seq 40); do
+      for p in $(pgrep -f "bt-verify|ros2 launch|fake_motors_runner|camera_replay|fake_imu|test_operator"); do
+        cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
+        case "$cmd" in
+          *tracking_policy_node*|*cpp_control_node*|*robstride_can_node*|*fake_motors_runner*) cores=4,5 ;;
+          *) cores=0-3 ;;
+        esac
+        taskset -a -cp "$cores" "$p" >/dev/null 2>&1
+      done
+      sleep 0.5
+    done
+    for p in $(pgrep -f "tracking_policy_node|cpp_control_node|robstride_can_node|ball_chase_vision"); do
+      echo "$(tr '\0' ' ' < /proc/$p/cmdline | cut -c1-90) -> $(taskset -cp $p 2>/dev/null)"
+    done > "$out/affinity.txt"
+  ) &
+fi
+# RT_CHRT=1 (first experiment): SCHED_FIFO applied from outside to every thread:
+# policy 30, C++ scheduler 25. RT=1 and RT_CHRT=1 both give the emulated motors 35.
+if [[ "${RT:-0}" == 1 || "${RT_CHRT:-0}" == 1 ]]; then
+  (
+    for _ in $(seq 40); do
+      for p in $(pgrep -f "tracking_policy_node|cpp_control_node|fake_motors_runner"); do
+        cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
+        case "$cmd" in
+          *fake_motors_runner*) prio=35 ;;
+          *tracking_policy_node*) [[ "${RT_CHRT:-0}" == 1 ]] && prio=30 || continue ;;
+          *cpp_control_node*) [[ "${RT_CHRT:-0}" == 1 ]] && prio=25 || continue ;;
+          *) continue ;;
+        esac
+        for tid in $(ls /proc/$p/task 2>/dev/null); do chrt -f -p "$prio" "$tid" >/dev/null 2>&1; done
+      done
+      sleep 0.5
+    done
+    for p in $(pgrep -f "tracking_policy_node|cpp_control_node|fake_motors_runner|robstride_can_node"); do
+      echo "== $(tr '\0' ' ' < /proc/$p/cmdline | cut -c1-90)"
+      for tid in $(ls /proc/$p/task 2>/dev/null); do
+        echo "  $(cat /proc/$p/task/$tid/comm 2>/dev/null): $(chrt -p $tid 2>/dev/null | tr '\n' ' ')"
+      done
+    done > "$out/sched.txt"
+  ) &
+fi
+tegrastats --interval 1000 --logfile "$out/tegrastats.log" >/dev/null 2>&1 &
+teg_pid=$!
+"$pidstat_bin" -u -r -h -l 2 > "$out/pidstat.log" 2>&1 &
+pid_pid=$!
+
+# Operator: ENABLE all motors through the control service, then release the gantry.
+start operator python3 "$tools/test_operator.py"   # not operator.py: it would shadow the stdlib module
+
+python3 "$tools/system_monitor.py" --ros-args -p duration_s:="$wall" -p out:="$out/summary.json" \
+  > "$out/monitor.log" 2>&1
+curl -s "http://127.0.0.1:$web_port/api/status" > "$out/web_status_end.json" 2>/dev/null
+
+for p in "${pids[@]}"; do kill -INT -- -"$p" 2>/dev/null; done
+for _ in $(seq 30); do
+  alive=0; for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+  [[ $alive == 0 ]] && break; sleep 1
+done
+for p in "${pids[@]}"; do kill -KILL -- -"$p" 2>/dev/null; done
+kill "$teg_pid" "$pid_pid" 2>/dev/null
+wait 2>/dev/null
+echo "end=$(date -Is)" >> "$out/meta.txt"
+echo "done $out"

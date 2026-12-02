@@ -1,0 +1,7 @@
+# Commit only the per-run summaries; node logs, raw load logs and the temporary
+# vcan motor registries stay on the test machine.
+*/*/*
+!*/*/summary.json
+!*/*/load.json
+!*/*/meta.txt
+!*/*/sched.txt

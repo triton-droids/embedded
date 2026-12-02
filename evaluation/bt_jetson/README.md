@@ -1,0 +1,284 @@
+# 行为树系统 Jetson 测试报告（2026-12-02）
+
+被测对象：`sim-experimental-cyclonedds` 分支 `08a62e57` 上的 `humanoid_task_bt`（BehaviorTree.CPP v4 足球行为树），以及它所在的整套系统。
+测试机：Jetson Orin Nano Super 开发套件（`rcli@192.168.1.44`），JetPack 7（L4T R39.2.1），ROS 2 Jazzy，CycloneDDS，功耗模式 MAXN_SUPER，6 核 / 7.3 GB。
+
+报告分三轮：第一轮是原始代码的测试（"结论"到"发现的问题"）；第二轮修了行为树并复测，同时排查实时栈的故障（见[第二轮：修复与复测](#第二轮修复与复测)）；第三轮在装好 `xacro` 和 `python3-can` 后用正式构建复测，并修了策略指令的有效期（见[第三轮：正式构建、指令有效期修复与复测](#第三轮正式构建指令有效期修复与复测)）。改动都在本地分支 `bt-jetson-verify` 上，没有推送。
+
+## 结论
+
+| 项目 | 结果 |
+|---|---|
+| 单元测试 | **通过**：`colcon test` 61 项（行为树 C++ gtest 13、网页工作台 pytest 18、mode_manager 28 等），0 失败 |
+| 测试 1：MuJoCo 全系统，仿真时间 ×3 | **系统运行正常**：每组墙钟 10 分钟，约 180 s 仿真时间；无节点异常退出、无摔倒、安全状态全程 OK、实时率稳定在 0.30 |
+| 测试 2：真机栈 + vcan + 模拟相机，实时 ×3 | 7 + 7 + 15 分钟三组运行正常。但第二轮专门做的启动试验显示，**按原配置，约 40% 的启动会在 1 分钟内锁死**（CAN 指令超时 → 电机全部关闭 → 策略节点 fault）。第三轮把策略指令有效期改为"发出时刻 + 0.15 s"后，**10 次启动 0 次锁死**（详见问题 3 和第三轮） |
+| 行为树本身的负载 | 很小：`task_bt_node` 占单核 3–5%、内存 23 MB；每次 tick 中位 0.2 ms，p99 ≤ 3.1 ms，最大 10.6 ms，20 Hz 下预算是 50 ms |
+| 整板负载 | 仿真：CPU 平均 51–55%。实时：CPU 平均 67–73%，**最忙的核 p95 达 100%**，GPU 平均 30%，内存比空闲时多约 1.2 GB |
+| 功能 | 第一轮 **6 组测试里行为树一次踢球请求都没发出**，搜索最后会一直原地等待。第二轮修复后，Jetson 上 clean 场景 180 s 仿真时间里踢了 3 次，本机 200 s 里踢了 4 次，都没有摔倒。有球门时仍然不踢（需要定位，见问题 1）；真机栈上行为树的速度指令没有执行者（问题 4） |
+
+"运行正常"指这些全部成立：所有节点从启动到结束都在；话题频率稳定；安全状态没有出现非 OK；没有急停；mode_manager 正常走完 boot → disabled → gantry → stand → walk。
+
+## 怎么模拟各个输入
+
+| 真机上的来源 | 测试 1（MuJoCo） | 测试 2（无 MuJoCo，实时） |
+|---|---|---|
+| 电机（RobStride，CAN） | MuJoCo 自带的电机后端 | `real-port-from-sim` 的 C++ CAN 后端 `robstride_can_node`，跑在 `vcandiff`（内核 vcan）上；10 个电机由同一分支的 `fake_robstride_motors` 在 vcan 上模拟应答（[fake_motors_runner.py](tools/fake_motors_runner.py)）。电机注册表是临时副本（`hardware_verified: true`，接口改为 vcan），仓库里的原文件没改 |
+| D435 相机（RGB + 对齐深度 + CameraInfo） | MuJoCo 渲染，424×240，仿真时间 6 Hz | [camera_replay.py](tools/camera_replay.py)：回放从测试 1 录下的 555 帧（球从远到近、一直被带着走），30 Hz、三个 header 时间戳一致；每帧重复 5 次以保持球的真实速度；每 60 s 断流 6 s，模拟 USB 卡顿 |
+| 身体 / 头部 IMU | MuJoCo | [fake_imu.py](tools/fake_imu.py)：200 Hz、静止、重力 + 噪声 + 陀螺零偏 |
+| 操作员：使能电机、放下吊架 | `sim_autostart` | [test_operator.py](tools/test_operator.py)：调用 `/control_core/submit_abstract_command` ENABLE（就是网页控制台调用的那个服务），3 s 后发布吊架已放下（`/sim/status base_held=false`） |
+| 行为树的全部上游（只测行为树本身时） | — | [bt_input_sim.py](../../control/humanoid_task_bt/scripts/bt_input_sim.py)：二维运动学闭环，发布急停、模式、行走状态、球、球门和 TF；按时间表注入急停、damp 模式、定位丢失、mode_manager 失联、视觉断流、球被挪走；接收行为树的速度、头部和踢球输出。本机验证过：急停和 damp 模式下行为树约 0.05 s 进入 safety |
+
+测试 2 用的是 `ball_chase.launch.py role:=robot`：控制、策略、模式管理、安全、视觉、世界模型、行为树都是正式节点，只是没有 MuJoCo。控制器用 `controller:=policy`（tracking policy），因为行走控制器要用仿真真值，没有仿真就跑不起来（见问题 4）。
+
+## 测试 1：MuJoCo 全系统（仿真时间）
+
+命令：`run_sim.sh <组名> 600 kick:=true [shoot:=true] scene:=<场景>`。启动参数为 `controller:=model_walk use_bt:=true bt_web:=true mode_manager:=true sim_time:=true auto_start:=true`，实时率 0.3。
+
+| 组 | 场景 | 仿真时间 | 实时率 中位 / 最低 | 物理步超时 | 倾角最大 | 行为树状态占比 | 踢球请求 |
+|---|---|---|---|---|---|---|---|
+| sim1_shoot | shoot（有球门） | 179.8 s | 0.30 / 0.26 | 6 | 0.10 rad | dribble 95%、chase 4% | 0 |
+| sim2_clean | clean | 179.6 s | 0.30 / 0.25 | 9 | 0.18 rad | search 47%、kick 39%、chase 10% | 0 |
+| sim3_hard | hard（杂物 + 画面退化） | 179.8 s | 0.30 / 0.26 | 9 | 0.19 rad | search 51%、kick 21%、chase 19% | 0 |
+
+三组共同的结果：
+- 没有节点在运行中退出；安全状态全程 OK，没有急停；没有摔倒（质心高度最低 0.33 m）。
+- 仿真时间下的话题频率：`/task_bt/state` 和 `/ball_chase/status` 都是 20.0 Hz。
+- 中段 20 s 窗口里按墙钟测得的频率：`/motor_commands` 200 Hz、`/joint_states` 60 Hz，最大间隔 ≤ 36 ms。
+
+## 测试 2：真机栈 + vcan + 模拟相机（实时）
+
+命令：`run_real.sh <组名> <秒数> <相机录制> kick:=true [shoot:=true]`。
+
+| 组 | 时长 | 结果 | 行为树状态占比 | 话题（中段窗口） |
+|---|---|---|---|---|
+| real1_kick | 7 min | 正常 | kick 50%、dribble 30%、chase 12%、search 7% | motor_commands 199.7 Hz / joint_states 50.0 Hz / IMU 199.7 Hz / 相机 30.0 Hz，最大间隔 ≤ 46 ms |
+| real2_shoot | 7 min | 正常 | dribble 80%、chase 12%、search 7% | 同上 |
+| real3_endurance | 15 min | 正常；各进程内存前后 2 分钟对比变化 < 1 MB，没有泄漏迹象 | kick 51%、dribble 31%、chase 11%、search 7% | 同上 |
+| real3 第一次（`real3_endurance_try1_fault`） | 15 min | **启动约 8 s 时出故障，之后一直处于 fault** | safety 99% | `/motor_commands` 降到 18 Hz |
+
+三组正常运行的共同结果：
+- 10 个模拟电机全部使能，位置跟随策略输出变化。
+- 行为树稳定在 20.0 Hz，最大间隔 ≤ 0.18 s。
+- 每次相机断流都能看到 `stale_image_stamp` → 搜索 → 恢复追球。
+
+## 负载
+
+整板数据来自 tegrastats，按 1 s 采样；单个进程数据来自 pidstat，按 2 s 采样。"单核%"中 100% 表示一个核满载，板子一共 6 核。
+
+| 组 | CPU 平均 / p95 | 最忙核 p95 | 内存最大（空闲时） | GPU 平均 / p95 | 最高温度 | 功耗 |
+|---|---|---|---|---|---|---|
+| sim1_shoot | 54.5% / 59.3% | 64% | 4616 MB（3508） | 4.6% / 34% | 52.0 °C | 6.9 W |
+| sim2_clean | 50.6% / 55.2% | 60% | 4585 MB（3465） | 4.1% / 32% | 51.9 °C | 6.8 W |
+| sim3_hard | 51.5% / 56.5% | 61% | 4587 MB（3477） | 5.1% / 42% | 52.4 °C | 6.8 W |
+| real1_kick | 67.1% / 77.3% | **100%** | 4493 MB（3326） | 30.6% / 71% | 54.5 °C | 8.3 W |
+| real2_shoot | 73.0% / 82.5% | **100%** | 4502 MB（3321） | 29.3% / 85% | 54.7 °C | 8.4 W |
+| real3_endurance | 68.0% / 74.2% | **100%** | 4514 MB（3328） | 31.4% / 71% | 54.6 °C | 8.3 W |
+
+主要进程（单核%，均值；括号里是常驻内存）：
+
+| 进程 | 测试 1（仿真） | 测试 2（实时） |
+|---|---|---|
+| ball_chase_vision（YOLO TensorRT + 世界模型） | 26–50%（930–975 MB） | **142–171%**（840–900 MB） |
+| mujoco_sim | 81–85%（760 MB） | — |
+| walking_controller | 50–53%（230 MB） | — |
+| tracking_policy_node | — | 46%（105 MB） |
+| mode_manager（Python，50 Hz） | 28–29% | **48–50%** |
+| safety_node | 18% | 30% |
+| robstride_can_node（C++） | — | 17–19%（19 MB） |
+| motor_web_node | 10% | 10–11% |
+| bt_web_monitor | 11% | 5.5–5.9%（65 MB） |
+| cpp_control_node | 7% | 7%（19 MB） |
+| **task_bt_node** | **3.4%（23 MB）** | **4.9–5.1%（23 MB）** |
+
+测试工具本身也有负载。在测试 2 里，模拟 IMU、模拟电机、相机回放、操作员和监控合计约占单核 60%，相当于整板约 10%，所以上表测试 2 的整板 CPU 比真机会高一些。不过真机的 RealSense 驱动和 IMU 的 micro-ROS agent 也要占 CPU。监控节点只在中段 20 s 里订阅高频话题，平时约占单核 12–15%。
+
+## 发现的问题（按严重程度排序）
+
+### 1. 行为树在 6 组测试中一次也没发出踢球请求（没有球门时第二轮已修复；有球门的情况待你决定）
+`/walk/kick` 的消息数和行走控制器的踢球计数都是 0。原因分两种：
+
+- **有球门时（sim1、real2），nav 状态是 `unknown`**：mode_manager 在没有收到任何定位状态时 nav 就是 `unknown`。而 `CanAttemptKick` 只要有球门就要求 `nav_mode == "navigate"`，所以踢球分支一直进不去，行为树 80–95% 的时间都在 dribble。当时的条件其实都满足：球距机器人 0.40–0.57 m，距球门 1.0–1.65 m（射门距离上限 2 m），球速约 0，定位标准差 0.03–0.06 m。这条路径失败时 `reject_reason` 是空的，从网页工作台看不出原因。
+  - 修复方向需要你定，二选一：带球门测试时打开定位（`enable_field_loc` / `enable_vio`）；或者让行为树把 `unknown` 当作"无定位"单独处理。
+- **没有球门时（sim2、sim3、real1、real3）**：踢球分支有 21–51% 的时间处于激活状态，但一直在 `TurnToLineUpFoot`、`SlowLineUpApproach`、`HoldZeroForSettle` 和 dribble 之间来回切换，从来没到达 `SendKickRequest`。
+  - 在测试 2 中这是必然结果：发出踢球前要求机器人站稳 0.3 s（`StandingSettled`），而 `standing` 只来自 `/walk/status`，用 tracking policy 当控制器时没有节点发布这个话题，所以 standing 永远是 false。
+  - 在 sim3 中，`standing=true` 的采样占 44%，却仍然没有踢球，说明还有别的条件没满足（对位窗口或 settle 的时序）。要定位得给这几个条件节点加上 `reject_reason`。
+
+### 2. 搜索结束后会一直原地不动（第二轮已修复）
+搜索流程是 `SweepHeadLastKnown`（头部扫 2.5 s）→ `TurnInPlaceSearch`（原地转 5 s）→ `SearchIdleHold`。最后这个节点永远返回 RUNNING，球不重新进入视野就再也不会转身。
+
+- sim2 和 sim3 中，机器人在离球约 0.18 m 处把球跟丢了（球进了脚下的视野盲区）。之后约 300 s 墙钟时间（≈ 90 s 仿真时间）一直站着，search 状态占了总时间的 47–51%。
+
+### 3. 实时栈的指令超时锁死（第一轮看到 1 次，第二轮复现为约 40%，第三轮修复后 0/10）
+时间线：
+1. 使能后约 8 s，`robstride_can_node` 在 0.5 s 内没有收到任何 `/motor_commands`，按设计报 `Command timeout ... explicit enable required` 并关掉 10 个电机。0.5 s 也是 real-port 的默认值。
+2. 0.16 s 后 `tracking_policy_node` 报 `JointState timeout` 并锁死，需要重启节点才能恢复。
+3. mode_manager 进入 walk → damping → fault，行为树后面 99% 的时间都在 safety。
+
+- 第一轮推测是视觉预热抢 CPU 导致停顿超过 0.5 s。第二轮查明这个推测不对：真正起作用的不是 0.5 s，而是策略节点给每条指令设的 0.1 s 有效期。
+
+### 4. 真机栈上，行为树的速度指令没有执行者
+- 行走控制器订阅 `/sim/ground_truth/odom` 和 `/sim/ground_truth/feet`，没有仿真器就没有输入，所以测试 2 只能用 tracking policy。而 tracking policy 不接收 `cmd_vel`。结果是 mode_manager 显示 walk，但机器人实际不会走，行为树的 `/ball_chase/cmd_vel` 也没人消费。
+- 在 `role:=robot` 下，几处仍然只适配仿真：
+  - 网页控制台读的是 `/sim/monitor/joint_states`，所以没法从网页使能电机（会提示 "Fresh feedback ... required"）；
+  - `sim.launch.py` 把 mode_manager 写死成 `gantry:=sim`；
+  - `ExecuteMotorOperation.srv` 在两个分支里的定义不同，跨分支无法执行归零。
+
+### 5. 实时运行时 CPU 余量很小
+- **现象**：最忙的核 p95 是 100%。
+- **原因**：视觉占 1.4–1.7 个核；它只处理最新一帧，30 Hz 输入意味着大量帧解码后被丢掉。Python 写的 mode_manager（50 Hz）占半个核，比策略节点还多。
+- **可以考虑的措施**：降低视觉的输入帧率或改成在 GPU 上预处理；降低 mode_manager 的频率或改用 C++。
+
+### 6. 小问题
+- **关闭时报错**：Ctrl-C 后 `safety_node`、`motor_web_node` 等以退出码 1 结束，`ball_chase_vision` 报 `publisher's context is invalid`。只影响日志，不影响运行。
+- **TensorRT 警告**：每次启动都提示 "Using an engine plan file across different models of devices"。引擎记录的是本机 TensorRT 10.16，这条警告可能是 JetPack 7 上的误报，但最好在本机重新生成一次引擎确认。
+- **Jetson 环境缺依赖**：
+  - BehaviorTree.CPP 已经由你用 apt 装好；
+  - 前两轮没装 `xacro`，用本机生成的 URDF 绕过了；
+  - `python-can` 只在 `Humanoid_ros2_hw` 的虚拟环境里有，模拟电机借用了那里的 Python；
+  - 第三轮前你装好了 `ros-jazzy-xacro` 和 `python3-can`，第三轮全部用正式构建和系统 `python3-can`。
+
+## 第二轮：修复与复测
+
+### 行为树的修改（`control/humanoid_task_bt`，未提交）
+
+| 修改 | 原因 |
+|---|---|
+| `kick_target_x` 默认值从 0.19 改为 0.23 | 按 MuJoCo 模型实测，脚尖在 base_footprint 前方 0.108 m，球半径 0.10 m，所以球正对脚时球心最近只能到 0.208 m。0.19 ± 0.04 的窗口里能到达的只有约 2 cm，机器人一靠近就把球顶走。0.23 是能射门成功的旧 `shoot.py` 用的值。0.19 大概是 11-22 换模型（脚转 180°）之前定的 |
+| 对位用的球位置做低通滤波（`kick_filter_s`，默认 0.6 s） | 原地踏步时机身左右晃约 ±5 cm，球在机器人坐标系里的 y 坐标跟着晃，比 ±3.5 cm 的窗口还大，机器人进不了稳定的 settle 状态，也就一直等不到"站定" |
+| 进入踢球区后放宽球速和定位误差阈值（`kick_keep_ball_speed` 0.30 m/s、`kick_keep_pos_std` 0.25 m） | 和旧 `kick.py` 的 keep 阈值一致。球靠近脚时检测噪声变大，或被碰一下，原来立刻退出踢球分支、交给 dribble，而 dribble 会把球推开 |
+| 越过球（球心在踢球点后方 9 cm 以上）时退出踢球分支 | 步态不能后退；`kick.py` 也是这样处理的 |
+| `SearchIdleHold` 等 `search_idle_s`（默认 2 s）后结束，搜索流程从头再来 | 原来永远返回 RUNNING，机器人转一次之后就一直站着 |
+| 新增 `kick_block`，表示本 tick 踢球被哪个检查拦下 | 写进 `/task_bt/state` 和树快照。原来拒绝时没有原因，第一轮就是靠它定位到上面这些问题的 |
+| 新参数 `kick_target_x`、`kick_window_x/y`、`kick_filter_s`、`kick_keep_*`、`search_idle_s` | 可以在 launch 里调 |
+
+单元测试：新增 3 个 gtest（搜索循环、`kick_block` 的各个原因、踏步晃动下仍能 settle），`humanoid_task_bt` 共 36 项，本机和 Jetson 都通过。`KickFootBearingHysteresisPreventsChattering` 这个测试测的是瞬时位置的方位滞回，我在里面关掉了滤波（`kick_filter_s = 0`）。
+
+### 修复后的仿真结果（clean 场景）
+
+| 运行 | 仿真时间 | 踢球请求 / 行走控制器执行 | 摔倒 | 行为树状态占比 |
+|---|---|---|---|---|
+| 修复前 sim2_clean（Jetson） | 180 s | 0 / 0 | 否 | search 47%、kick 39% |
+| 修复后 `fix_clean`（Jetson） | 180 s | **3 / 3** | 否（倾角最大 0.19 rad） | chase 69%、kick 22%（踢出去再追） |
+| 修复后（本机，实时率 0.5） | 200 s | **4 / 4** | 否 | kick 48%、chase 38% |
+
+- hard 场景（本机）还是没踢到：这个场景的视觉误检太多（估计位置跳到 (-3, -9.6) m，球速 4–7 m/s），球一到脚边就丢。这是感知的问题，行为树改不了。
+- 有球门时还是不踢，现在 `kick_block` 会明确显示 `goal_needs_nav_navigate_got_unknown`。要不要在没有定位时也允许朝球门踢，需要你来定。
+
+### 实时栈锁死的原因和对照实验
+
+每组是 75 s 的完整启动（真机栈 + vcan + 模拟相机），`HUMANOID_CPP_DIAG=1` 记录 `cpp_control_node` 每秒的指令时延。
+
+| 配置 | 锁死次数 |
+|---|---|
+| 原配置 | **5 / 12** |
+| 不开相机（视觉空闲） | 2 / 10 |
+| 控制链绑到 4、5 号核，其余进程绑 0–3 | 4 / 10 |
+| CAN 后端 `publish_rate_hz` 100 | 8 / 10 |
+| CAN 后端 `publish_rate_hz` 200 | 10 / 10 |
+| **实时调度**（模拟电机 / 策略 / cpp_control 用 SCHED_FIFO 35/30/25，CAN 后端 `can_rt_enabled:=true`） | **1 / 10** |
+
+故障发生的时间点不固定，在使能后 1.5–46 s 之间，所以不只是启动阶段的问题。机制如下：
+
+1. 策略节点给每条指令设的有效期是 `输入时间戳 + input_timeout_s (0.1 s)`。输入时间戳取 IMU 和 `joint_states` 中较旧的那个；而 `joint_states` 的时间戳是 10 个电机里最旧的那次反馈。
+2. `cpp_control_node` 原样转发这个有效期，CAN 后端把它作为每个电机的截止时间。过了截止时间就关电机，而且必须重新使能才能恢复。
+3. 正常运行时，指令到达 `cpp_control_node` 时已经过去约 22–30 ms，转发出去时约 50–85 ms，开了实时调度也有约 79 ms。剩下的余量只有 15–50 ms。
+4. 所以 50 Hz 的 Python 策略只要晚一两个周期（tick 间隔最大 43–80 ms），或者某个电机的回复晚了，CAN 后端就会关电机，或者策略节点自己判定 JointState 超时，整个系统锁死。
+5. 提高 CAN 后端频率反而更糟：策略进程要处理更多的 `joint_states` 回调，GIL 争抢更厉害。
+
+需要说明的是，模拟电机是 Python 写的，负载高时回复会变慢，真实的 RobStride 固件是微秒级回复。所以测试里的故障率可能偏高，但余量只有几十毫秒这一点和模拟电机无关。
+
+可选的修复方向，都涉及安全语义，需要你定：
+- 真机部署时打开实时调度。实验证明效果最明显，而且 real-port 的 launch 本来就有 `can_rt_enabled` 和 `control_rt_enabled` 选项，只是默认关闭；策略节点目前没有这个选项。
+- 指令有效期从指令发出时开始算，而不是从传感器时间开始算；或者把 `input_timeout_s` 放宽到 0.15–0.2 s。CAN 后端自身的 `command_timeout_s` 是 0.5 s。
+- 把策略推理挪到 C++，或者和传感器回调分到不同的进程，以减少 GIL 争抢。
+
+## 第三轮：正式构建、指令有效期修复与复测
+
+### 环境
+- Jetson 装好了 `ros-jazzy-xacro` 和 `python3-can`。仿真工作区清空后重新构建，URDF 由 `xacro` 生成（只保留了 `-DINSTALL_DETAILED_MODEL=OFF`，这是项目为小设备提供的选项）；模拟电机改用系统 `python3-can`。
+- 批量脚本：[run_round3.sh](run_round3.sh)。
+
+### 改动（本地分支，未推送）
+| 文件 | 改动 |
+|---|---|
+| `control/motor_control_hybrid/.../tracking_policy_node.py` | 新参数 `output_lifetime_s`（默认 **0.15 s**）：指令有效期 = 通过新鲜度检查、即将发出的时刻 + `output_lifetime_s`，和 `walking_controller` 的 `output_lifetime_s` 一致。header 时间戳仍是传感器时间，所以 cpp_control 和 CAN 后端的数据年龄检查（0.5 s）不变。<br>新参数 `rt_priority`（默认 0 = 关）：大于 0 时执行器线程和推理线程用 SCHED_FIFO |
+| `simulation/humanoid_sim/launch/sim.launch.py` | 新启动参数 `policy_output_lifetime_s`（0.15）、`realtime`（false）、`policy_rt_priority`（15）、`control_rt_priority`（10）。`realtime:=true` 同时打开策略节点的 SCHED_FIFO 和 cpp_control 已有的 `control_rt_enabled`（SCHED_RR） |
+| `control/motor_control_hybrid/test/test_inference_deadlines.py` | 有效期断言改为从发出时刻算；新增"输入接近超时但仍新鲜时，指令仍有完整有效期"的用例。34 项通过 |
+| `evaluation/bt_jetson/run_real.sh` | `RT=1` 改为用启动参数 `realtime:=true` + CAN 后端 `can_rt_enabled:=true`（模拟电机仍设 SCHED_FIFO 35，代表不占主机 CPU 的电机固件）；原来从外部 chrt 的做法保留为 `RT_CHRT=1` |
+
+### 启动试验（每次 75 s，和第二轮相同的方法）
+| 配置 | 锁死 | 其中启动阶段 | 其中运行阶段 |
+|---|---|---|---|
+| 第二轮原配置（传感器时间 + 0.1 s） | 5 / 12 | 3 | 2 |
+| 发出时刻 + 0.1 s | 3 / 10 | 3 | 0 |
+| 发出时刻 + 0.1 s，`realtime:=true` | 3 / 10 | 1 | 2 |
+| **发出时刻 + 0.15 s（现在的默认值）** | **0 / 10** | 0 | 0 |
+
+"启动阶段"指使能后 1.4–8 s 内、策略只发出几条到几百条指令就锁死；"运行阶段"指正常运行 20 s 以上之后锁死。
+
+**为什么 0.1 s 不够**：剩下的运行阶段锁死（r3_rt_04、r3_rt_10）里，策略的 tick 间隔都是 20 ms 的整数倍（40/60/80/100 ms）。这不是 CPU 卡顿，而是策略节点在 `waiting_for_aligned_inputs`（IMU 和 `joint_states` 时间差超过 `max_input_skew_s` 20 ms）时整拍跳过。连续跳过 4–5 拍就是 100 ms，正好用完 0.1 s 的有效期。0.15 s 组里 r3_lt15_08 出现了 100.5 ms 的间隔，系统照常运行。
+
+**启动阶段锁死的机制**（0.15 s 下这 10 次没有出现，但根因还在，见下面待决定事项）：RobStride 固件只在收到指令帧时才回复状态，而 `robstride_can_node` 在电机已使能、但还没有运动指令时不发任何帧（它声明了 `feedback_poll_when_idle` / `feedback_poll_hz` 参数，但代码里没有用到）。所以使能后的头几秒，`joint_states` 只靠零星几条指令带出来的反馈；策略节点要求 IMU 和 `joint_states`（取 10 个电机里最旧的反馈）时间差 ≤ 20 ms，经常不满足，于是不发指令，没有指令就没有反馈，形成死循环。一旦指令流起来，每条新指令会立即唤醒 CAN 发送线程，反馈保持新鲜，系统就能自己维持。
+
+`realtime:=true` 在这一轮没有显出优势（3/10，第二轮外部 chrt 的版本是 1/10），每组只有 10 次，差别在统计误差内。0.15 s 有效期是起决定作用的改动。
+
+### 三组仿真 + 三组真机栈（正式构建）
+| 组 | 时长 | 结果 |
+|---|---|---|
+| r3_sim1_shoot | 600 s 墙钟 / 180 s 仿真 | 正常，0 次踢球：95% 时间在带球，被 `goal_needs_nav_navigate_got_unknown` 拦下（问题 1，待你决定） |
+| r3_sim2_clean | 600 s / 180 s | 正常，**踢球请求 3 次、行走控制器执行 3 次**，无故障、无摔倒，和第二轮一致 |
+| r3_sim3_hard | 600 s / 181 s | 正常，0 次踢球：40% 时间在搜索，拦截原因是 `ball_not_tracked` / `ball_uncertain`（感知问题） |
+| r3_real1_kick | 420 s | 正常：策略 20 289 次迭代（约 50 Hz），无锁死 |
+| r3_real2_shoot | 420 s | 启动阶段锁死（使能后 1.5 s）。这一组跑的是 0.1 s 有效期（默认值改为 0.15 之前） |
+| r3_real2_shoot_try2 | 420 s | 运行阶段锁死（使能后 269 s），同样是 0.1 s 有效期 |
+| **r3_real2_shoot_v15** | 420 s | **正常**：0.15 s 有效期，18 837 次迭代，最大 tick 间隔 99 ms（0.1 s 下会锁死），无锁死 |
+| r3_real3_endurance | 900 s | 正常：44 761 次迭代，最大 tick 间隔 40 ms，无锁死 |
+| **r3_real3_endurance_v15** | 900 s | **正常**：0.15 s 有效期，44 691 次迭代，最大 tick 间隔 61 ms，无锁死 |
+
+三组仿真里，进程异常退出只出现在 Ctrl-C 之后（和前两轮一样）。负载和第二轮基本相同：仿真 CPU 平均 51–54%；真机栈 CPU 平均 66–67%，最忙的核 p95 仍是 100%，GPU 约 30%；`task_bt_node` 占单核 3.4–5%、24 MB，tick 中位 0.2 ms，最大 7.98 ms。
+
+注意：表中没标 v15 的真机栈运行和前两组启动试验用的是 0.1 s（当时的默认值）；lt15 组和两组 v15 用的是现在的默认值 0.15 s。0.15 s 下一共 10 次启动 + 420 s + 900 s，没有一次锁死。
+
+### 还需要你决定的
+1. **启动阶段的反馈空窗**：让 `robstride_can_node` 在电机已使能但没有运动指令时，按 `feedback_poll_hz` 发零增益、零力矩的探测帧（`robstride_codec.hpp` 里已经用同样的帧做测量探测，电机此时本来就是零力矩）。这改的是 real-port 的 CAN 后端，涉及真机安全语义，我没有动。另一个办法是让策略节点在吊架放下之前放宽 20 ms 的对齐要求。
+2. **有球门时没有定位就不踢**（问题 1）：仍待决定。
+
+## 复现
+
+Jetson 上的工作区是 `~/bt-verify/sim`（本分支源码）和 `~/bt-verify/realport`（`real-port-from-sim` 的 `motor_control_hybrid`，关闭了 ENCOS 后端），相机录制在 `~/bt-verify/camera_bag`。
+
+```bash
+cd ~/bt-verify/sim
+ROS_DOMAIN_ID=187 evaluation/bt_jetson/run_sim.sh sim2_clean 600 kick:=true scene:=clean
+ROS_DOMAIN_ID=188 evaluation/bt_jetson/run_real.sh real1_kick 420 ~/bt-verify/camera_bag kick:=true
+python3 evaluation/bt_jetson/tools/analyze.py evaluation/bt_jetson/results/real/real1_kick
+```
+
+实时栈对照实验（第二轮）用到的环境变量：`BASELINE_S=0`（不测空闲负载）、`CPP_DIAG=1`、`NO_CAMERA=1`、`PIN=1`、`RT=1`、`ROBSTRIDE_ARGS='-p can_rt_enabled:=true'`，例如：
+
+```bash
+# 第二轮的写法（外部 chrt），现在对应 RT_CHRT=1
+ROS_DOMAIN_ID=188 BASELINE_S=0 CPP_DIAG=1 RT_CHRT=1 ROBSTRIDE_ARGS='-p can_rt_enabled:=true' \
+  evaluation/bt_jetson/run_real.sh rt_01 75 ~/bt-verify/camera_bag kick:=true
+# 第三轮：RT=1 = realtime:=true + can_rt_enabled:=true；有效期可用 policy_output_lifetime_s:=... 覆盖
+evaluation/bt_jetson/run_round3.sh trials lt15
+```
+
+只测行为树（不需要其他节点）：
+
+```bash
+ros2 run humanoid_task_bt task_bt_node --ros-args -p publish_walk_kick:=true
+python3 control/humanoid_task_bt/scripts/bt_input_sim.py --ros-args -p scenario:=match -p duration_s:=120.0
+```
+
+每组结果在 `results/{sim,real}/<组名>/` 下：
+
+| 文件 | 内容 |
+|---|---|
+| `summary.json` | 话题频率、行为树状态与转换、快照采样、安全、模式 |
+| `load.json` | 由 analyze.py 生成的整板负载与各进程负载 |
+| `launch.log` 等 | 各节点日志 |
+| `pidstat.log` / `tegrastats.log` / `baseline_tegrastats.log` | 原始负载数据 |
+| `meta.txt` | 运行参数 |
+
+`results/sim/capture` 是录制相机画面的那次仿真运行（300 s 墙钟），不计入三组测试。

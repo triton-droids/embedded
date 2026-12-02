@@ -1,0 +1,149 @@
+{
+ "run": "evaluation/bt_jetson/results/sim/r3_sim1_shoot",
+ "baseline": {
+  "samples": 19,
+  "cpu_avg_pct": 3.4,
+  "cpu_avg_p95": 6.8,
+  "cpu_busiest_core_p95": 17,
+  "ram_mb_mean": 3186.8,
+  "ram_mb_max": 3217,
+  "gpu_pct_mean": 0.0,
+  "gpu_pct_p95": 0,
+  "temp_max_c": 51.0,
+  "power_w_mean": 3.7
+ },
+ "board": {
+  "samples": 603,
+  "cpu_avg_pct": 54.3,
+  "cpu_avg_p95": 59.0,
+  "cpu_busiest_core_p95": 64,
+  "ram_mb_mean": 4565.1,
+  "ram_mb_max": 4633,
+  "gpu_pct_mean": 3.4,
+  "gpu_pct_p95": 26,
+  "temp_max_c": 52.2,
+  "power_w_mean": 6.9
+ },
+ "processes": {
+  "mujoco_sim": {
+   "cpu_mean": 81.0,
+   "cpu_max": 92.5,
+   "rss_mb_max": 750.2,
+   "procs": 1
+  },
+  "ball_chase_vision": {
+   "cpu_mean": 49.9,
+   "cpu_max": 58.1,
+   "rss_mb_max": 987.1,
+   "procs": 1
+  },
+  "walking_controller": {
+   "cpu_mean": 49.8,
+   "cpu_max": 62.5,
+   "rss_mb_max": 228.7,
+   "procs": 1
+  },
+  "mode_manager": {
+   "cpu_mean": 28.3,
+   "cpu_max": 43.0,
+   "rss_mb_max": 64.7,
+   "procs": 1
+  },
+  "safety_node": {
+   "cpu_mean": 18.1,
+   "cpu_max": 43.0,
+   "rss_mb_max": 62.8,
+   "procs": 1
+  },
+  "sim_imu_publisher": {
+   "cpu_mean": 16.2,
+   "cpu_max": 48.8,
+   "rss_mb_max": 152.7,
+   "procs": 1
+  },
+  "system_monitor.py": {
+   "cpu_mean": 14.5,
+   "cpu_max": 55.0,
+   "rss_mb_max": 65.7,
+   "procs": 1
+  },
+  "bt_web_monitor": {
+   "cpu_mean": 11.0,
+   "cpu_max": 52.2,
+   "rss_mb_max": 65.6,
+   "procs": 1
+  },
+  "motor_web_node": {
+   "cpu_mean": 9.9,
+   "cpu_max": 46.0,
+   "rss_mb_max": 64.7,
+   "procs": 1
+  },
+  "ball_chase.launch.py": {
+   "cpu_mean": 8.6,
+   "cpu_max": 42.9,
+   "rss_mb_max": 40.8,
+   "procs": 1
+  },
+  "safety_diagnostics": {
+   "cpu_mean": 7.5,
+   "cpu_max": 33.0,
+   "rss_mb_max": 59.8,
+   "procs": 1
+  },
+  "cpp_control_node": {
+   "cpu_mean": 7.2,
+   "cpu_max": 8.0,
+   "rss_mb_max": 19.6,
+   "procs": 1
+  },
+  "task_bt_node": {
+   "cpu_mean": 3.4,
+   "cpu_max": 6.0,
+   "rss_mb_max": 23.9,
+   "procs": 1
+  },
+  "pitch_tracker": {
+   "cpu_mean": 1.5,
+   "cpu_max": 5.0,
+   "rss_mb_max": 18.5,
+   "procs": 1
+  },
+  "track_node": {
+   "cpu_mean": 1.4,
+   "cpu_max": 4.5,
+   "rss_mb_max": 18.4,
+   "procs": 1
+  },
+  "tegrastats": {
+   "cpu_mean": 0.5,
+   "cpu_max": 1.0,
+   "rss_mb_max": 1.8,
+   "procs": 1
+  },
+  "bash": {
+   "cpu_mean": 0.1,
+   "cpu_max": 0.5,
+   "rss_mb_max": 5.9,
+   "procs": 2
+  }
+ },
+ "deaths_before_shutdown": [],
+ "log_errors": {
+  "WARN rcl: ROS_LOCALHOST_ONLY is deprecated but still honored if it is enabled# Use ROS_AUTOMATIC_DIS": 14,
+  "WARN rcl: 'localhost_only' is enabled, 'automatic_discovery_range' and 'static_peers' will be ignore": 14,
+  "WARN mujoco_sim: Simulation clock on /clock, physics paced at #x real time": 1,
+  "WARN mujoco_sim: MuJoCo # simulation: # actuators, timestep # ms, registry /home/rcli/bt-verify/sim/": 1,
+  "WARN sim_motor_backend: SIMULATED motor backend for # joints; no CAN hardware is used": 1,
+  "WARN mode_manager: Mode manager (DRY RUN: no actions executed), controller walk, status /walk/status": 1,
+  "WARN mode_manager: boot -> disabled: inputs ready": 1,
+  "WARN sim_autostart: Policy started; sent ENABLE for # motors": 1,
+  "WARN sim_autostart: Gantry released": 1,
+  "WARN mode_manager: disabled -> gantry: enabled externally": 1,
+  "WARN mode_manager: gantry -> stand: gantry released": 1,
+  "WARN mode_manager: stand -> walk: velocity command": 1,
+  "WARN sim_head_imu: Head IMU: no still window for gyro bias calibration; publishing uncorrected rates": 1,
+  "WARN ball_chase_vision: Ball chase target invalidated: command_publish_failed_restart_required": 1,
+  "ERROR ball_chase_vision: Chase command publication failed; zero request latched: Failed to publish: publisher's con": 1
+ }
+}
