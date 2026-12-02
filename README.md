@@ -295,6 +295,16 @@ side, `stood_up` counts episodes that stood at any point, and `time_to_stand` is
 seconds until the first stand (10 when it never does). A rising reward with a flat
 success rate means the policy found a way to score without standing.
 
+Watch checkpoints as videos (headless, also on Antioch): an mp4 grid of attempts from
+pool starts, half face down and half face up, each labelled with when it first stood,
+plus the success rate over 256 attempts. Videos go to `<run>/videos/`.
+
+```bash
+$MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --checkpoint latest           # newest checkpoint
+$MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --run latest --every 1000     # progress over a run
+$MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --checkpoint logs/rsl_rl/humanoid_getup/<run>/model_2000.pt
+```
+
 ## Antioch (cloud GPU)
 
 Antioch is not a machine to SSH into: you start a *session* for an Antioch *project* and

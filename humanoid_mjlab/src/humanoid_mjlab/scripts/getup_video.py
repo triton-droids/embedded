@@ -1,0 +1,236 @@
+"""Watch get-up checkpoints: an mp4 grid of attempts from the start pool, headless.
+
+Rolls a checkpoint out from pool starts (one 10 s episode each, half face down, half
+face up when the pool has both), renders a few of them side by side and labels each
+clip with its start side and when it first stood. Also prints the success rate over all
+rolled-out envs. Runs without a display (EGL on Linux / Antioch, CGL on macOS), unlike
+mjlab's play script, whose video needs its viewer running.
+
+  # newest checkpoint of the newest get-up run
+  mjlab/.venv/bin/python -m humanoid_mjlab.scripts.getup_video --checkpoint latest
+  # one checkpoint
+  mjlab/.venv/bin/python -m humanoid_mjlab.scripts.getup_video \\
+      --checkpoint logs/rsl_rl/humanoid_getup/<run>/model_2000.pt
+  # training progress: every 1000th checkpoint of a run (and its last), same starts
+  mjlab/.venv/bin/python -m humanoid_mjlab.scripts.getup_video --run latest --every 1000
+  # no policy (zero action): what the starts look like
+  mjlab/.venv/bin/python -m humanoid_mjlab.scripts.getup_video --agent zero
+
+Videos go to <run>/videos/getup_<checkpoint>.mp4 (--output-dir to change). The start
+pool comes from $GETUP_START_POOL or runs/getup_start_pool.pt, as in training.
+"""
+
+import argparse
+import os
+import platform
+import re
+from dataclasses import asdict
+from pathlib import Path
+
+os.environ.setdefault("MUJOCO_GL", {"Linux": "egl", "Darwin": "cgl"}.get(platform.system(), "glfw"))
+
+import imageio.v2 as imageio  # noqa: E402
+import mujoco  # noqa: E402
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+from mjlab.envs import ManagerBasedRlEnv  # noqa: E402
+from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper  # noqa: E402
+from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+import humanoid_mjlab.tasks  # noqa: E402, F401  (registers the tasks)
+from humanoid_mjlab.tasks.getup import mdp  # noqa: E402
+
+TASK = "Mjlab-Getup-Flat-Humanoid"
+LOG_ROOT = Path("logs/rsl_rl/humanoid_getup")
+SIDE_NAMES = {mdp.FACE_DOWN: "face down", mdp.FACE_UP: "face up", mdp.OTHER_SIDE: "other"}
+
+
+# ----------------------------------------------------------------------------- checkpoints
+def _iteration(path: Path) -> int:
+    return int(re.fullmatch(r"model_(\d+)\.pt", path.name).group(1))
+
+
+def run_dir(name: str) -> Path:
+    """'latest' (newest run under logs/rsl_rl/humanoid_getup) or a run directory/name."""
+    if name == "latest":
+        runs = sorted(p for p in LOG_ROOT.glob("*") if any(p.glob("model_*.pt")))
+        if not runs:
+            raise FileNotFoundError(f"no get-up run with checkpoints under {LOG_ROOT}")
+        return runs[-1]
+    path = Path(name)
+    return path if path.is_dir() else LOG_ROOT / name
+
+
+def checkpoints(run: Path, every: int | None) -> list[Path]:
+    models = sorted(run.glob("model_*.pt"), key=_iteration)
+    if not models:
+        raise FileNotFoundError(f"no model_*.pt in {run}")
+    if every is None:
+        return [models[-1]]
+    picked = [m for m in models if _iteration(m) % every == 0]
+    return picked if picked[-1] == models[-1] else picked + [models[-1]]
+
+
+# ----------------------------------------------------------------------------- rollout
+def rollout(env, wrapped, policy, steps: int, clips: list[int], seed: int):
+    """One episode from pool starts. Returns qpos per clip and frame, start side, first
+    stand time (s, inf if never) and standing at the end, for every env."""
+    torch.manual_seed(seed)  # same pool starts for every checkpoint
+    wrapped.reset()
+    obs = wrapped.get_observations()
+    stand_params = env.cfg.metrics["standing_at_end"].params
+    side = mdp.start_side(env)
+    first_stand = torch.full((env.num_envs,), float("inf"), device=env.device)
+    frames = [env.sim.data.qpos[clips].cpu().numpy()]
+    # no_grad, not inference_mode: env buffers made in inference mode cannot be reset in
+    # place afterwards, and the env is reused for the next checkpoint.
+    with torch.no_grad():
+        for step in range(1, steps + 1):
+            obs, _, _, _ = wrapped.step(policy(obs))
+            standing = mdp.standing_on_feet(env, **stand_params).bool()
+            first_stand = torch.where(standing & first_stand.isinf(), step * env.step_dt, first_stand)
+            frames.append(env.sim.data.qpos[clips].cpu().numpy())
+    return np.stack(frames, axis=1), side.cpu(), first_stand.cpu(), standing.cpu()
+
+
+def pick_clips(side: torch.Tensor, count: int) -> list[int]:
+    """Half face down, half face up (as far as the starts allow), then any others."""
+    down = (side == mdp.FACE_DOWN).nonzero().flatten().tolist()
+    up = (side == mdp.FACE_UP).nonzero().flatten().tolist()
+    picked = down[: (count + 1) // 2] + up[: count // 2]
+    rest = [i for i in range(len(side)) if i not in picked]
+    return sorted(picked + rest[: count - len(picked)])
+
+
+# ----------------------------------------------------------------------------- rendering
+class ClipRenderer:
+    """Renders recorded qpos with a camera that follows the torso."""
+
+    def __init__(self, env, size: int):
+        self.m = env.sim.mj_model
+        self.m.stat.extent = 2.0  # the mjlab scene leaves it 0, which breaks the camera near plane
+        self.m.vis.map.znear, self.m.vis.map.zfar = 0.01, 50.0
+        self.d = mujoco.MjData(self.m)
+        self.renderer = mujoco.Renderer(self.m, size, size)
+        free = next(j for j in range(self.m.njnt) if self.m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE)
+        self.root = self.m.jnt_qposadr[free]
+        self.size = size
+
+    def frame(self, qpos: np.ndarray, lookat_xy: np.ndarray) -> np.ndarray:
+        self.d.qpos[:] = qpos
+        mujoco.mj_kinematics(self.m, self.d)
+        cam = mujoco.MjvCamera()
+        cam.azimuth, cam.elevation, cam.distance = 135.0, -20.0, 2.2
+        cam.lookat[:] = [lookat_xy[0], lookat_xy[1], 0.35]
+        self.renderer.update_scene(self.d, cam)
+        return self.renderer.render()
+
+    def video(self, qpos: np.ndarray, labels: list[str], title: str, cols: int) -> list[np.ndarray]:
+        n, frames, _ = qpos.shape
+        rows = -(-n // cols)
+        # Smoothed torso xy for the camera, so a fall or a roll does not shake the view.
+        xy = qpos[:, :, self.root : self.root + 2].copy()
+        for t in range(1, frames):
+            xy[:, t] = 0.9 * xy[:, t - 1] + 0.1 * xy[:, t]
+        out = []
+        s = self.size
+        for t in range(frames):
+            sheet = np.zeros((rows * s, cols * s, 3), np.uint8)
+            for k in range(n):
+                r, c = divmod(k, cols)
+                sheet[r * s : (r + 1) * s, c * s : (c + 1) * s] = self.frame(qpos[k, t], xy[k, t])
+            image = Image.fromarray(sheet)
+            draw = ImageDraw.Draw(image)
+            for k, label in enumerate(labels):
+                r, c = divmod(k, cols)
+                draw.text((c * s + 6, r * s + 6), label, fill=(255, 255, 255))
+            draw.text((6, rows * s - 16), f"{title}  t={t * 0.02:4.1f}s", fill=(255, 255, 0))
+            out.append(np.asarray(image))
+        return out
+
+
+# ----------------------------------------------------------------------------- main
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--checkpoint", help="model_*.pt path, or 'latest'")
+    p.add_argument("--run", help="run directory or name ('latest'): its last checkpoint, or see --every")
+    p.add_argument("--every", type=int, help="with --run: every checkpoint whose iteration is a multiple of this")
+    p.add_argument("--agent", choices=["policy", "zero"], default="policy", help="zero: no checkpoint, zero action")
+    p.add_argument("--clips", type=int, default=6, help="attempts shown in the video (grid of 3 per row)")
+    p.add_argument("--num-envs", type=int, default=256, help="attempts rolled out for the success rate")
+    p.add_argument("--seconds", type=float, default=None, help="default: the whole episode (10 s)")
+    p.add_argument("--size", type=int, default=320, help="pixels per clip")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--output-dir", type=Path, help="default: <run>/videos (zero agent: runs/videos)")
+    args = p.parse_args()
+
+    if args.agent == "zero":
+        models: list[Path | None] = [None]
+        out_dir = args.output_dir or Path("runs/videos")
+    else:
+        if args.checkpoint and args.checkpoint != "latest":
+            models = [Path(args.checkpoint)]
+        else:
+            models = checkpoints(run_dir(args.run or "latest"), args.every)
+        out_dir = args.output_dir or models[-1].parent / "videos"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    env_cfg = load_env_cfg(TASK)
+    env_cfg.scene.num_envs = max(args.num_envs, args.clips)
+    env_cfg.seed = args.seed
+    env = ManagerBasedRlEnv(env_cfg, device=args.device)
+    agent_cfg = load_rl_cfg(TASK)
+    wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+    # Stop one step before the time-out, which would reset the env inside the last step.
+    steps = env.max_episode_length - 1
+    if args.seconds is not None:
+        steps = min(steps, round(args.seconds / env.step_dt))
+
+    runner = None
+    if args.agent == "policy":
+        runner = (load_runner_cls(TASK) or MjlabOnPolicyRunner)(wrapped, asdict(agent_cfg), device=args.device)
+    renderer = None
+    # The start side is known after the reset; pick the clips from a first reset.
+    torch.manual_seed(args.seed)
+    wrapped.reset()
+    clips = pick_clips(mdp.start_side(env).cpu(), args.clips)
+
+    for model in models:
+        if runner is not None:
+            runner.load(str(model), load_cfg={"actor": True}, strict=True, map_location=args.device)
+            policy = runner.get_inference_policy(device=args.device)
+            name = model.stem
+        else:
+            zeros = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
+            policy = lambda obs: zeros  # noqa: E731
+            name = "zero_action"
+        qpos, side, first_stand, standing = rollout(env, wrapped, policy, steps, clips, args.seed)
+
+        rates = {"all": standing.float().mean().item()}
+        for code in (mdp.FACE_DOWN, mdp.FACE_UP):
+            started = side == code
+            if started.any():
+                rates[SIDE_NAMES[code]] = standing[started].float().mean().item()
+        stood = first_stand[first_stand.isfinite()]
+        summary = "  ".join(f"{k} {v:.0%}" for k, v in rates.items())
+        timing = f"median time to stand {stood.median():.1f} s" if len(stood) else "never stood"
+        print(f"{name}: standing at the end ({len(standing)} attempts): {summary}; {timing}")
+
+        labels = []
+        for i in clips:
+            t = first_stand[i].item()
+            result = f"stood at {t:.1f}s" if np.isfinite(t) else "did not stand"
+            end = "standing at end" if standing[i] else "down at end"
+            labels.append(f"{SIDE_NAMES[int(side[i])]}: {result}, {end}")
+        renderer = renderer or ClipRenderer(env, args.size)
+        frames = renderer.video(qpos, labels, f"{name}  ({summary})", cols=min(3, len(clips)))
+        path = out_dir / f"getup_{name}.mp4"
+        imageio.mimwrite(path, frames, fps=round(1 / env.step_dt), codec="libx264", quality=7, macro_block_size=1)
+        print(f"  video: {path}")
+    env.close()
+
+
+if __name__ == "__main__":
+    main()
