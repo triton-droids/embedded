@@ -27,7 +27,8 @@ class TaskContractTest(unittest.TestCase):
 
     def test_actor_shares_proprio_terms(self):
         getup_terms = self.getup.observations["actor"].terms
-        self.assertEqual(tuple(getup_terms), PROPRIO_TERMS)
+        self.assertEqual(tuple(getup_terms)[: len(PROPRIO_TERMS)], PROPRIO_TERMS)
+        self.assertEqual(tuple(getup_terms)[len(PROPRIO_TERMS) :], ("assist_beta",))
         for walk in (self.walk, self.nav):
             walk_terms = walk.observations["actor"].terms
             shared = tuple(name for name in walk_terms if name in PROPRIO_TERMS)
@@ -37,14 +38,15 @@ class TaskContractTest(unittest.TestCase):
                 self.assertIs(a.func, b.func, name)
                 self.assertEqual(repr(a.params), repr(b.params), name)
 
-    def test_same_actions_except_scale(self):
+    def test_same_motors_and_target_bounds(self):
+        # Walking: absolute targets around the crouch. Get-up: increments on the current
+        # angles (HoST's beta), clipped to the same absolute bounds.
         walk_action = self.walk.actions["joint_pos"]
         getup_action = self.getup.actions["joint_pos"]
         self.assertEqual(tuple(walk_action.actuator_names), MOTOR_JOINTS)
         self.assertEqual(tuple(getup_action.actuator_names), MOTOR_JOINTS)
-        self.assertTrue(walk_action.use_default_offset and getup_action.use_default_offset)
-        self.assertEqual(walk_action.clip, getup_action.clip)
-        self.assertEqual(tuple(getup_action.scale), MOTOR_JOINTS)
+        self.assertTrue(walk_action.use_default_offset)
+        self.assertEqual(walk_action.clip, getup_action.target_bounds)
 
     def test_same_robot_pose_and_gains(self):
         self.assertEqual(entity_without_model(self.walk), entity_without_model(self.getup))

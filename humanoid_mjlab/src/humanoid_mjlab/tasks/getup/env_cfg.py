@@ -23,6 +23,7 @@ from functools import partial
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs import mdp as envs_mdp
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
@@ -45,7 +46,7 @@ from humanoid_mjlab.tasks.common import (
     foot_contact_sensor,
     motor_joints,
 )
-from humanoid_mjlab.tasks.getup import mdp, start_pool as pool
+from humanoid_mjlab.tasks.getup import assist as aid, mdp, start_pool as pool
 
 # ----------------------------------------------------------------------------- settings
 EPISODE_S = 10.0  # s per attempt; time-out is the only end (no fall termination)
@@ -54,10 +55,11 @@ EPISODE_S = 10.0  # s per attempt; time-out is the only end (no fall termination
 # because rolling over and folding the legs under the body makes limbs meet.
 SELF_COLLISION = True
 
-# Radians per unit action, relative to the crouch (same default pose as walking, so
-# joint_pos observations mean the same thing). Larger than walking's 0.1-0.35: getting
-# up needs large joint moves. Targets are still clipped to the joint limits
-# (joint_target_bounds), and the ankle crank to +-0.5 rad.
+# v1/v2 actions only (assist=False; with assist, actions are beta-scaled increments on
+# the current angles, assist.py): radians per unit action, relative to the crouch (same
+# default pose as walking, so joint_pos observations mean the same thing). Larger than
+# walking's 0.1-0.35: getting up needs large joint moves. Targets are clipped to the
+# joint limits (joint_target_bounds), and the ankle crank to +-0.5 rad, in both modes.
 GETUP_ACTION_SCALE = {
     ".*_hip1_joint": 1.0,
     ".*_hip2_joint": 0.5,
@@ -121,6 +123,13 @@ CROUCH_TILT_COEF = 5.0
 SOFT_JOINT_LIMIT = 0.95
 SELF_COLLISION_WEIGHT = -5.0  # ours, not HoST's: per substep with contact > 10 N (0-4 a step)
 
+# HoST's training aids (assist.py has their settings): pull force on the torso and the
+# beta action bound, relaxed together when the envs being reset ended up high. HoST's
+# threshold is 0.9 m of head height above the feet for a 1.0 m target.
+ASSIST = True
+ASSIST_THRESHOLD = 0.9 * TASK_HEIGHT_TARGET  # m torso above the feet, mean at episode end
+FEET_BODIES = ("left_foot_link", "right_foot_link")
+
 # Metrics: "standing" = only soles on the ground, torso this high and upright.
 STAND_MIN_HEIGHT = 0.55  # m
 STAND_MIN_UPRIGHT = math.cos(math.radians(25.0))  # torso within 25 deg of vertical
@@ -143,8 +152,13 @@ def getup_robot_cfg(self_collision: bool = SELF_COLLISION):
     return cfg
 
 
-def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBasedRlEnvCfg:
-    """start_pool: reset from the resting start pool (training); False: drop reset."""
+def make_getup_env_cfg(
+    play: bool = False, start_pool: bool = True, assist: bool = ASSIST
+) -> ManagerBasedRlEnvCfg:
+    """start_pool: reset from the resting start pool (training); False: drop reset.
+    assist: HoST's pull force and beta-scaled relative actions (assist.py), with beta in
+    the observation; False: v1/v2 actions (absolute, around the crouch), to replay
+    their checkpoints."""
     feet = foot_contact_sensor()
     # Every robot body except the soles, against the ground.
     body_ground = ContactSensorCfg(
@@ -185,8 +199,9 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
 
     # ------------------------------------------------------------------------- observations
     # Actor: the proprioceptive terms shared with walking (common.PROPRIO_TERMS), same
-    # functions and parameters, nothing else. No velocity command (get-up has no goal
-    # input) and no root linear velocity (not measurable on the robot).
+    # functions and parameters, then (assist) beta, the action bound the policy works
+    # under. No velocity command (get-up has no goal input) and no root linear velocity
+    # (not measurable on the robot).
     actor_terms = {
         "base_ang_vel": ObservationTermCfg(func=envs_mdp.base_ang_vel),
         "projected_gravity": ObservationTermCfg(func=velocity_mdp.projected_gravity),
@@ -199,7 +214,10 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
         ),
         "actions": ObservationTermCfg(func=velocity_mdp.last_action),
     }
-    # Critic (training only): also the true root velocity, height and ground contacts.
+    if assist:
+        actor_terms["assist_beta"] = ObservationTermCfg(func=aid.assist_beta)
+    # Critic (training only): also the true root velocity, height and ground contacts,
+    # and (assist) the noise-free beta and the pull force it gets.
     critic_terms = {
         **actor_terms,
         "joint_pos": ObservationTermCfg(
@@ -209,6 +227,9 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
         "root_height": ObservationTermCfg(func=mdp.root_height),
         "ground_contacts": ObservationTermCfg(func=mdp.ground_contacts, params=contact_params),
     }
+    if assist:
+        critic_terms["assist_beta"] = ObservationTermCfg(func=aid.assist_beta, params={"noise": 0.0})
+        critic_terms["pull_force"] = ObservationTermCfg(func=aid.pull_force_fraction)
     observations = {
         "actor": ObservationGroupCfg(
             terms=actor_terms, concatenate_terms=True, enable_corruption=False
@@ -219,15 +240,23 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
     }
 
     # ------------------------------------------------------------------------- actions
-    actions = {
-        "joint_pos": JointPositionActionCfg(
+    if assist:
+        # HoST: target = current angle + beta * action, beta per env (assist.py), then
+        # clipped to the same absolute bounds as v1/v2.
+        joint_action = aid.BetaRelativeJointPositionActionCfg(
+            entity_name="robot",
+            actuator_names=MOTOR_JOINTS,
+            target_bounds=joint_target_bounds(MOTOR_JOINTS),
+        )
+    else:
+        joint_action = JointPositionActionCfg(
             entity_name="robot",
             actuator_names=MOTOR_JOINTS,
             scale=GETUP_ACTION_SCALE.copy(),
             use_default_offset=True,  # target = crouch + scale * action
             clip=joint_target_bounds(MOTOR_JOINTS),
         )
-    }
+    actions = {"joint_pos": joint_action}
 
     # ------------------------------------------------------------------------- resets (events)
     drop_reset = {
@@ -267,6 +296,19 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
         **(pool_reset if start_pool else drop_reset),
         # Domain randomization (friction, masses, pushes, encoder bias) goes here later.
     }
+    curriculum = {}
+    if assist:
+        # HoST's pull force: up on the torso while it is fairly upright, every step.
+        events["pull_force"] = EventTermCfg(
+            func=aid.apply_pull_force,
+            mode="step",
+            params={"body_name": "torso_link", "min_upright": aid.PULL_MIN_UPRIGHT},
+        )
+        # Relax force and beta together when the reset envs ended high (HoST).
+        curriculum["assist"] = CurriculumTermCfg(
+            func=aid.assist_curriculum,
+            params={"feet_bodies": FEET_BODIES, "threshold": ASSIST_THRESHOLD},
+        )
 
     # ------------------------------------------------------------------------- rewards
     # After HoST; see the settings above. Weights are per second.
@@ -278,7 +320,7 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
             func=mdp.task_height_upright,
             weight=TASK_WEIGHT,
             params={
-                "feet_bodies": ("left_foot_link", "right_foot_link"),
+                "feet_bodies": FEET_BODIES,
                 "height_target": TASK_HEIGHT_TARGET,
                 "height_margin": TASK_HEIGHT_MARGIN,
                 "height_value_at_margin": TASK_HEIGHT_VALUE_AT_MARGIN,
@@ -382,7 +424,7 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
         events=events,
         rewards=rewards,
         terminations=terminations,
-        curriculum={},
+        curriculum=curriculum,
         metrics=metrics,
         viewer=ViewerConfig(
             origin_type=ViewerConfig.OriginType.ASSET_BODY,

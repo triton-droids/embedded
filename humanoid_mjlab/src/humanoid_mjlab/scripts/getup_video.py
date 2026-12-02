@@ -35,11 +35,12 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from mjlab.envs import ManagerBasedRlEnv  # noqa: E402
 from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper  # noqa: E402
-from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls  # noqa: E402
+from mjlab.tasks.registry import load_rl_cfg, load_runner_cls  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
 import humanoid_mjlab.tasks  # noqa: E402, F401  (registers the tasks)
-from humanoid_mjlab.tasks.getup import mdp  # noqa: E402
+from humanoid_mjlab.tasks.getup import assist as aid, mdp  # noqa: E402
+from humanoid_mjlab.tasks.getup.env_cfg import make_getup_env_cfg  # noqa: E402
 
 TASK = "Mjlab-Getup-Flat-Humanoid"
 LOG_ROOT = Path("logs/rsl_rl/humanoid_getup")
@@ -70,6 +71,12 @@ def checkpoints(run: Path, every: int | None) -> list[Path]:
         return [models[-1]]
     picked = [m for m in models if _iteration(m) % every == 0]
     return picked if picked[-1] == models[-1] else picked + [models[-1]]
+
+
+def actor_inputs(model: Path) -> int:
+    """Actor input size of a checkpoint: 60 for v1/v2 (absolute actions), 61 with beta."""
+    state = torch.load(model, map_location="cpu", weights_only=False)["actor_state_dict"]
+    return next(v.shape[1] for k, v in state.items() if k.endswith("weight") and v.dim() == 2)
 
 
 # ----------------------------------------------------------------------------- rollout
@@ -164,6 +171,8 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     p.add_argument("--output-dir", type=Path, help="default: <run>/videos (zero agent: runs/videos)")
+    p.add_argument("--beta", type=float, default=aid.BETA_MIN, help="action bound for beta checkpoints (default: the final one)")
+    p.add_argument("--pull-force", type=float, default=0.0, help="N on the torso for beta checkpoints (default: none)")
     args = p.parse_args()
 
     if args.agent == "zero":
@@ -177,10 +186,16 @@ def main() -> None:
         out_dir = args.output_dir or models[-1].parent / "videos"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    env_cfg = load_env_cfg(TASK)
+    # v1/v2 checkpoints (60 actor inputs) need the env without the HoST aids.
+    assist = models[0] is None or actor_inputs(models[0]) == 61
+    env_cfg = make_getup_env_cfg(assist=assist)
+    env_cfg.curriculum = {}  # evaluation: the aids stay where --beta / --pull-force put them
     env_cfg.scene.num_envs = max(args.num_envs, args.clips)
     env_cfg.seed = args.seed
     env = ManagerBasedRlEnv(env_cfg, device=args.device)
+    if assist:
+        aid.set_assist(env, force=args.pull_force, beta=args.beta)
+        print(f"beta {args.beta}, pull force {args.pull_force} N")
     agent_cfg = load_rl_cfg(TASK)
     wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     # Stop one step before the time-out, which would reset the env inside the last step.

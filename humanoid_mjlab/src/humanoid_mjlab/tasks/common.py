@@ -5,7 +5,11 @@ if both were trained against the same interface:
 
 - the same 18 motor joints in the same order (MOTOR_JOINTS),
 - the same robot entity, PD gains and default pose (robot/crouch.py walking_robot_cfg):
-  joint_pos observations and joint position actions are both relative to that pose,
+  joint_pos observations are relative to that pose,
+- joint position actions on the same 18 motors, clipped to the same bounds. Walking
+  actions are targets around the crouch (crouch + scale * action); get-up actions are
+  increments on the current angles (angle + beta * action, beta 0.25 once trained,
+  getup/assist.py), so whatever runs a policy on the robot applies each one its own way,
 - the same physics step and 50 Hz policy rate (PHYSICS_DT, DECIMATION),
 - the same proprioceptive actor terms, in the same order (PROPRIO_TERMS).
 
@@ -36,7 +40,7 @@ MOTOR_JOINTS = (
 # Actor observation terms every task has, in this relative order, with the same
 # functions and parameters (tests/test_task_contract.py checks this). Tasks may add
 # their own terms around them: walking has base_lin_vel before and the velocity
-# command after; get-up has exactly these.
+# command after; get-up has these and then beta (its action bound).
 PROPRIO_TERMS = ("base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions")
 
 FOOT_SITES = ("left_foot", "right_foot")
