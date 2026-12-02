@@ -27,7 +27,11 @@ struct SoccerBTConfig
   double left_foot_y{-0.15};
   double right_foot_y{0.16};
   double foot_switch_y{0.08};
-  double kick_target_x{0.19};
+  // Ball centre ahead of base_footprint at the strike. The current leg model's toe is
+  // 0.108 m ahead and the ball radius 0.10 m, so the ball cannot come closer than about
+  // 0.21 m in front of a foot: 0.19 (kick.py's default) was unreachable and the approach
+  // pushed the ball away. 0.23 is the value the working shoot path (shoot.py) uses.
+  double kick_target_x{0.23};
   double kick_window_x{0.04};
   double kick_window_y{0.035};
   double settle_exit_scale{1.6};
@@ -39,6 +43,15 @@ struct SoccerBTConfig
   double shoot_range_m{2.0};
   double kick_max_ball_speed{0.15};
   double kick_max_pos_std{0.12};
+  // Once the kick zone is engaged, keep it on these wider limits (kick.py keep_ball_speed /
+  // keep_pos_std): close to the feet the estimate gets noisier and a touch moves the ball,
+  // and dropping out then hands the ball to the dribble branch, which pushes it away.
+  double kick_keep_ball_speed{0.30};
+  double kick_keep_pos_std{0.25};
+  // Time constant of the low-pass on the ball position used for line-up and the kick window.
+  // Stepping in place sways the base +-5 cm sideways each step, so the raw estimate in
+  // base_footprint swings across the +-3.5 cm window and the robot never settles. 0 = raw.
+  double kick_filter_s{0.6};
   double kick_bearing_enter_rad{0.12};
   double kick_bearing_exit_rad{0.24};
   double goal_align_tol_rad{0.18};
@@ -72,6 +85,9 @@ struct SoccerBTConfig
   double search_turn_s{5.0};
   double search_wz{0.18};
   double search_head_amp_rad{0.65};
+  // Stand still this long after the in-place turn, then sweep and turn again,
+  // so a ball outside the field of view is eventually found (was: wait forever).
+  double search_idle_s{2.0};
 
   // Localization hold scan
   double hold_head_amp_rad{0.45};
@@ -119,6 +135,24 @@ struct RuntimeContext
   double last_ball_bearing_rad{0.0};
   std::unordered_map<std::string, bool> hysteresis;
   std::string reject_reason;
+  // Why the kick branch did not send a kick on this tick (first failing check in
+  // tree order); cleared at the start of every tick. Diagnostics only.
+  std::string kick_block;
+  // Low-passed ball position for the kick branch (kick_filter_s); reset on leaving it.
+  std::optional<Point2D> kick_ball;
+  double kick_ball_t{0.0};
+
+  const Point2D& kickBall() const
+  {
+    return kick_ball.has_value() ? *kick_ball : *obs.ball_base_xy;
+  }
+
+  void blockKick(const std::string& why)
+  {
+    if (kick_block.empty()) {
+      kick_block = why;
+    }
+  }
 
   void resetIntent()
   {
@@ -146,6 +180,7 @@ struct RuntimeContext
     standing_since.reset();
     hysteresis.clear();
     reject_reason.clear();
+    kick_ball.reset();
   }
 };
 

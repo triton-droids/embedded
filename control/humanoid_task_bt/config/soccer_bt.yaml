@@ -28,3 +28,4 @@ task_bt_node:
     chase_max_speed: 0.22
     search_sweep_s: 2.5
     search_turn_s: 5.0
+    search_idle_s: 2.0   # then sweep + turn again until the ball is found

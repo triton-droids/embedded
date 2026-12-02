@@ -254,6 +254,7 @@ Intent SoccerBehaviorTree::tick(const Observation& obs)
 {
   ctx_->obs = obs;
   ctx_->resetIntent();
+  ctx_->kick_block.clear();
   syncBlackboardInputs();
   if (status_tracker_) {
     status_tracker_->beginTick();
@@ -310,6 +311,7 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"last_ball_bearing_rad", finiteOrNull(c.last_ball_bearing_rad)},
     {"hysteresis", hyst},
     {"reject_reason", c.reject_reason},
+    {"kick_block", c.kick_block},
   };
   j["intent"] = {
     {"vx", in.vx},

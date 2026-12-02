@@ -303,6 +303,7 @@ public:
 
 private:
   std::shared_ptr<RuntimeContext> ctx_;
+  double started_at_{0.0};
 };
 
 }  // namespace humanoid_task_bt

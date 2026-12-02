@@ -69,6 +69,13 @@ public:
     SoccerBTConfig cfg;
     cfg.kick_enabled = declare_parameter<bool>("kick_enabled", cfg.kick_enabled);
     cfg.dribble_enabled = declare_parameter<bool>("dribble_enabled", cfg.dribble_enabled);
+    cfg.kick_target_x = declare_parameter<double>("kick_target_x", cfg.kick_target_x);
+    cfg.kick_window_x = declare_parameter<double>("kick_window_x", cfg.kick_window_x);
+    cfg.kick_window_y = declare_parameter<double>("kick_window_y", cfg.kick_window_y);
+    cfg.kick_filter_s = declare_parameter<double>("kick_filter_s", cfg.kick_filter_s);
+    cfg.kick_keep_ball_speed =
+        declare_parameter<double>("kick_keep_ball_speed", cfg.kick_keep_ball_speed);
+    cfg.kick_keep_pos_std = declare_parameter<double>("kick_keep_pos_std", cfg.kick_keep_pos_std);
     cfg.kick_enter_m = declare_parameter<double>("kick_enter_m", cfg.kick_enter_m);
     cfg.kick_exit_m = declare_parameter<double>("kick_exit_m", cfg.kick_exit_m);
     cfg.shoot_range_m = declare_parameter<double>("shoot_range_m", cfg.shoot_range_m);
@@ -78,6 +85,7 @@ public:
     cfg.chase_max_speed = declare_parameter<double>("chase_max_speed", cfg.chase_max_speed);
     cfg.search_sweep_s = declare_parameter<double>("search_sweep_s", cfg.search_sweep_s);
     cfg.search_turn_s = declare_parameter<double>("search_turn_s", cfg.search_turn_s);
+    cfg.search_idle_s = declare_parameter<double>("search_idle_s", cfg.search_idle_s);
 
     base_frame_ = get_parameter("base_frame").as_string();
     ball_timeout_s_ = get_parameter("ball_status_timeout_s").as_double();
@@ -431,6 +439,7 @@ private:
 
     std::unique_lock<std::mutex> bt_lock(bt_mutex_);
     const Intent intent = bt_->tick(obs);
+    const std::string kick_block = bt_->kickBlock();
     const auto t1 = std::chrono::steady_clock::now();
     const double tick_us =
         std::chrono::duration<double, std::micro>(t1 - t0).count();
@@ -473,7 +482,8 @@ private:
       {"robot_mode", obs.robot_mode},
       {"nav_mode", obs.nav_mode},
       {"ball_state", obs.ball_state},
-      {"tick_us", tick_us}
+      {"tick_us", tick_us},
+      {"kick_block", kick_block}
     };
     const nlohmann::json ages = {
       {"mode_age_s", ageOf(last_mode_rx_, now)},

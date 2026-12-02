@@ -68,7 +68,8 @@
                         high_level="{high_level}" active_node="{active_node}"/>
       </ReactiveSequence>
 
-      <!-- 5. Search state: timed head sweep -> slow in-place turn -> idle wait.
+      <!-- 5. Search state: timed head sweep -> slow in-place turn -> short idle wait, repeated
+           until the ball is found (SearchIdleHold succeeds after search_idle_s).
            In BT.CPP v4, Sequence remembers RUNNING step across ticks and resets on halt/preemption. -->
       <Sequence name="SearchLostBall">
         <SweepHeadLastKnown vx="{out_vx}" wz="{out_wz}"

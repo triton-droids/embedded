@@ -161,7 +161,7 @@ TEST(SoccerBT, KickBackwardChainingFootConventionAndAtomicLock)
   obs.standing = false;
   obs.walk_kicks = 2;
   obs.ball_state = "tracking";
-  obs.ball_base_xy = Point2D{0.19, -0.15};  // robot's right -> URDF 'left_foot'
+  obs.ball_base_xy = Point2D{cfg.kick_target_x, -0.15};  // robot's right -> URDF 'left_foot'
   obs.ball_pos_std = 0.02;
 
   auto intent = bt.tick(obs);
@@ -208,6 +208,7 @@ TEST(SoccerBT, KickBackwardChainingFootConventionAndAtomicLock)
 TEST(SoccerBT, KickFootBearingHysteresisPreventsChattering)
 {
   SoccerBTConfig cfg;
+  cfg.kick_filter_s = 0.0;  // step changes of the raw position: test the bearing band alone
   SoccerBehaviorTree bt(defaultXmlPath(), cfg);
 
   // Start inside kick zone (dist ~ 0.36m) with ball slightly inward of left_foot (-0.15):
@@ -261,7 +262,7 @@ TEST(SoccerBT, KickWindowHoldsZeroToSettleBeforeStriking)
   obs.robot_mode = "stand";
   obs.standing = false;  // still walking / stepping when entering kick window
   obs.ball_state = "tracking";
-  obs.ball_base_xy = Point2D{0.19, -0.15};  // inside InKickWindow for left_foot
+  obs.ball_base_xy = Point2D{cfg.kick_target_x, -0.15};  // inside InKickWindow for left_foot
   obs.ball_pos_std = 0.02;
 
   // Must command HoldZeroForSettle (vx=0, wz=0), NOT fall back to SlowLineUpApproach.
@@ -297,7 +298,7 @@ TEST(SoccerBT, SafetyPreemptsAllStatesAndClearsMemory)
   obs.robot_mode = "stand";
   obs.standing = true;
   obs.ball_state = "tracking";
-  obs.ball_base_xy = Point2D{0.19, 0.16};
+  obs.ball_base_xy = Point2D{cfg.kick_target_x, 0.16};
   obs.ball_pos_std = 0.02;
 
   bt.tick(obs);
@@ -340,7 +341,7 @@ TEST(SoccerBT, LocalOnlyNavModeForbidsGoalKickButAllowsDribble)
   obs.robot_mode = "stand";
   obs.nav_mode = "local_only";
   obs.ball_state = "tracking";
-  obs.ball_base_xy = Point2D{0.19, 0.16};
+  obs.ball_base_xy = Point2D{cfg.kick_target_x, 0.16};
   obs.goal_base_xy = Point2D{1.5, 0.0};
   obs.ball_pos_std = 0.02;
   obs.standing = true;
@@ -348,6 +349,137 @@ TEST(SoccerBT, LocalOnlyNavModeForbidsGoalKickButAllowsDribble)
   auto intent = bt.tick(obs);
   EXPECT_EQ(intent.high_level_state, "dribble");
   EXPECT_TRUE(intent.kick_foot.empty());
+}
+
+TEST(SoccerBT, SearchRepeatsSweepAndTurnAfterIdle)
+{
+  SoccerBTConfig cfg;
+  cfg.search_sweep_s = 1.0;
+  cfg.search_turn_s = 1.0;
+  cfg.search_idle_s = 1.0;
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+
+  Observation obs;
+  obs.robot_mode = "stand";
+  obs.ball_state = "lost";
+  const std::vector<std::pair<double, std::string>> steps = {
+    {0.0, "SweepHeadLastKnown"}, {1.1, "TurnInPlaceSearch"}, {2.2, "SearchIdleHold"},
+    {3.3, "SearchIdleHold"},     // idle elapsed: the search sequence completes ...
+    {3.4, "SweepHeadLastKnown"},  // ... and starts again instead of waiting forever
+    {4.5, "TurnInPlaceSearch"},
+  };
+  for (const auto& [now, node] : steps) {
+    obs.now = now;
+    const auto intent = bt.tick(obs);
+    EXPECT_EQ(intent.high_level_state, "search") << now;
+    EXPECT_EQ(intent.active_node, node) << now;
+  }
+}
+
+TEST(SoccerBT, KickBlockNamesTheFirstFailingCheck)
+{
+  SoccerBTConfig cfg;
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+
+  Observation obs;
+  obs.now = 0.0;
+  obs.robot_mode = "walk";
+  obs.ball_state = "tracking";
+  obs.ball_base_xy = Point2D{cfg.kick_target_x, -0.15};  // inside the left-foot kick window
+  obs.ball_pos_std = 0.02;
+
+  // A goal without trusted localization: the goal check blocks, and says so.
+  obs.nav_mode = "unknown";
+  obs.goal_base_xy = Point2D{1.5, -0.15};
+  bt.tick(obs);
+  EXPECT_EQ(bt.kickBlock(), "goal_needs_nav_navigate_got_unknown");
+
+  // No goal, in the window, but the walking controller does not report standing.
+  obs.now = 0.1;
+  obs.goal_base_xy.reset();
+  obs.nav_mode = "navigate";
+  obs.standing = false;
+  auto intent = bt.tick(obs);
+  EXPECT_EQ(intent.active_node, "HoldZeroForSettle");
+  EXPECT_EQ(bt.kickBlock(), "not_standing");
+
+  obs.now = 0.2;
+  obs.standing = true;
+  bt.tick(obs);
+  EXPECT_EQ(bt.kickBlock(), "settling");
+
+  // Engaged: a ball touched to 0.2 m/s (under kick_keep_ball_speed) keeps the kick branch.
+  obs.now = 0.25;
+  obs.ball_speed = 0.2;
+  intent = bt.tick(obs);
+  EXPECT_EQ(intent.high_level_state, "kick");
+  EXPECT_NE(bt.kickBlock(), "ball_moving");
+
+  // Faster than the keep limit blocks before any geometry check.
+  obs.now = 0.3;
+  obs.ball_speed = 0.5;
+  bt.tick(obs);
+  EXPECT_EQ(bt.kickBlock(), "ball_moving");
+
+  // When the kick is sent the block is empty and exported in the snapshot.
+  obs.ball_speed = 0.0;
+  obs.now = 0.4;
+  bt.tick(obs);
+  obs.now = 0.8;
+  intent = bt.tick(obs);
+  EXPECT_EQ(intent.active_node, "SendKickRequest");
+  EXPECT_EQ(bt.kickBlock(), "");
+  const auto snap = nlohmann::json::parse(bt.exportTreeSnapshotJson());
+  EXPECT_TRUE(snap["memory"].contains("kick_block"));
+
+  // Ball behind the kick point (the gait cannot step back): leave the kick branch.
+  obs.now = 5.0;  // after the kick timeout and cooldown
+  obs.walk_kicks = 1;
+  bt.tick(obs);
+  obs.now = 7.0;
+  obs.ball_base_xy = Point2D{0.05, -0.15};
+  intent = bt.tick(obs);
+  EXPECT_EQ(bt.kickBlock(), "overran_ball");
+  EXPECT_NE(intent.high_level_state, "kick");
+}
+
+TEST(SoccerBT, KickWindowRidesThroughGaitSway)
+{
+  SoccerBTConfig cfg;
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+  Observation obs;
+  obs.robot_mode = "walk";
+  obs.ball_state = "tracking";
+  obs.ball_pos_std = 0.03;
+  obs.standing = false;
+  // Stepping in place: the ball estimate swings +-6 cm sideways at 1 Hz around the
+  // left foot's line, wider than the +-3.5 cm window; the filtered position stays inside.
+  int settle = 0, ticks = 0;
+  for (double t = 0.0; t < 6.0; t += 0.05) {
+    obs.now = t;
+    obs.ball_base_xy = Point2D{cfg.kick_target_x, cfg.left_foot_y + 0.06 * std::sin(2 * M_PI * t)};
+    const auto intent = bt.tick(obs);
+    if (t > 2.0) {
+      ++ticks;
+      settle += intent.active_node == "HoldZeroForSettle";
+    }
+  }
+  EXPECT_EQ(settle, ticks);
+
+  // Raw positions (kick_filter_s = 0) leave the window during the sway.
+  cfg.kick_filter_s = 0.0;
+  SoccerBehaviorTree raw_bt(defaultXmlPath(), cfg);
+  settle = ticks = 0;
+  for (double t = 0.0; t < 6.0; t += 0.05) {
+    obs.now = t;
+    obs.ball_base_xy = Point2D{cfg.kick_target_x, cfg.left_foot_y + 0.06 * std::sin(2 * M_PI * t)};
+    const auto intent = raw_bt.tick(obs);
+    if (t > 2.0) {
+      ++ticks;
+      settle += intent.active_node == "HoldZeroForSettle";
+    }
+  }
+  EXPECT_LT(settle, ticks);
 }
 
 TEST(SoccerBT, XmlContainsTreeNodesModelForGroot2)
@@ -488,7 +620,7 @@ TEST(SoccerBTSnapshot, MemoryAndCfgFields)
   obs.robot_mode = "stand";
   obs.walk_kicks = 2;
   obs.ball_state = "tracking";
-  obs.ball_base_xy = Point2D{0.19, -0.15};
+  obs.ball_base_xy = Point2D{cfg.kick_target_x, -0.15};
   obs.ball_pos_std = 0.02;
   bt.tick(obs);
   obs.now = 0.5;
@@ -537,7 +669,7 @@ TEST(SoccerBTReload, ValidXmlSwapsTreeAndKeepsKickLock)
   obs.robot_mode = "stand";
   obs.standing = true;
   obs.ball_state = "tracking";
-  obs.ball_base_xy = Point2D{0.19, 0.16};
+  obs.ball_base_xy = Point2D{cfg.kick_target_x, 0.16};
   obs.ball_pos_std = 0.02;
   bt.tick(obs);
   obs.now = 0.2;

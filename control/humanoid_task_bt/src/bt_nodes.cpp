@@ -35,7 +35,7 @@ std::pair<double, double> ballDistBearing(const Point2D& ball)
 std::string chooseFoot(RuntimeContext& ctx)
 {
   const auto& cfg = ctx.cfg;
-  const double by = ctx.obs.ball_base_xy->y;
+  const double by = ctx.kickBall().y;
   const std::string on_left = (cfg.left_foot_y > 0.0) ? "left_foot" : "right_foot";
   const std::string on_right = (on_left == "left_foot") ? "right_foot" : "left_foot";
   if (ctx.chosen_foot.empty()) {
@@ -58,7 +58,7 @@ struct FootErrors
 FootErrors computeFootErrors(RuntimeContext& ctx)
 {
   const auto& cfg = ctx.cfg;
-  const auto& ball = *ctx.obs.ball_base_xy;
+  const auto ball = ctx.kickBall();
   const std::string foot = chooseFoot(ctx);
   const double fy = (foot == "left_foot") ? cfg.left_foot_y : cfg.right_foot_y;
   const double dist = std::hypot(ball.x, ball.y);
@@ -309,29 +309,61 @@ BT::NodeStatus CanAttemptKick::tick()
   const auto& obs = ctx_->obs;
   if (!cfg.kick_enabled || !validBall(obs)) {
     ctx_->hysteresis["kick_zone"] = false;
+    ctx_->kick_ball.reset();
     ctx_->standing_since.reset();
+    ctx_->blockKick(cfg.kick_enabled ? "ball_not_tracked" : "kick_disabled");
     return BT::NodeStatus::FAILURE;
   }
-  if (obs.ball_speed > cfg.kick_max_ball_speed || obs.ball_pos_std > cfg.kick_max_pos_std) {
+  const bool engaged = ctx_->hysteresis["kick_zone"];
+  const double max_speed = engaged ? cfg.kick_keep_ball_speed : cfg.kick_max_ball_speed;
+  const double max_std = engaged ? cfg.kick_keep_pos_std : cfg.kick_max_pos_std;
+  if (obs.ball_speed > max_speed || obs.ball_pos_std > max_std) {
     ctx_->hysteresis["kick_zone"] = false;
+    ctx_->kick_ball.reset();
     ctx_->standing_since.reset();
+    ctx_->blockKick(obs.ball_speed > max_speed ? "ball_moving" : "ball_uncertain");
     return BT::NodeStatus::FAILURE;
   }
+  // Low-pass the ball position (see kick_filter_s); a jump larger than any sway restarts it.
+  const Point2D raw = *obs.ball_base_xy;
+  if (!ctx_->kick_ball.has_value() || cfg.kick_filter_s <= 0.0 ||
+      std::hypot(raw.x - ctx_->kick_ball->x, raw.y - ctx_->kick_ball->y) > 0.15) {
+    ctx_->kick_ball = raw;
+  } else {
+    const double dt = std::max(0.0, obs.now - ctx_->kick_ball_t);
+    const double a = dt / (cfg.kick_filter_s + dt);
+    ctx_->kick_ball->x += a * (raw.x - ctx_->kick_ball->x);
+    ctx_->kick_ball->y += a * (raw.y - ctx_->kick_ball->y);
+  }
+  ctx_->kick_ball_t = obs.now;
   const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
   ctx_->last_ball_bearing_rad = bearing;
   if (!ctx_->band("kick_zone", dist, cfg.kick_enter_m, cfg.kick_exit_m)) {
     ctx_->standing_since.reset();
+    ctx_->kick_ball.reset();
+    ctx_->blockKick("outside_kick_zone");
+    return BT::NodeStatus::FAILURE;
+  }
+  if (ctx_->kickBall().x < cfg.kick_target_x - cfg.kick_window_x - 0.05) {
+    // Overran the ball: the gait cannot step back (kick.py does the same); let the
+    // lower branches move the robot and come back with a fresh approach.
+    ctx_->kick_ball.reset();
+    ctx_->hysteresis["kick_zone"] = false;
+    ctx_->standing_since.reset();
+    ctx_->blockKick("overran_ball");
     return BT::NodeStatus::FAILURE;
   }
   if (obs.goal_base_xy.has_value() && obs.goal_base_xy->isFinite()) {
     if (obs.nav_mode != "navigate") {
       ctx_->standing_since.reset();
+      ctx_->blockKick("goal_needs_nav_navigate_got_" + obs.nav_mode);
       return BT::NodeStatus::FAILURE;
     }
     const double goal_dist = std::hypot(obs.goal_base_xy->x - obs.ball_base_xy->x,
                                         obs.goal_base_xy->y - obs.ball_base_xy->y);
     if (goal_dist > cfg.shoot_range_m) {
       ctx_->standing_since.reset();
+      ctx_->blockKick("goal_out_of_range");
       return BT::NodeStatus::FAILURE;
     }
   }
@@ -357,6 +389,9 @@ BT::NodeStatus InKickWindow::tick()
                   std::abs(err.ey) <= cfg.kick_window_y * scale;
   ctx_->hysteresis["kick_window"] = ok;
   setOutput("foot", ctx_->chosen_foot);
+  if (!ok) {
+    ctx_->blockKick(std::abs(err.ex) > cfg.kick_window_x * scale ? "window_x" : "window_y");
+  }
   return ok ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
@@ -375,9 +410,11 @@ BT::NodeStatus IsGoalAligned::tick()
   if (!ctx_->obs.goal_base_xy.has_value() || !ctx_->obs.goal_base_xy->isFinite()) {
     return BT::NodeStatus::SUCCESS;
   }
-  return (std::abs(goalHeadingError(ctx_->obs)) <= ctx_->cfg.goal_align_tol_rad)
-             ? BT::NodeStatus::SUCCESS
-             : BT::NodeStatus::FAILURE;
+  if (std::abs(goalHeadingError(ctx_->obs)) <= ctx_->cfg.goal_align_tol_rad) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  ctx_->blockKick("goal_not_aligned");
+  return BT::NodeStatus::FAILURE;
 }
 
 StandingSettled::StandingSettled(const std::string& name, const BT::NodeConfig& config,
@@ -395,14 +432,17 @@ BT::NodeStatus StandingSettled::tick()
   const auto& obs = ctx_->obs;
   if (!obs.standing) {
     ctx_->standing_since.reset();
+    ctx_->blockKick("not_standing");
     return BT::NodeStatus::FAILURE;
   }
   if (!ctx_->standing_since.has_value()) {
     ctx_->standing_since = obs.now;
   }
-  return ((obs.now - *ctx_->standing_since) >= ctx_->cfg.kick_settle_s)
-             ? BT::NodeStatus::SUCCESS
-             : BT::NodeStatus::FAILURE;
+  if ((obs.now - *ctx_->standing_since) >= ctx_->cfg.kick_settle_s) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  ctx_->blockKick("settling");
+  return BT::NodeStatus::FAILURE;
 }
 
 FootBearingOK::FootBearingOK(const std::string& name, const BT::NodeConfig& config,
@@ -805,6 +845,7 @@ BT::PortsList SearchIdleHold::providedPorts()
 
 BT::NodeStatus SearchIdleHold::onStart()
 {
+  started_at_ = ctx_->obs.now;
   return onRunning();
 }
 
@@ -814,10 +855,16 @@ BT::NodeStatus SearchIdleHold::onRunning()
   setOutput("wz", 0.0);
   setOutput("high_level", std::string("search"));
   setOutput("active_node", name());
-  return BT::NodeStatus::RUNNING;
+  // SUCCESS completes SearchLostBall; the next tick starts it again from the head
+  // sweep, so the robot keeps turning until the ball is back in view.
+  const double elapsed = std::max(0.0, ctx_->obs.now - started_at_);
+  return (elapsed >= ctx_->cfg.search_idle_s) ? BT::NodeStatus::SUCCESS
+                                              : BT::NodeStatus::RUNNING;
 }
 
 void SearchIdleHold::onHalted()
-{}
+{
+  started_at_ = 0.0;
+}
 
 }  // namespace humanoid_task_bt

@@ -41,6 +41,8 @@ public:
   // name, type, status, children) plus obs / memory / intent / key cfg geometry.
   // Pure monitoring: never mutates the tree or the runtime context.
   std::string exportTreeSnapshotJson(double tick_us = 0.0) const;
+  // Why the kick branch did not send a kick on the last tick ("" if it did or never ran).
+  const std::string& kickBlock() const { return ctx_->kick_block; }
 
   // Hot-reload the active tree. The candidate is first instantiated into a
   // temporary BT::Tree and checked against the safety invariants (see
