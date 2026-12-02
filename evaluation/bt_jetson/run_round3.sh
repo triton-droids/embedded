@@ -7,6 +7,8 @@
 #   real    robot role on vcan + camera replay: kick 420 s, shoot 420 s, endurance 900 s
 #   trials  75 s start-up trials, 10 with the default scheduling and 10 with RT=1
 #   lt15    10 more start-up trials with policy_output_lifetime_s:=0.15
+#   probe   20 trials with the idle-feedback-probe CAN backend (set REALPORT_WS)
+#   probe200  10 trials, 0.1 s lifetime, probe at 200 Hz (set REALPORT_WS)
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." || exit 1
 bag="${CAMERA_BAG:-$HOME/bt-verify/camera_bag}"
 R=evaluation/bt_jetson/results
@@ -59,6 +61,29 @@ for part in "${parts[@]}"; do
         trial_line r3_lt15_$i; sleep 5
       done
       echo LT15DONE ;;
+    probe)  # CAN backend with the idle feedback probe (REALPORT_WS=<its workspace>):
+            # 0.1 s lifetime isolates the start-up lockup, then the 0.15 s default
+      export ROS_DOMAIN_ID=188
+      for i in $(seq -w 1 10); do
+        BASELINE_S=0 CPP_DIAG=1 evaluation/bt_jetson/run_real.sh r4_probe_lt10_$i 75 "$bag" kick:=true \
+          policy_output_lifetime_s:=0.1 > /dev/null 2>&1
+        trial_line r4_probe_lt10_$i; sleep 5
+      done
+      for i in $(seq -w 1 10); do
+        BASELINE_S=0 CPP_DIAG=1 evaluation/bt_jetson/run_real.sh r4_probe_lt15_$i 75 "$bag" kick:=true \
+          > /dev/null 2>&1
+        trial_line r4_probe_lt15_$i; sleep 5
+      done
+      echo PROBEDONE ;;
+    probe200)  # as probe, 0.1 s lifetime, probe at the C++ scheduler's 200 Hz
+      export ROS_DOMAIN_ID=188
+      for i in $(seq -w 1 10); do
+        BASELINE_S=0 CPP_DIAG=1 ROBSTRIDE_ARGS='-p feedback_poll_hz:=200.0' \
+          evaluation/bt_jetson/run_real.sh r4_probe200_lt10_$i 75 "$bag" kick:=true \
+          policy_output_lifetime_s:=0.1 > /dev/null 2>&1
+        trial_line r4_probe200_lt10_$i; sleep 5
+      done
+      echo PROBE200DONE ;;
   esac
 done
 echo ALLDONE

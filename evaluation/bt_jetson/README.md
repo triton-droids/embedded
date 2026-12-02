@@ -3,7 +3,7 @@
 被测对象：`sim-experimental-cyclonedds` 分支 `08a62e57` 上的 `humanoid_task_bt`（BehaviorTree.CPP v4 足球行为树），以及它所在的整套系统。
 测试机：Jetson Orin Nano Super 开发套件（`rcli@192.168.1.44`），JetPack 7（L4T R39.2.1），ROS 2 Jazzy，CycloneDDS，功耗模式 MAXN_SUPER，6 核 / 7.3 GB。
 
-报告分三轮：第一轮是原始代码的测试（"结论"到"发现的问题"）；第二轮修了行为树并复测，同时排查实时栈的故障（见[第二轮：修复与复测](#第二轮修复与复测)）；第三轮在装好 `xacro` 和 `python3-can` 后用正式构建复测，并修了策略指令的有效期（见[第三轮：正式构建、指令有效期修复与复测](#第三轮正式构建指令有效期修复与复测)）。改动都在本地分支 `bt-jetson-verify` 上，没有推送。
+报告分四轮：第一轮是原始代码的测试（"结论"到"发现的问题"）；第二轮修了行为树并复测，同时排查实时栈的故障（见[第二轮：修复与复测](#第二轮修复与复测)）；第三轮在装好 `xacro` 和 `python3-can` 后用正式构建复测，并修了策略指令的有效期（见[第三轮：正式构建、指令有效期修复与复测](#第三轮正式构建指令有效期修复与复测)）；第四轮给 real-port 的 CAN 后端加了空闲反馈探测（见[第四轮](#第四轮can-后端空闲反馈探测)）。改动都在本地分支上（本仓库 `bt-jetson-verify`，real-port `robstride-idle-poll`），没有推送。
 
 ## 结论
 
@@ -240,8 +240,44 @@
 注意：表中没标 v15 的真机栈运行和前两组启动试验用的是 0.1 s（当时的默认值）；lt15 组和两组 v15 用的是现在的默认值 0.15 s。0.15 s 下一共 10 次启动 + 420 s + 900 s，没有一次锁死。
 
 ### 还需要你决定的
-1. **启动阶段的反馈空窗**：让 `robstride_can_node` 在电机已使能但没有运动指令时，按 `feedback_poll_hz` 发零增益、零力矩的探测帧（`robstride_codec.hpp` 里已经用同样的帧做测量探测，电机此时本来就是零力矩）。这改的是 real-port 的 CAN 后端，涉及真机安全语义，我没有动。另一个办法是让策略节点在吊架放下之前放宽 20 ms 的对齐要求。
+1. **启动阶段的反馈空窗**：你选择了加空闲探测，结果见[第四轮](#第四轮can-后端空闲反馈探测)。
 2. **有球门时没有定位就不踢**（问题 1）：仍待决定。
+
+## 第四轮：CAN 后端空闲反馈探测
+
+### 改动（real-port 本地分支 `robstride-idle-poll`，未推送）
+`robstride_can_node`（C++）和 `python_can_node`（Python）都改了，两者行为一致：
+- 电机已确认使能、但还没有运动指令时，按 `feedback_poll_hz`（默认 50 Hz）发零增益、零力矩的 MIT 帧，让电机回状态。电机此时没有运动目标，输出不变。
+- 探测**不延长**指令截止时间：没有真正的指令到达，电机照样超时并关闭。
+- 有运动指令后立即停止；使能确认中、固件参数回读中、待关闭、速度模式、归零事务期间都不探测。
+- `/can_timing` 里新增 `idle_feedback_polls` 计数；`feedback_poll_when_idle:=false` 可以关掉。
+- 这两个参数以前就声明了但没用到，文档里写的是"仅为兼容"。`docs/control_watchdogs.md`、`launch/README.md` 和 launch 参数说明都已更新。
+
+验证：
+- `can_backend_diff.py`（Python 和 C++ 两个后端在 vcan 上逐帧对比）：**PASS**，10 个电机的生命周期帧和运动帧完全一致，两边都发了探测帧。
+- `test_control_watchdogs.py` 新增 3 个用例，43 项全过。
+- 整个包的功能测试和改动前一致：唯一失败的 `test_sync_restores_model_pd_and_preserves_polarity` 在原代码上同样失败；lint 类检查（copyright、cpplint、flake8 等）原本就大量不过，和这次改动无关。
+
+### 启动试验（75 s，全栈，用探测版 CAN 后端）
+| 配置 | 锁死 | 启动阶段 | 运行阶段 |
+|---|---|---|---|
+| 0.1 s 有效期，无探测（第三轮） | 3 / 10 | 3 | 0 |
+| 0.1 s，探测 50 Hz | 2 / 10 | 1 | 1 |
+| 0.1 s，探测 200 Hz | 2 / 10 | 1 | 1 |
+| 0.15 s，无探测（第三轮） | 0 / 10 | 0 | 0 |
+| 0.15 s，探测 50 Hz | 1 / 10 | 1 | 0 |
+
+合计启动阶段锁死：无探测 3/20，有探测 3/30。**探测没有明显减少启动锁死**，差别在统计误差内。
+
+### 为什么探测不够：两个不同步的 50 Hz 时钟
+- 策略节点的推理线程按自己的 `monotonic` 时钟 50 Hz 运行；`robstride_can_node` 按另一个 50 Hz 墙钟定时器发布 `joint_states`，时间戳取 10 个电机里最旧的反馈。
+- 策略要求 IMU（200 Hz，最多约 5 ms 旧）和 `joint_states` 的时间戳相差不超过 `max_input_skew_s` = 20 ms，正好是一个周期。两个时钟的相位差加上反馈年龄一旦超过 20 ms，接下来每一拍都会被跳过；两个时钟相对漂移很慢，所以会连续跳很多拍。这也解释了第三轮看到的 tick 间隔总是 20 ms 的整数倍。
+- 探测只解决"完全没有反馈"，解决不了"反馈有了但和 IMU 对不齐"。r4_probe200_lt10_05 是典型例子：使能确认后探测已经在跑，但策略整个使能窗口（约 0.3 s）里一拍都没对齐，ENABLE 的截止时间到了，电机被关闭。
+- 稳态下 cpp_control 以 200 Hz 转发指令，反馈约每 5 ms 刷新一次，所以大多数时候能对齐；启动阶段没有这个条件。
+
+### 建议（需要你决定）
+在策略节点里保存最近约 100 ms 的 IMU 样本，每拍选时间戳最接近 `joint_states` 的那个，而不是总用最新的那个。这样两个输入天然对齐（误差 ≤ 2.5 ms），不再依赖两个时钟的相位。代价是 IMU 观测最多旧 20 ms，但这正是对齐检查本来想要的效果，而新鲜度检查不变。这会改变策略的观测时序，所以我没有动。
+探测本身是正确的修复（参数原本就是为此声明的），可以保留；单靠它解决不了锁死。
 
 ## 复现
 
@@ -262,6 +298,8 @@ ROS_DOMAIN_ID=188 BASELINE_S=0 CPP_DIAG=1 RT_CHRT=1 ROBSTRIDE_ARGS='-p can_rt_en
   evaluation/bt_jetson/run_real.sh rt_01 75 ~/bt-verify/camera_bag kick:=true
 # 第三轮：RT=1 = realtime:=true + can_rt_enabled:=true；有效期可用 policy_output_lifetime_s:=... 覆盖
 evaluation/bt_jetson/run_round3.sh trials lt15
+# 第四轮：探测版 CAN 后端（real-port 分支 robstride-idle-poll 构建在 ~/bt-verify/realport_poll）
+REALPORT_WS=~/bt-verify/realport_poll evaluation/bt_jetson/run_round3.sh probe probe200
 ```
 
 只测行为树（不需要其他节点）：
