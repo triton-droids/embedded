@@ -288,6 +288,13 @@ $MJLAB_PYTHON -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid \
   --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_pool_v1
 ```
 
+Get-up logs to TensorBoard by default. Besides the reward terms (`Episode_Reward/`),
+watch `Episode_Metrics/`: `standing_at_end` is the success rate (standing on the feet
+when the 10 s episode ends), `standing_at_end_face_down` / `_face_up` split it by start
+side, `stood_up` counts episodes that stood at any point, and `time_to_stand` is the
+seconds until the first stand (10 when it never does). A rising reward with a flat
+success rate means the policy found a way to score without standing.
+
 ## Antioch (cloud GPU)
 
 Antioch is not a machine to SSH into: you start a *session* for an Antioch *project* and

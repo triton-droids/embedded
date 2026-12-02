@@ -1,4 +1,4 @@
-"""Get-up MDP pieces: observations for the critic and reward terms.
+"""Get-up MDP pieces: observations for the critic, reward terms and training metrics.
 
 All functions take the env as first argument and return one value per env
 (shape [num_envs]) or, for observations, [num_envs, dim]. env_cfg.py wires them
@@ -7,6 +7,8 @@ into the managers with weights and parameters.
 Heights are the root (torso origin) z. On the flat plane the env origin is at
 z = 0, so root z is the torso height above the floor.
 """
+
+import math
 
 import torch
 
@@ -74,3 +76,67 @@ def body_ground_contact(env, body_sensor: str, min_height: float) -> torch.Tenso
     """
     others = (env.scene[body_sensor].data.found > 0).any(dim=1)
     return (others & (_root_height(env) > min_height)).float()
+
+
+# ----------------------------------------------------------------------------- metrics
+# Logged per episode under Episode_Metrics/ (TensorBoard); no effect on training.
+# Wired in env_cfg.py: standing_at_end (success rate), stood_up (stood at any point)
+# and time_to_stand (this class).
+FACE_DOWN, FACE_UP, OTHER_SIDE = 0, 1, -1
+START_SIDES = {FACE_DOWN: "face_down", FACE_UP: "face_up"}
+
+
+def start_side(env) -> torch.Tensor:
+    """FACE_DOWN when gravity in the root frame points mostly along +X (forward: front
+    on the floor), FACE_UP along -X, else OTHER_SIDE. Same convention as
+    make_getup_start_pool.lying_side."""
+    gravity_x = env.scene["robot"].data.projected_gravity_b[:, 0]
+    side = torch.full_like(gravity_x, OTHER_SIDE, dtype=torch.long)
+    side[gravity_x > 0.7] = FACE_DOWN
+    side[gravity_x < -0.7] = FACE_UP
+    return side
+
+
+class TimeToStand:
+    """Metric: seconds from the episode start until the robot first stands
+    (standing_on_feet), or the elapsed episode time if it never does.
+
+    On each reset it also logs the end-of-episode standing rate per start side,
+    Episode_Metrics/standing_at_end_face_down and ..._face_up: the metrics manager only
+    averages over all envs, so this term writes those two entries itself. Episodes whose
+    first step it did not see (rsl_rl starts the first ones at a random length) or that
+    started on a side are left out of the split.
+    """
+
+    def __init__(self, cfg, env):
+        self._env = env
+        n, device = env.num_envs, env.device
+        self.first_stand_s = torch.full((n,), math.inf, device=device)
+        self.standing = torch.zeros(n, dtype=torch.bool, device=device)
+        self.side = torch.full((n,), OTHER_SIDE, dtype=torch.long, device=device)
+
+    def __call__(
+        self, env, feet_sensor: str, body_sensor: str, min_height: float, min_upright: float
+    ) -> torch.Tensor:
+        self.standing = standing_on_feet(
+            env, feet_sensor, body_sensor, min_height, min_upright
+        ).bool()
+        first_step = env.episode_length_buf == 1
+        self.side = torch.where(first_step, start_side(env), self.side)
+        elapsed = env.episode_length_buf.float() * env.step_dt
+        first_stand = self.standing & torch.isinf(self.first_stand_s)
+        self.first_stand_s = torch.where(first_stand, elapsed, self.first_stand_s)
+        return torch.minimum(self.first_stand_s, elapsed)
+
+    def reset(self, env_ids=None) -> None:
+        if env_ids is None:
+            env_ids = slice(None)
+        log = self._env.extras.setdefault("log", {})
+        side, standing = self.side[env_ids], self.standing[env_ids]
+        for code, name in START_SIDES.items():
+            started = side == code
+            if started.any():
+                log[f"Episode_Metrics/standing_at_end_{name}"] = standing[started].float().mean()
+        self.first_stand_s[env_ids] = math.inf
+        self.standing[env_ids] = False
+        self.side[env_ids] = OTHER_SIDE

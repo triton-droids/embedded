@@ -4,6 +4,8 @@ Starts from the walking PPO values (mjlab's G1 settings). Differences:
 - init_std 0.5 instead of 1.0: with GETUP_ACTION_SCALE up to 1 rad per unit, std 1.0
   would add up to +-1 rad of random target per step and throw the robot around.
 - max_iterations 10000: getting up is a longer-horizon task than walking.
+- logger "tensorboard" (mjlab's default is wandb, which needs an account and login);
+  pass --agent.logger wandb to use it.
 """
 
 from mjlab.rl import (
@@ -46,6 +48,7 @@ def make_getup_rl_cfg() -> RslRlOnPolicyRunnerCfg:
             max_grad_norm=1.0,
         ),
         experiment_name="humanoid_getup",
+        logger="tensorboard",
         save_interval=50,
         num_steps_per_env=24,
         max_iterations=10_000,

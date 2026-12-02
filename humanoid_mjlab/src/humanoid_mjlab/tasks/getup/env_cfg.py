@@ -22,6 +22,7 @@ from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs import mdp as envs_mdp
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -100,8 +101,11 @@ STAND_MIN_UPRIGHT = math.cos(math.radians(25.0))  # torso within 25 deg of verti
 RISEN_HEIGHT = 0.45  # m, above this a non-foot ground contact counts as falling again
 
 # Solver: lying on the floor gives many more contacts than walking. With walking's
-# 20 line-search iterations MuJoCo Warp warned "linesearch iterations limit reached".
-SOLVER_ITERATIONS = 10
+# 20 line-search iterations MuJoCo Warp warned "linesearch iterations limit reached";
+# with 10 solver iterations it warned "solver iterations limit reached" while 4096
+# robots fell at once (start pool generation, 2026-12-01). Contact forces from an
+# unconverged solve are inexact, and a policy can learn to exploit them.
+SOLVER_ITERATIONS = 20
 SOLVER_LS_ITERATIONS = 50
 
 
@@ -145,6 +149,12 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
             )
         )
     contact_params = {"feet_sensor": feet.name, "body_sensor": body_ground.name}
+    # "Standing": only soles on the floor, torso high and upright (reward and metrics).
+    stand_params = {
+        **contact_params,
+        "min_height": STAND_MIN_HEIGHT,
+        "min_upright": STAND_MIN_UPRIGHT,
+    }
 
     # ------------------------------------------------------------------------- observations
     # Actor: the proprioceptive terms shared with walking (common.PROPRIO_TERMS), same
@@ -242,13 +252,7 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
         ),
         "upright": RewardTermCfg(func=mdp.upright, weight=1.0),
         "standing_on_feet": RewardTermCfg(
-            func=mdp.standing_on_feet,
-            weight=2.0,
-            params={
-                **contact_params,
-                "min_height": STAND_MIN_HEIGHT,
-                "min_upright": STAND_MIN_UPRIGHT,
-            },
+            func=mdp.standing_on_feet, weight=2.0, params=stand_params
         ),
         "body_ground_contact": RewardTermCfg(
             func=mdp.body_ground_contact,
@@ -280,6 +284,18 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
         "nan": TerminationTermCfg(func=envs_mdp.nan_detection),
     }
 
+    # ------------------------------------------------------------------------- metrics
+    # Logged per episode (TensorBoard Episode_Metrics/), not rewarded. "Standing" is the
+    # standing_on_feet reward's test. time_to_stand also logs standing_at_end_face_down
+    # and standing_at_end_face_up (success rate by start side).
+    metrics = {
+        "standing_at_end": MetricsTermCfg(
+            func=mdp.standing_on_feet, params=stand_params, reduce="last"
+        ),
+        "stood_up": MetricsTermCfg(func=mdp.standing_on_feet, params=stand_params, reduce="max"),
+        "time_to_stand": MetricsTermCfg(func=mdp.TimeToStand, params=stand_params, reduce="last"),
+    }
+
     cfg = ManagerBasedRlEnvCfg(
         scene=SceneCfg(
             terrain=TerrainEntityCfg(terrain_type="plane"),
@@ -295,6 +311,7 @@ def make_getup_env_cfg(play: bool = False, start_pool: bool = True) -> ManagerBa
         rewards=rewards,
         terminations=terminations,
         curriculum={},
+        metrics=metrics,
         viewer=ViewerConfig(
             origin_type=ViewerConfig.OriginType.ASSET_BODY,
             entity_name="robot",
