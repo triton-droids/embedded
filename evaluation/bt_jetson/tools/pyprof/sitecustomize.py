@@ -18,6 +18,17 @@ Every 10 s and at exit it writes <BT_PROFILE_DIR>/<name>-<pid>.folded
 (collapsed stacks, microseconds of on-CPU samples) and <name>-<pid>.json:
 process CPU, CPU per OS thread from /proc (names such as dds.recv or cuda
 threads included), and the on-CPU sample time on Python threads.
+Each dump also appends a snapshot {t, threads: {name: cpu seconds}} to
+<name>-<pid>.threads.jsonl; the difference of two snapshots is each thread's
+CPU rate over that window (unaffected by the GIL bias of the sampler).
+BT_PROFILE_SAMPLE=0 keeps only these snapshots (1 s loop, no stack sampling).
+
+BT_TIME_FUNCS=module:qualname,...: those functions are wrapped when their module
+is imported; every call adds its thread CPU time (time.thread_time) and wall
+time, inclusive of what it calls. Written with each dump to <name>-<pid>.funcs.json
+as {function: {calls, cpu_s, wall_s, threads}}. (cProfile cannot be used per
+thread on Python 3.12: it profiles the whole interpreter through sys.monitoring.)
+
 No ptrace, no extra package. Remove PROFILE=1 to run without it.
 """
 import os
@@ -51,7 +62,8 @@ def _start():
     import threading
     import time
 
-    interval = float(os.environ.get('BT_PROFILE_INTERVAL_S', '0.005'))
+    sampling = os.environ.get('BT_PROFILE_SAMPLE', '1') != '0'
+    interval = float(os.environ.get('BT_PROFILE_INTERVAL_S', '0.005')) if sampling else 1.0
     os.makedirs(out_dir, exist_ok=True)
     base = os.path.join(out_dir, f'{prog}-{os.getpid()}')
     stacks = {}
@@ -82,9 +94,11 @@ def _start():
 
     def sample():
         now = time.monotonic()
-        frames = sys._current_frames()
         for thread in threading.enumerate():
             names[thread.ident] = (thread.name, thread.native_id)
+        if not sampling:
+            return
+        frames = sys._current_frames()
         for ident, frame in frames.items():
             if ident == me:
                 continue
@@ -114,7 +128,7 @@ def _start():
                 _state, comm, cpu = task_stat(tid)
             except (OSError, ValueError, IndexError):
                 continue
-            label = py_names.get(int(tid), f'{comm}[{tid}]')
+            label = f'{py_names[int(tid)]}[{tid}]' if int(tid) in py_names else f'{comm}[{tid}]'
             totals[label] = round(cpu, 2)
         return dict(sorted(totals.items(), key=lambda kv: -kv[1]))
 
@@ -134,6 +148,10 @@ def _start():
                 'interval_s': interval}
         with open(base + '.json', 'w') as f:
             json.dump(info, f)
+        dump_funcs()
+        with open(base + '.threads.jsonl', 'a') as f:
+            f.write(json.dumps({'t': round(wall, 2), 'process_cpu_s': info['process_cpu_s'],
+                                'threads': info['os_threads_cpu_s']}) + '\n')
 
     def run():
         nonlocal me
@@ -149,8 +167,74 @@ def _start():
             except Exception:
                 pass
 
+    timed = {}
+    specs = [f.strip() for f in os.environ.get('BT_TIME_FUNCS', '').split(',') if f.strip()]
+    if specs:
+        import functools
+        import importlib.abc
+        by_module = {}
+        for spec in specs:
+            module, qualname = spec.split(':', 1)
+            by_module.setdefault(module, []).append(qualname)
+
+        def wrap(owner, attr, label):
+            fn = getattr(owner, attr)
+            stats = timed.setdefault(label, {'calls': 0, 'cpu_s': 0.0, 'wall_s': 0.0, 'threads': set()})
+
+            @functools.wraps(fn)
+            def timed_fn(*a, **kw):
+                c0, w0 = time.thread_time(), time.perf_counter()
+                try:
+                    return fn(*a, **kw)
+                finally:
+                    stats['cpu_s'] += time.thread_time() - c0
+                    stats['wall_s'] += time.perf_counter() - w0
+                    stats['calls'] += 1
+                    stats['threads'].add(threading.current_thread().name)
+            if isinstance(owner, type) and isinstance(owner.__dict__.get(attr), staticmethod):
+                timed_fn = staticmethod(timed_fn)
+            setattr(owner, attr, timed_fn)
+
+        def patch(module):
+            for qualname in by_module.get(module.__name__, []):
+                try:
+                    owner, parts = module, qualname.split('.')
+                    for part in parts[:-1]:
+                        owner = getattr(owner, part)
+                    wrap(owner, parts[-1], f'{module.__name__.rsplit(".", 1)[-1]}:{qualname}')
+                except AttributeError:
+                    pass
+
+        class _PatchFinder(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path, target=None):
+                if fullname not in by_module:
+                    return None
+                sys.meta_path.remove(self)
+                try:
+                    spec = importlib.util.find_spec(fullname)
+                finally:
+                    sys.meta_path.insert(0, self)
+                if spec is None or spec.loader is None:
+                    return None
+                exec_module = spec.loader.exec_module
+
+                def exec_and_patch(module):
+                    exec_module(module)
+                    patch(module)
+                spec.loader.exec_module = exec_and_patch
+                return spec
+        import importlib.util
+        sys.meta_path.insert(0, _PatchFinder())
+
+    def dump_funcs():
+        if not timed:
+            return
+        with open(base + '.funcs.json', 'w') as f:
+            json.dump({k: {'calls': v['calls'], 'cpu_s': round(v['cpu_s'], 4), 'wall_s': round(v['wall_s'], 4),
+                           'threads': sorted(v['threads'])} for k, v in timed.items()}, f, indent=1)
+
     threading.Thread(target=run, name='bt_profiler', daemon=True).start()
-    atexit.register(lambda: (dump() if stacks else None))
+    atexit.register(lambda: (dump() if (stacks or not sampling) else None))
 
 
 _chain_system_sitecustomize()

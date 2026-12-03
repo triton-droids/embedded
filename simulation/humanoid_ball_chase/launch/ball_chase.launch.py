@@ -8,7 +8,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition, UnlessCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node, SetParameter
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.parameter_descriptions import ParameterValue
@@ -143,8 +143,13 @@ def generate_launch_description():
                               description='With use_bt:=true bt_web:=true: HTTP port for bt_web_monitor'),
         DeclareLaunchArgument('bt_head_search', default_value='true', choices=['true', 'false'],
                               description='With use_bt:=true: sweep /head/servo_target_rad while ball is lost'),
+        DeclareLaunchArgument('blas_threads',
+                              default_value=EnvironmentVariable('OPENBLAS_NUM_THREADS', default_value='1'),
+                              description='OPENBLAS_NUM_THREADS for every node (see sim.launch.py); '
+                                          'default 1, or the caller\'s OPENBLAS_NUM_THREADS'),
         SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
         SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1'),
+        SetEnvironmentVariable('OPENBLAS_NUM_THREADS', arg('blas_threads')),
         SetParameter(name='use_sim_time', value=ParameterValue(arg('sim_time'), value_type=bool)),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(PathJoinSubstitution([
             FindPackageShare('humanoid_sim'), 'launch', 'sim.launch.py'])), launch_arguments={

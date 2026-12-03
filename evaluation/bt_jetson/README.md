@@ -392,6 +392,37 @@
 - 10 次启动试验（r13_ev，确认使能的操作员）：10/10 第一次使能就确认成功，无 CAN 指令超时、无 JointState 超时。关机时 safety_node 和策略节点不再以 exit code 1 退出（之前会）；`safety_diagnostics_node` 和 `motor_web_node` 关机时仍以 exit code 1 退出，和改动前一样。
 - 视觉节点几乎没变。单独测（`/tmp/trt_bench.py` 同样的方法，300 次）：阻塞等待让每次推理的 CPU 从 6.59 ms 降到 5.95 ms，预处理从 2.56 ms 降到 1.98 ms，合计约 1.2 ms/帧，30 Hz 下约 4% 单核。剩下约 4 ms 是 TensorRT 的 Python 入队和拷贝。整个推理每帧约 6 ms，只占约 18% 单核，而视觉节点总共约 140%，大头在别处，需要单独剖析（深度图解码、世界模型、4 线程执行器收图像）。
 
+## 第九轮：视觉节点剖析
+
+### 工具（`tools/pyprof`，都在 `run_real.sh PROFILE=1` 下）
+- 每 10 s 把各 OS 线程的 CPU 累计值（能对上的用 Python 线程名）追加到 `<进程>.threads.jsonl`；`tools/thread_report.py` 取一段稳定窗口算每个线程的 CPU 占用。这部分来自 `/proc`，不受 GIL 采样偏差影响。`BT_PROFILE_SAMPLE=0` 关掉栈采样，只保留这部分。
+- `BT_TIME_FUNCS=module:qualname,...`：模块导入时包装指定函数，每次调用记录本线程 CPU（`time.thread_time`）和墙钟时间（含被调用函数）。Python 3.12 的 cProfile 通过 `sys.monitoring` 作用于整个解释器，不能只剖析一个线程，所以没用它。
+
+### 结果（r14_vis_01，40–140 s 窗口）
+| 线程 | CPU（单核%） |
+|---|---|
+| **一个没有 Python 名字的原生线程** | **87.7%** |
+| 推理线程（`_inference_loop`） | 33.1%：每帧 12.6 ms CPU，其中 TensorRT 推理（含预处理）6.7 ms，检测后处理约 3.4 ms，世界模型 0.7 ms，TF 0.4 ms，解码 0.5 ms |
+| 主线程（执行器） | 14.0% |
+| 4 个执行器工作线程（收图像、`message_filters`、TF、20 Hz 控制定时器） | 合计约 8% |
+
+这个原生线程是 numpy 的 OpenBLAS 线程池：`import numpy` 会建 5 个工作线程（6 核减 1），BLAS 调用之后工作线程会忙等一段时间。视觉节点里某个够大的矩阵运算每帧唤醒它，于是它几乎一直占着一个核。`sim.launch.py` 早就给 `wbc_control_node` 和 `walking_controller` 设了 `OPENBLAS_NUM_THREADS=1`，其他节点没有。
+
+### 修复
+`sim.launch.py` 和 `ball_chase.launch.py` 新增 `blas_threads` 参数，给所有节点设 `OPENBLAS_NUM_THREADS`；默认 1，调用方环境里已经设了 `OPENBLAS_NUM_THREADS` 时用调用方的值。
+
+| | 第八轮之后（r13_hot_02） | 加 `OPENBLAS_NUM_THREADS=1`（r15_blas_launch，经 launch 设置） |
+|---|---|---|
+| ball_chase_vision | 142.5% | **67.9%** |
+| 整板 CPU 平均 / p95 | 56.4% / 65.3% | **50.6% / 53.0%** |
+| **最忙核 p95** | **100%** | **59%** |
+| 策略节拍间隔最大 | 59 ms | **41 ms** |
+| 功耗 | 7.5 W | **6.8 W** |
+| 每秒处理帧数 | 27 | 27 |
+
+- 推理线程每帧 CPU 从 12.6 ms 升到 14.3 ms（原来 BLAS 线程分担了一点），每帧墙钟时间基本不变，检测帧率不变。
+- 策略、mode_manager、safety_node 的占比各高了 2–4 个百分点；整板负载降低后 CPU 降频（功耗 7.5 → 6.8 W），同样的工作量折算成的百分比会变高，应该是这个原因，而不是代码变慢。
+
 ## 复现
 
 Jetson 上的工作区是 `~/bt-verify/sim`（本分支源码）和 `~/bt-verify/realport`（`real-port-from-sim` 的 `motor_control_hybrid`，关闭了 ENCOS 后端），相机录制在 `~/bt-verify/camera_bag`。

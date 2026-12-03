@@ -687,6 +687,10 @@ def generate_launch_description():
         ('role', 'all', 'all; sim / robot, or sim_control / perception, to split across two hosts'),
         ('gil_switch_interval_s', '0.0', 'mujoco_sim Python GIL switch interval; 0 keeps the default 5 ms'),
         ('ros_domain_id', EnvironmentVariable('ROS_DOMAIN_ID', default_value='0'), 'ROS domain'),
+        ('blas_threads', EnvironmentVariable('OPENBLAS_NUM_THREADS', default_value='1'),
+         'OPENBLAS_NUM_THREADS for every node: numpy\'s OpenBLAS otherwise starts one worker per '
+         'core, and after a BLAS call a worker spins; in ball_chase_vision one kept a core ~88% busy '
+         '(evaluation/bt_jetson round 9). Default 1, or the caller\'s OPENBLAS_NUM_THREADS'),
         ('web_port', '8080', 'Read-only motor Web monitor port'),
         ('collection_output_dir', '', 'Opt-in: save one bounded headless IMU episode here'),
         ('collection_seed', '1', 'Collection perturbation and sensor noise seed'),
@@ -712,6 +716,7 @@ def generate_launch_description():
         + [
             SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
             SetEnvironmentVariable('ROS_LOCALHOST_ONLY', arg('localhost_only')),
+            SetEnvironmentVariable('OPENBLAS_NUM_THREADS', arg('blas_threads')),
             SetEnvironmentVariable('RMW_FASTRTPS_PUBLICATION_MODE', arg('dds_publication_mode')),
             # Every node of this launch, including included launches and the
             # stack started after the simulator reports ready.
