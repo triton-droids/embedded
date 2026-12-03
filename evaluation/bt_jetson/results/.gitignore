@@ -5,3 +5,9 @@
 !*/*/load.json
 !*/*/meta.txt
 !*/*/sched.txt
+# Start-up traces analysed in the report (the rest stay local, ~0.3 MB each).
+!real/r6_trace_09/startup_trace.csv
+!real/r6_trace_14/startup_trace.csv
+!real/r7_fakert_05/startup_trace.csv
+!real/r8_info_03/startup_trace.csv
+!real/r8_info_10/startup_trace.csv

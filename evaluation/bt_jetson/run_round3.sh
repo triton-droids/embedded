@@ -9,6 +9,7 @@
 #   lt15    10 more start-up trials with policy_output_lifetime_s:=0.15
 #   probe   20 trials with the idle-feedback-probe CAN backend (set REALPORT_WS)
 #   probe200  10 trials, 0.1 s lifetime, probe at 200 Hz (set REALPORT_WS)
+#   lock    30 trials with the policy phase-locked to /joint_states
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." || exit 1
 bag="${CAMERA_BAG:-$HOME/bt-verify/camera_bag}"
 R=evaluation/bt_jetson/results
@@ -84,6 +85,27 @@ for part in "${parts[@]}"; do
         trial_line r4_probe200_lt10_$i; sleep 5
       done
       echo PROBE200DONE ;;
+    lock)  # the policy phase-locked to /joint_states (on by default for real time)
+      export ROS_DOMAIN_ID=188
+      for i in $(seq -w 1 10); do   # 0.1 s lifetime, original CAN backend
+        BASELINE_S=0 CPP_DIAG=1 REALPORT_WS="$HOME/bt-verify/realport" \
+          evaluation/bt_jetson/run_real.sh r5_lock_lt10_$i 75 "$bag" kick:=true \
+          policy_output_lifetime_s:=0.1 > /dev/null 2>&1
+        trial_line r5_lock_lt10_$i; sleep 5
+      done
+      for i in $(seq -w 1 10); do   # 0.1 s lifetime, CAN backend with the 200 Hz idle probe
+        BASELINE_S=0 CPP_DIAG=1 REALPORT_WS="$HOME/bt-verify/realport_poll" \
+          ROBSTRIDE_ARGS='-p feedback_poll_hz:=200.0' \
+          evaluation/bt_jetson/run_real.sh r5_lock_probe200_lt10_$i 75 "$bag" kick:=true \
+          policy_output_lifetime_s:=0.1 > /dev/null 2>&1
+        trial_line r5_lock_probe200_lt10_$i; sleep 5
+      done
+      for i in $(seq -w 1 10); do   # defaults: 0.15 s lifetime, original CAN backend
+        BASELINE_S=0 CPP_DIAG=1 REALPORT_WS="$HOME/bt-verify/realport" \
+          evaluation/bt_jetson/run_real.sh r5_lock_lt15_$i 75 "$bag" kick:=true > /dev/null 2>&1
+        trial_line r5_lock_lt15_$i; sleep 5
+      done
+      echo LOCKDONE ;;
   esac
 done
 echo ALLDONE

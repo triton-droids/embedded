@@ -102,7 +102,9 @@ if [[ "${PIN:-0}" == 1 ]]; then
 fi
 # RT_CHRT=1 (first experiment): SCHED_FIFO applied from outside to every thread:
 # policy 30, C++ scheduler 25. RT=1 and RT_CHRT=1 both give the emulated motors 35.
-if [[ "${RT:-0}" == 1 || "${RT_CHRT:-0}" == 1 ]]; then
+# FAKE_RT=1: only the emulated motors at 35 (motor firmware does not share the host
+# CPU), the stack itself keeps its default scheduling.
+if [[ "${RT:-0}" == 1 || "${RT_CHRT:-0}" == 1 || "${FAKE_RT:-0}" == 1 ]]; then
   (
     for _ in $(seq 40); do
       for p in $(pgrep -f "tracking_policy_node|cpp_control_node|fake_motors_runner"); do
@@ -130,6 +132,9 @@ teg_pid=$!
 "$pidstat_bin" -u -r -h -l 2 > "$out/pidstat.log" 2>&1 &
 pid_pid=$!
 
+# TRACE=1: per-message timing of joint_states / IMU / motor commands for the first 25 s.
+[[ "${TRACE:-0}" == 1 ]] && start trace python3 "$tools/startup_trace.py" --ros-args \
+  -p duration_s:=25.0 -p out:="$out/startup_trace.csv"
 # Operator: ENABLE all motors through the control service, then release the gantry.
 start operator python3 "$tools/test_operator.py"   # not operator.py: it would shadow the stdlib module
 

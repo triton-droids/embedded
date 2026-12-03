@@ -188,10 +188,14 @@ class Monitor(Node):
                 return [round(v.get(k), 2) if isinstance(v.get(k), (int, float)) else None
                         for k in ('mean', 'p99', 'max')]
             # [t, state, fault, iterations, inference_ms mean/p99/max (last 60 s),
-            #  tick_interval_ms mean/p99/max, callback overruns > 20 ms]
+            #  tick_interval_ms mean/p99/max, callback overruns > 20 ms,
+            #  skew_skips, joint phase error ms (None when the node lacks them)]
+            phase = st.get('joint_phase_error_ms')
             self.policy_series.append([self.t(), st.get('state'), st.get('fault'),
                                        st.get('iterations'), stat('inference_ms'),
-                                       stat('tick_interval_ms'), st.get('callback_overruns_20ms')])
+                                       stat('tick_interval_ms'), st.get('callback_overruns_20ms'),
+                                       st.get('skew_skips'),
+                                       round(phase, 2) if isinstance(phase, (int, float)) else None])
 
     def on_kick(self, msg):
         self.bt_kick_requests += 1

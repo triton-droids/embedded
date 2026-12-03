@@ -3,7 +3,7 @@
 被测对象：`sim-experimental-cyclonedds` 分支 `08a62e57` 上的 `humanoid_task_bt`（BehaviorTree.CPP v4 足球行为树），以及它所在的整套系统。
 测试机：Jetson Orin Nano Super 开发套件（`rcli@192.168.1.44`），JetPack 7（L4T R39.2.1），ROS 2 Jazzy，CycloneDDS，功耗模式 MAXN_SUPER，6 核 / 7.3 GB。
 
-报告分四轮：第一轮是原始代码的测试（"结论"到"发现的问题"）；第二轮修了行为树并复测，同时排查实时栈的故障（见[第二轮：修复与复测](#第二轮修复与复测)）；第三轮在装好 `xacro` 和 `python3-can` 后用正式构建复测，并修了策略指令的有效期（见[第三轮：正式构建、指令有效期修复与复测](#第三轮正式构建指令有效期修复与复测)）；第四轮给 real-port 的 CAN 后端加了空闲反馈探测（见[第四轮](#第四轮can-后端空闲反馈探测)）。改动都在本地分支上（本仓库 `bt-jetson-verify`，real-port `robstride-idle-poll`），没有推送。
+报告分五轮：第一轮是原始代码的测试（"结论"到"发现的问题"）；第二轮修了行为树并复测，同时排查实时栈的故障（见[第二轮：修复与复测](#第二轮修复与复测)）；第三轮在装好 `xacro` 和 `python3-can` 后用正式构建复测，并修了策略指令的有效期（见[第三轮：正式构建、指令有效期修复与复测](#第三轮正式构建指令有效期修复与复测)）；第四轮给 real-port 的 CAN 后端加了空闲反馈探测（见[第四轮](#第四轮can-后端空闲反馈探测)）；第五轮加了策略锁相，并查清了启动锁死的根因（见[第五轮](#第五轮锁相实时调度与启动锁死的根因)）。改动都在本地分支上（本仓库 `bt-jetson-verify`，real-port `robstride-idle-poll`），没有推送。
 
 ## 结论
 
@@ -279,6 +279,46 @@
 在策略节点里保存最近约 100 ms 的 IMU 样本，每拍选时间戳最接近 `joint_states` 的那个，而不是总用最新的那个。这样两个输入天然对齐（误差 ≤ 2.5 ms），不再依赖两个时钟的相位。代价是 IMU 观测最多旧 20 ms，但这正是对齐检查本来想要的效果，而新鲜度检查不变。这会改变策略的观测时序，所以我没有动。
 探测本身是正确的修复（参数原本就是为此声明的），可以保留；单靠它解决不了锁死。
 
+## 第五轮：锁相、实时调度与启动锁死的根因
+
+### 改动
+| 文件 | 改动 |
+|---|---|
+| `control/motor_control_hybrid/.../tracking_policy_node.py` | 新参数 `joint_phase_lock`（节点默认关）、`joint_phase_offset_s`（2 ms）、`joint_phase_max_step_s`（2 ms）：把策略的 50 Hz 节拍锁到 `/joint_states` 的到达相位上，每拍最多挪 2 ms，节拍仍是 50 Hz。`/policy/status` 新增 `skew_skips` 和 `joint_phase_error_ms` |
+| `simulation/humanoid_sim/launch/sim.launch.py` | `policy_joint_phase_lock`（auto：实时打开，仿真时间关闭；仿真里 `joint_states` 是 200 Hz，没有可锁的相位） |
+| `evaluation/bt_jetson/tools/test_operator.py` | 改成真实操作员的流程：等策略标定完成（系统起来了）再使能；跟踪 `/control_core/abstract_command_status`，使能确认后再等 3 s 放吊架；使能失败就重试。`wait_for_ready:=false verify_enable:=false` 恢复前几轮的行为 |
+| `evaluation/bt_jetson/tools/startup_trace.py`、`run_real.sh` | `TRACE=1` 记录启动后 25 s 内每条 `joint_states`、IMU、电机指令（含 `valid_until` 剩余时间）、策略指令、策略状态和 cpp_control 使能阶段的时序；`FAKE_RT=1` 只给模拟电机实时优先级 |
+
+### 锁相的效果
+60 s 对比：不锁相跳过 586 拍、最大间隔 120 ms；锁相后 66 拍、最大间隔 63 ms。
+
+| 配置（每组 10 次，75 s） | 锁死 | 启动阶段 | 运行阶段 |
+|---|---|---|---|
+| 0.1 s 有效期，锁相 | 1 | 1 | 0 |
+| 0.1 s，锁相 + 200 Hz 空闲探测 | 1 | 1 | 0 |
+| 0.15 s，锁相（新默认） | 1 | 1 | 0 |
+| 0.15 s，锁相，模拟电机实时优先级 | 1 | 1 | 0 |
+| **0.15 s，锁相，`realtime:=true`** | **0** | 0 | 0 |
+| **0.15 s，锁相，改进后的操作员流程** | **0 / 20** | 0 | 0 |
+
+- 锁相之后，进入运行阶段的试验没有再出现运行中锁死（之前 0.1 s 下常见），最大 tick 间隔从 100–120 ms 降到约 60 ms。
+- 默认调度下仍有极少数运行阶段的单次推理卡顿（r6_trace_14：一次 ONNX 推理 58 ms，正常 0.6 ms），这是 CPU 抢占；`realtime:=true` 下单次推理最长 2–3.4 ms（默认调度 4.6–9.4 ms），10 次 0 锁死。
+
+### 启动锁死的根因（用 startup_trace 抓到）
+48 次锁死按特征分类：CAN 指令超时 30 次（主要是修复前的运行阶段锁死）、模拟电机触发跳变保护 11 次（10 次在第二轮 CAN 后端 100/200 Hz 组）、只有策略 JointState 超时 7 次。抓到的启动失败有三种机制：
+
+1. **使能和 cpp_control 的状态超时撞上（主因）。** 使能前电机处于关闭状态，没有任何东西轮询它们；只有 cpp_control 发现反馈超过 `state_timeout_s`（0.2 s）时会广播关闭指令，电机回一帧状态，反馈变新鲜，然后又慢慢变旧。所以使能前反馈年龄一直在 0.2 s 附近来回（trace 里是 180–210 ms）。cpp_control 只在反馈新鲜时接受使能；接受后几毫秒内年龄一过 0.2 s，`publish_disable_all()` 就中断使能（"Lifecycle operation interrupted: outputs disabled"），这是正确的安全行为。r9_op_11、r9_op_12 都是使能后 30 ms 被中断。
+2. **使能正好碰上启动时的整机停顿。** r8_info_10：使能时视觉节点正在加载 TensorRT 引擎，6 个核全满，所有话题停了约 1.5 s，`joint_states` 年龄到 1637 ms，cpp_control 中断使能。
+3. **模拟电机的应答扎堆。** r6_trace_09：模拟电机是 Python 进程，卡顿后把积压的帧一次回完，CAN 后端看到"1.3 ms 内位置跳了 0.09 rad"，触发编码器跳变保护并急停。真实电机不会这样，是测试工具的问题。
+
+前两种之后，原来的测试操作员不检查使能是否成功，3 s 后照样放吊架，策略发现反馈过旧就锁存 JointState 超时，看起来像系统锁死。改进后的操作员（等系统起来、确认使能、失败重试）跑了 20 次全部正常，其中 2 次第一次使能被中断、重试后成功。
+
+### 建议（需要你决定）
+- **真机部署打开 `realtime:=true`**：实验里唯一做到 10/10 的配置；需要 rtprio 权限（这台 Jetson 用户上限是 90）。
+- **关闭状态下也保持反馈新鲜**：让 CAN 后端给已关闭的电机按 `feedback_poll_hz` 重发关闭帧（电机本来就是关闭的，状态不变，只是回一帧状态），ENCOS 后端的 `feedback_poll_when_idle` 就是这么做的。这样使能前反馈年龄不再贴着 0.2 s 的阈值，使能就不会被偶然中断。这会改变 CAN 后端在关闭状态下的行为，所以没有直接做。
+- 操作员（网页控制台、mode_manager）应当确认使能成功后再放吊架；当前网页控制台是否这样做需要另外核实。
+- 第四轮的 CAN 后端空闲探测可以不合并：完整系统里 cpp_control 使能后本来就以 200 Hz 发零增益指令，作用重复。
+
 ## 复现
 
 Jetson 上的工作区是 `~/bt-verify/sim`（本分支源码）和 `~/bt-verify/realport`（`real-port-from-sim` 的 `motor_control_hybrid`，关闭了 ENCOS 后端），相机录制在 `~/bt-verify/camera_bag`。
@@ -300,6 +340,9 @@ ROS_DOMAIN_ID=188 BASELINE_S=0 CPP_DIAG=1 RT_CHRT=1 ROBSTRIDE_ARGS='-p can_rt_en
 evaluation/bt_jetson/run_round3.sh trials lt15
 # 第四轮：探测版 CAN 后端（real-port 分支 robstride-idle-poll 构建在 ~/bt-verify/realport_poll）
 REALPORT_WS=~/bt-verify/realport_poll evaluation/bt_jetson/run_round3.sh probe probe200
+# 第五轮：锁相试验；启动时序记录
+evaluation/bt_jetson/run_round3.sh lock
+ROS_DOMAIN_ID=188 BASELINE_S=0 TRACE=1 evaluation/bt_jetson/run_real.sh r9_op_01 75 ~/bt-verify/camera_bag kick:=true
 ```
 
 只测行为树（不需要其他节点）：
