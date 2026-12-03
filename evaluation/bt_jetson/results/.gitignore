@@ -7,7 +7,7 @@
 !*/*/sched.txt
 # Pinning matrix: which CPUs each process ran on.
 !real/r1[6-9]_*/affinity.txt
-!real/r20_*/affinity.txt
+!real/r2[0-9]_*/affinity.txt
 # Start-up traces analysed in the report (the rest stay local, ~0.3 MB each).
 !real/r6_trace_09/startup_trace.csv
 !real/r6_trace_14/startup_trace.csv

@@ -647,7 +647,8 @@ def generate_launch_description():
                                  'meant for the robot role. A separately launched CAN backend is pinned by its launcher'),
         ('control_cpus', '4,5', 'With cpu_pinning: CPUs of the control chain'),
         ('app_cpus', '0-3', 'With cpu_pinning: CPUs of every other node'),
-        ('control_rt_priority', '10', 'With realtime: cpp_control_node executor SCHED_RR priority'),
+        ('control_rt_priority', '18', 'With realtime: cpp_control_node executor SCHED_RR priority; above the '
+                                     'policy (policy_rt_priority 15), below the CAN threads (20/21)'),
         ('model_paths', '[]', 'YAML list of extra tracking models preloaded for /policy/switch_model '
                               '(each needs a registry approval, see docs/tracking_policy_ros2.md)'),
         ('enable_wbc', 'false', 'Deprecated: insert TSID between RL and C++ (less stable than tuned PD; see docs/reports/2026-11-08-wbc-deprecation.md)'),
