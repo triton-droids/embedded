@@ -676,6 +676,12 @@ class RobstrideCanNode : public rclcpp::Node {
       process_zero_transaction();
       if (estop_active_ || transport_fault_) {
         enforce_estop();
+        // Keep feedback fresh while stopped: the disable frame again (motors
+        // stay disabled). Without it the supervisor's motor_feedback check stays
+        // unhealthy and blocks /safety/reset, so an estop could never be cleared.
+        if (!transport_fault_ && !estop_disable_pending_) {
+          poll_idle_feedback();
+        }
       } else {
         std::vector<Command> active;
         {

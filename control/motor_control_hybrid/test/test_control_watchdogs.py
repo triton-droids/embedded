@@ -14,7 +14,10 @@ from motor_control_interfaces.msg import MotorCommand
 from sensor_msgs.msg import JointState
 
 from motor_control_hybrid.python_can_node import PythonCanNode
-from motor_control_hybrid.policy_bridge_node import PolicyBridgeNode
+try:  # the Torch policy bridge moved to legacy/motor_adapters; its tests skip without it
+    from motor_control_hybrid.policy_bridge_node import PolicyBridgeNode
+except ImportError:
+    PolicyBridgeNode = None
 from motor_control_hybrid.can_transport import LatestCommandMailbox
 
 
@@ -57,6 +60,7 @@ def can_node():
     node.enable_report_lock = threading.Lock()
     node._awaiting_enable_ack = threading.Event()
     node.estop_active = threading.Event()
+    node._estop_disable_pending = threading.Event()
     node.transport_fault = threading.Event()
     node._tx_wakeup = threading.Event()
     node.timing = {'tx_errors': 0, 'idle_feedback_polls': 0, 'disabled_feedback_polls': 0}
@@ -355,6 +359,32 @@ def test_disabled_joints_are_polled_with_the_disable_frame(can_node):
     assert len(_disable_probes(node, 'motor_1')) == 2
 
 
+def test_estop_keeps_polling_disabled_motors_so_feedback_stays_fresh(can_node):
+    # Otherwise humanoid_safety's motor_feedback check stays unhealthy during the
+    # estop and blocks /safety/reset: the estop could never be cleared.
+    node = can_node
+    node.estop_active.set()
+    node._estop_disable_pending.set()
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10):
+        node._estop_cycle()
+    assert not node._estop_disable_pending.is_set()
+    first = len(_disable_probes(node, 'motor_1'))
+    assert first >= 1 and node.timing['disabled_feedback_polls'] == 2
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10.03):
+        node._estop_cycle()
+    assert len(_disable_probes(node, 'motor_1')) == first + 1
+    assert not node.bus_by_joint['a'].enable.called
+    assert not node.command_deadlines
+
+
+def test_transport_fault_sends_no_feedback_probes(can_node):
+    node = can_node
+    node.transport_fault.set()
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10):
+        node._estop_cycle()
+    assert node.timing['disabled_feedback_polls'] == 0
+
+
 def test_disabled_poll_skips_a_joint_with_a_command_in_flight(can_node):
     node = can_node
     with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10), \
@@ -491,6 +521,8 @@ def test_virtual_can_round_trip_enable_ack_and_both_joint_targets(can_node, monk
 
 @pytest.fixture
 def bridge():
+    if PolicyBridgeNode is None:
+        pytest.skip('policy_bridge_node is in legacy/motor_adapters')
     node = PolicyBridgeNode.__new__(PolicyBridgeNode)
     node.obs_builder = SimpleNamespace(real_joint_order=['a', 'b'])
     node.joint_pos_by_name = {}

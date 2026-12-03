@@ -659,7 +659,7 @@ class PythonCanNode(Node):
             self._process_enable_reports()
             self._process_zero_transaction()
             if self.estop_active.is_set() or self.transport_fault.is_set():
-                self._enforce_estop()
+                self._estop_cycle()
             else:
                 with self.active_command_lock:
                     active = list(self.active_commands.values())
@@ -675,6 +675,18 @@ class PythonCanNode(Node):
             if self.poll_when_idle:
                 wake_at = min(wake_at, begin + self.feedback_poll_period_s)
             self._tx_wakeup.wait(max(0.0, wake_at - end))
+
+    def _estop_cycle(self):
+        """One TX period while the safety estop or a transport fault is active.
+
+        After the disable frames are out, keep feedback fresh with the disable
+        frame again (motors stay disabled). Without it the supervisor's
+        motor_feedback check stays unhealthy and blocks /safety/reset, so an
+        estop could never be cleared. No probes on a faulted transport.
+        """
+        self._enforce_estop()
+        if not self.transport_fault.is_set() and not self._estop_disable_pending.is_set():
+            self._poll_idle_feedback()
 
     def _poll_idle_feedback(self):
         """Probe quiet joints so their feedback stays fresh.
