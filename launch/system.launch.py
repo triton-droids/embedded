@@ -22,7 +22,9 @@ def generate_launch_description():
         ('enable_rt', 'true', 'Request RR scheduling; permission failure logs a warning'),
         ('can_tx_rt_priority', '20', 'Event-driven CAN TX priority, 1-99'),
         ('can_rx_rt_priority', '21', 'Continuous per-interface CAN RX priority, 1-99'),
-        ('control_rt_priority', '10', 'C++ executor priority, 1-99'),
+        ('control_rt_priority', '18', 'C++ executor priority, 1-99; above the policy, below CAN TX/RX'),
+        ('dds_realtime', 'true', 'With enable_rt: CycloneDDS data threads of the CAN and C++ nodes '
+                                 'at their SCHED_FIFO priority'),
         ('control_rate_hz', '50.0', 'CAN and C++ control rate'),
         ('enable_fake_motor', 'false', 'Use simulated motors instead of CAN'),
         ('enable_vision', 'true', 'Start vision subsystem'),
@@ -53,6 +55,7 @@ def generate_launch_description():
             'can_rx_rt_priority': arg('can_rx_rt_priority'),
             'control_rt_enabled': arg('enable_rt'),
             'control_rt_priority': arg('control_rt_priority'),
+            'dds_realtime': arg('dds_realtime'),
         }),
         include('humanoid_vision', 'head_tracking.launch.py', {
             name: arg(name) for name in (

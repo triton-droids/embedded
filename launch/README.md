@@ -89,6 +89,14 @@ launch only sets the feedback probe rate for enabled joints that have no
 motion command yet and for disabled joints (docs/control_watchdogs.md); it is
 not a system option.
 
-Use `can_tx_rt_priority:=20 can_rx_rt_priority:=21 control_rt_priority:=10`
-to tune the independent scheduling requests. Rebuild all affected packages and
+Use `can_tx_rt_priority:=20 can_rx_rt_priority:=21 control_rt_priority:=18`
+(the defaults) to tune the independent scheduling requests. The control core sits
+above the tracking policy (SCHED_FIFO 15 when it runs real-time) and below the
+CAN threads. With `enable_rt`, `dds_realtime:=true` (default) also runs the CAN
+and C++ nodes' CycloneDDS receive, delivery and timed-event threads at SCHED_FIFO
+at the CAN TX and control priorities, through a fragment appended to
+`CYCLONEDDS_URI` (single receive thread; CycloneDDS 0.10 cannot configure
+`recvUC`). Without an rtprio limit that allows it, the launch logs a warning and
+leaves them on normal scheduling, since CycloneDDS would otherwise fail to create
+the domain. Rebuild all affected packages and
 source the new setup after this update; the motor command interface has changed.
