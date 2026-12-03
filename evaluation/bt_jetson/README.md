@@ -495,7 +495,10 @@ r17：第一版绑核，每种配置 300 s 长跑 + 10 次启动试验。r18 / r
 - cpp 收到策略指令时的年龄最大值普遍降低（不绑核 13–14 ms，之前 15–32 ms）。
 - 绑核 + 实时下，上一节控制优先级调高带来的跳拍增多基本消失（0.05–0.18 /s，之前 0.29–0.47 /s），下发指令年龄最大回到 45–64 ms。
 - 不绑核时跳拍和下发年龄在噪声范围内持平。策略节拍最大间隔在所有配置下都是约 40 ms（偶尔跳一拍），这一项不是 DDS 决定的。
-- 结论：保留 `dds_realtime`。真机部署时，CAN 后端所在的 launch（real-port 或 `hardware/`）也要加同样的 `CYCLONEDDS_URI` 片段，本仓库只改了测试脚本里的启动方式。
+- 结论：保留 `dds_realtime`。
+- 真机部署用 real-port 仓库的 `hybrid_control.launch.py`（`launch/system.launch.py` 默认 `enable_rt:=true`），已同步加上（本地分支 `robstride-idle-poll`，提交见下）：`dds_realtime` 默认 true，CAN 节点（C++ 或 Python 后端）的 DDS 线程用 CAN 发送优先级 20，cpp_control 用 18；`control_rt_priority` 默认也改为 18。本仓库的 `hardware/` 是归档目录（`COLCON_IGNORE`，不构建），没改。
+- Jetson 上用 vcan 验证：`robstride_can_node` 的 `recv`/`dq.user`/`tev` 为 FIFO 20，cpp_control RR 18、DDS 线程 FIFO 18；`dds_realtime:=false` 和 `ulimit -r 0` 时这些线程回到普通调度，后者打印警告，两个节点都正常运行。Python 后端在 Jetson 上缺 `robstride_dynamics` 模块，无论开不开这个选项都起不来，所以只验证了 C++ 后端。
+- real-port 的策略 launch（`tracking_policy.launch.py`）和那边的 `tracking_policy_node` 还没有实时选项；本仓库的策略节点有（`rt_priority`）。
 
 
 ### 建议
