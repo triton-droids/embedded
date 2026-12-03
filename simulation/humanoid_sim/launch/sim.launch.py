@@ -34,7 +34,7 @@ import os
 from typing import List
 
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, EmitEvent, GroupAction,
+from launch.actions import (DeclareLaunchArgument, EmitEvent, GroupAction, SetLaunchConfiguration,
                             IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler,
                             SetEnvironmentVariable, TimerAction)
 from launch.conditions import IfCondition
@@ -63,6 +63,23 @@ def include(package, filename, arguments, condition=None):
 
 def flag(context, name):
     return LaunchConfiguration(name).perform(context).lower() == 'true'
+
+
+def control_prefix(context):
+    """cpu_pinning:=true: taskset prefix for the control chain (cpp_control_node,
+    tracking_policy_node, the safety launch); None leaves the default."""
+    if not flag(context, 'cpu_pinning'):
+        return None
+    return f"taskset -c {LaunchConfiguration('control_cpus').perform(context)}"
+
+
+def app_pinning(context):
+    """cpu_pinning:=true: every other node of this launch on app_cpus, through the
+    launch-wide launch-prefix that a node's own prefix overrides."""
+    if not flag(context, 'cpu_pinning'):
+        return []
+    return [SetLaunchConfiguration('launch-prefix',
+                                   f"taskset -c {LaunchConfiguration('app_cpus').perform(context)}")]
 
 
 def dds_profile(context):
@@ -264,7 +281,7 @@ def simulation_and_stack(context):
             # that it talks to the real backend service names (served by the simulator).
             Node(
                 package='motor_control_hybrid', executable='cpp_control_node',
-                name='cpp_control_node', output='screen',
+                name='cpp_control_node', output='screen', prefix=control_prefix(context),
                 additional_env=({'RMW_FASTRTPS_PUBLICATION_MODE': arg('dds_publication_mode')} if enable_wbc else {}),
                 ros_arguments=['--log-level', arg('log_level')],
                 parameters=[{
@@ -303,6 +320,7 @@ def simulation_and_stack(context):
         contract = params['model_contract']
         stack.append(Node(
             package='motor_control_hybrid', executable='tracking_policy_node', output='screen',
+            prefix=control_prefix(context),
             ros_arguments=['--log-level', arg('log_level')],
             parameters=[{
                 'model_path': arg('model_path'),
@@ -417,6 +435,9 @@ def simulation_and_stack(context):
             'start_display': arg('use_rviz'),
             'use_rviz': arg('use_rviz'),
         })
+    if control_prefix(context):   # the safety supervisor with the control chain
+        safety_launch = GroupAction(scoped=True, actions=[
+            SetLaunchConfiguration('launch-prefix', control_prefix(context)), safety_launch])
     stack += [TimerAction(period=3.0, actions=[safety_launch]) if enable_wbc else safety_launch,
         include('humanoid_vision', 'head_tracking.launch.py', {
             'log_level': arg('log_level'),
@@ -614,6 +635,11 @@ def generate_launch_description():
         ('policy_joint_phase_lock', 'auto', 'Lock the policy 50 Hz clock to /joint_states arrivals: '
                                             'true, false or auto (on unless sim_time)'),
         ('policy_rt_priority', '15', 'With realtime: tracking policy executor/inference SCHED_FIFO priority'),
+        ('cpu_pinning', 'false', 'Pin the control chain (cpp_control_node, tracking_policy_node, safety '
+                                 'launch) to control_cpus and every other node to app_cpus (taskset); '
+                                 'meant for the robot role. A separately launched CAN backend is pinned by its launcher'),
+        ('control_cpus', '4,5', 'With cpu_pinning: CPUs of the control chain'),
+        ('app_cpus', '0-3', 'With cpu_pinning: CPUs of every other node'),
         ('control_rt_priority', '10', 'With realtime: cpp_control_node executor SCHED_RR priority'),
         ('model_paths', '[]', 'YAML list of extra tracking models preloaded for /policy/switch_model '
                               '(each needs a registry approval, see docs/tracking_policy_ros2.md)'),
@@ -723,5 +749,6 @@ def generate_launch_description():
             SetParameter(name='use_sim_time',
                          value=ParameterValue(arg('sim_time'), value_type=bool)),
             OpaqueFunction(function=dds_profile),
+            OpaqueFunction(function=app_pinning),
             OpaqueFunction(function=simulation_and_stack),
         ])

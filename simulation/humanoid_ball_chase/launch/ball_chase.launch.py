@@ -5,13 +5,23 @@ velocity commands. controller:=model_walk: the model-based walking controller
 follows /ball_chase/cmd_vel (forward speed and yaw rate, converted per step).
 """
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, SetEnvironmentVariable
+from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
+                            SetEnvironmentVariable, SetLaunchConfiguration)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node, SetParameter
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+def app_pinning(context):
+    """cpu_pinning:=true: this launch's own nodes (vision, behavior tree, head
+    tracking, ...) on app_cpus; sim.launch.py pins the control chain."""
+    if LaunchConfiguration('cpu_pinning').perform(context).lower() != 'true':
+        return []
+    return [SetLaunchConfiguration('launch-prefix',
+                                   f"taskset -c {LaunchConfiguration('app_cpus').perform(context)}")]
 
 
 def generate_launch_description():
@@ -150,6 +160,12 @@ def generate_launch_description():
         SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
         SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1'),
         SetEnvironmentVariable('OPENBLAS_NUM_THREADS', arg('blas_threads')),
+        DeclareLaunchArgument('cpu_pinning', default_value='false', choices=['true', 'false'],
+                              description='Control chain on control_cpus, every other node on app_cpus '
+                                          '(see sim.launch.py)'),
+        DeclareLaunchArgument('control_cpus', default_value='4,5'),
+        DeclareLaunchArgument('app_cpus', default_value='0-3'),
+        OpaqueFunction(function=app_pinning),
         SetParameter(name='use_sim_time', value=ParameterValue(arg('sim_time'), value_type=bool)),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(PathJoinSubstitution([
             FindPackageShare('humanoid_sim'), 'launch', 'sim.launch.py'])), launch_arguments={

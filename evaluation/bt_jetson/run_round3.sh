@@ -11,6 +11,7 @@
 #   probe200  10 trials, 0.1 s lifetime, probe at 200 Hz (set REALPORT_WS)
 #   lock    30 trials with the policy phase-locked to /joint_states
 #   dpoll   30 trials with the CAN backend that also polls disabled motors (REALPORT_WS)
+#   matrix  default / CPU_PIN / RT / CPU_PIN+RT: a 300 s run and 10 start-up trials each
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." || exit 1
 bag="${CAMERA_BAG:-$HOME/bt-verify/camera_bag}"
 R=evaluation/bt_jetson/results
@@ -123,6 +124,23 @@ for part in "${parts[@]}"; do
         trial_line r10_dpoll_old_$i; sleep 5
       done
       echo DPOLLDONE ;;
+    matrix)  # emulated motors at SCHED_FIFO 35 throughout (motor firmware has its own CPU)
+      export ROS_DOMAIN_ID=188 REALPORT_WS="${REALPORT_WS:-$HOME/bt-verify/realport_poll}"
+      for cfg in base pin rt pinrt; do
+        env_cfg=(FAKE_RT=1)
+        [[ $cfg == pin || $cfg == pinrt ]] && env_cfg+=(CPU_PIN=1)
+        [[ $cfg == rt || $cfg == pinrt ]] && env_cfg+=(RT=1)
+        env BASELINE_S=0 CPP_DIAG=1 "${env_cfg[@]}" \
+          evaluation/bt_jetson/run_real.sh r17_${cfg}_long 300 "$bag" kick:=true > /dev/null 2>&1
+        python3 evaluation/bt_jetson/tools/analyze.py $R/real/r17_${cfg}_long > /dev/null 2>&1
+        trial_line r17_${cfg}_long; sleep 10
+        for i in $(seq -w 1 10); do
+          env BASELINE_S=0 CPP_DIAG=1 "${env_cfg[@]}" \
+            evaluation/bt_jetson/run_real.sh r17_${cfg}_$i 75 "$bag" kick:=true > /dev/null 2>&1
+          trial_line r17_${cfg}_$i; sleep 5
+        done
+      done
+      echo MATRIXDONE ;;
   esac
 done
 echo ALLDONE

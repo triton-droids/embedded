@@ -62,20 +62,26 @@ start() {  # start <log name> <command...>  (own process group)
   setsid "$@" > "$out/$log.log" 2>&1 &
   pids+=($!)
 }
+# CPU_PIN=1: the launch's cpu_pinning:=true (control chain on 4,5, every other node on 0-3);
+# the CAN backend started here joins the control chain, the test tools stay on 0-3.
+tool_pin=(); ctl_pin=(); pin_args=()
+if [[ "${CPU_PIN:-0}" == 1 ]]; then
+  tool_pin=(taskset -c 0-3); ctl_pin=(taskset -c 4,5); pin_args=(cpu_pinning:=true)
+fi
 # System python3-can (apt); the simulation rosenv does not see system site-packages.
 can_python="${CAN_PYTHON:-/usr/bin/python3}"
-start fake_motors "$can_python" "$tools/fake_motors_runner.py" \
+start fake_motors "${tool_pin[@]}" "$can_python" "$tools/fake_motors_runner.py" \
   "$realport/humanoid_control/motor_control_hybrid/test" "$vcan" "$out/motors_vcan.yaml"
-start robstride_can_node env -i HOME="$HOME" PATH=/usr/bin:/bin ROS_DOMAIN_ID="$ROS_DOMAIN_ID" \
+start robstride_can_node "${ctl_pin[@]}" env -i HOME="$HOME" PATH=/usr/bin:/bin ROS_DOMAIN_ID="$ROS_DOMAIN_ID" \
   ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" CYCLONEDDS_URI="$CYCLONEDDS_URI" \
   bash -c "source /opt/ros/jazzy/setup.bash && source '$realport/install/setup.bash' && \
     exec ros2 run motor_control_hybrid robstride_can_node --ros-args \
       -p motor_config_file:='$out/motors_vcan.yaml' -p command_timeout_s:=0.5 -p feedback_timeout_s:=0.3 \
       $([[ "${RT:-0}" == 1 ]] && echo '-p can_rt_enabled:=true') ${ROBSTRIDE_ARGS:-}"
-start fake_imu python3 "$tools/fake_imu.py"
+start fake_imu "${tool_pin[@]}" python3 "$tools/fake_imu.py"
 # ROBSTRIDE_ARGS='-p publish_rate_hz:=100.0': extra robstride_can_node parameters.
 # NO_CAMERA=1: no camera input (vision idle), to separate its CPU load from the control chain.
-[[ "${NO_CAMERA:-0}" == 1 ]] || start camera_replay python3 "$tools/camera_replay.py" --ros-args -p bag:="$bag" -p rate_hz:=30.0
+[[ "${NO_CAMERA:-0}" == 1 ]] || start camera_replay "${tool_pin[@]}" python3 "$tools/camera_replay.py" --ros-args -p bag:="$bag" -p rate_hz:=30.0
 sleep 3
 # RT=1: the stack's own real-time options (policy SCHED_FIFO 15, cpp_control SCHED_RR 10,
 # CAN backend RT threads); the emulated motors get SCHED_FIFO 35 below, standing in for
@@ -85,7 +91,7 @@ rt_args=()
 start launch ros2 launch humanoid_ball_chase ball_chase.launch.py role:=robot sim_time:=false \
   controller:=policy auto_start:=false use_viewer:=false "${rt_args[@]}" \
   use_bt:=true bt_web:=true mode_manager:=true ros_domain_id:="$ROS_DOMAIN_ID" \
-  web_port:="$web_port" bt_web_port:=8092 "$@"
+  web_port:="$web_port" bt_web_port:=8092 "${pin_args[@]}" "$@"
 
 # PIN=1: control chain (policy, C++ scheduler, CAN backend, emulated motors) on cores 4-5,
 # every other process of this run on cores 0-3 (all threads, applied as the PIDs appear).
@@ -140,7 +146,7 @@ teg_pid=$!
 pid_pid=$!
 
 # TRACE=1: per-message timing of joint_states / IMU / motor commands for the first 25 s.
-[[ "${TRACE:-0}" == 1 ]] && start trace python3 "$tools/startup_trace.py" --ros-args \
+[[ "${TRACE:-0}" == 1 ]] && start trace "${tool_pin[@]}" python3 "$tools/startup_trace.py" --ros-args \
   -p duration_s:=25.0 -p out:="$out/startup_trace.csv"
 # OVERHEAD=1: from 25 s on, measure rclpy executor cost with empty callbacks (tools/executor_overhead.py).
 [[ "${OVERHEAD:-0}" == 1 ]] && start overhead bash -c \
@@ -148,9 +154,15 @@ pid_pid=$!
 # Operator: ENABLE all motors through the control service, then release the gantry.
 # OPERATOR_ARGS: e.g. "-p wait_for_ready:=false -p verify_enable:=false" (the first rounds' operator).
 # shellcheck disable=SC2086
-start operator python3 "$tools/test_operator.py" ${OPERATOR_ARGS:+--ros-args $OPERATOR_ARGS}   # not operator.py: it would shadow the stdlib module
+start operator "${tool_pin[@]}" python3 "$tools/test_operator.py" ${OPERATOR_ARGS:+--ros-args $OPERATOR_ARGS}   # not operator.py: it would shadow the stdlib module
 
-python3 "$tools/system_monitor.py" --ros-args -p duration_s:="$wall" -p out:="$out/summary.json" \
+if [[ "${CPU_PIN:-0}" == 1 ]]; then  # record where every process of the run may run, once it is up
+  ( sleep 30
+    for p in $(pgrep -u "$USER" -f "ros2|python3|robstride|cpp_control|ball_chase|task_bt|track_node|safety|mode_manager|motor_web"); do
+      echo "$(taskset -cp "$p" 2>/dev/null | sed 's/.*: //') $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-110)"
+    done | sort > "$out/affinity.txt" ) &
+fi
+"${tool_pin[@]}" python3 "$tools/system_monitor.py" --ros-args -p duration_s:="$wall" -p out:="$out/summary.json" \
   > "$out/monitor.log" 2>&1
 curl -s "http://127.0.0.1:$web_port/api/status" > "$out/web_status_end.json" 2>/dev/null
 

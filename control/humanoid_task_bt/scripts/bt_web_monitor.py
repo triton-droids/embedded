@@ -388,7 +388,7 @@ def _default_share():
 
 def main(argv=None):
     import rclpy
-    from rclpy.executors import MultiThreadedExecutor
+    from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
     from rclpy.node import Node
     from std_msgs.msg import String
     from std_srvs.srv import Trigger
@@ -464,11 +464,23 @@ def main(argv=None):
         f'BT workbench on http://{host}:{port}/ (tree_xml={tree_file.path}, '
         f'apply={"on" if node.get_parameter("allow_apply").value else "off"})')
 
-    executor = MultiThreadedExecutor(num_threads=2)
+    # The reload call waits on its future from the HTTP thread, so one executor
+    # thread is enough. EventsExecutor: rclpy's SingleThreaded/MultiThreaded
+    # executors cost ~1 ms of CPU per callback on the Jetson (evaluation/bt_jetson
+    # round 7). HUMANOID_ROS_EXECUTOR=single restores MultiThreadedExecutor(2).
+    executor = None
+    if os.environ.get('HUMANOID_ROS_EXECUTOR', 'events') != 'single':
+        try:
+            from rclpy.experimental import EventsExecutor
+            executor = EventsExecutor()
+        except ImportError:
+            pass
+    if executor is None:
+        executor = MultiThreadedExecutor(num_threads=2)
     executor.add_node(node)
     try:
         executor.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         server.shutdown()

@@ -53,6 +53,7 @@ class _CudaRuntime:
 
     H2D, D2H = 1, 2
     SCHEDULE_BLOCKING_SYNC = 0x04   # cudaDeviceScheduleBlockingSync
+    CAPTURE_THREAD_LOCAL = 1        # cudaStreamCaptureModeThreadLocal
 
     def __init__(self):
         for name in ('libcudart.so', 'libcudart.so.12', '/usr/local/cuda/lib64/libcudart.so'):
@@ -113,6 +114,38 @@ class _CudaRuntime:
     def sync(self, stream):
         self.check(self.lib.cudaStreamSynchronize(stream), 'cudaStreamSynchronize')
 
+    def capture_graph(self, stream, enqueue):
+        """Record what enqueue() puts on stream into an executable CUDA graph.
+
+        Returns the graph exec handle, or None when this CUDA runtime cannot
+        (the caller then keeps launching kernels one by one)."""
+        lib = self.lib
+        try:
+            lib.cudaStreamBeginCapture.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.cudaStreamEndCapture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            lib.cudaGraphInstantiate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                                 ctypes.c_ulonglong]
+            lib.cudaGraphLaunch.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            lib.cudaGraphDestroy.argtypes = [ctypes.c_void_p]
+        except AttributeError:
+            return None
+        graph, graph_exec = ctypes.c_void_p(), ctypes.c_void_p()
+        if lib.cudaStreamBeginCapture(stream, self.CAPTURE_THREAD_LOCAL) != 0:
+            return None
+        ok = False
+        try:
+            ok = bool(enqueue())
+        finally:
+            ended = lib.cudaStreamEndCapture(stream, ctypes.byref(graph)) == 0
+        if not (ok and ended and graph.value):
+            return None
+        status = lib.cudaGraphInstantiate(ctypes.byref(graph_exec), graph, 0)
+        lib.cudaGraphDestroy(graph)
+        return graph_exec if status == 0 else None
+
+    def launch_graph(self, graph_exec, stream):
+        self.check(self.lib.cudaGraphLaunch(graph_exec, stream), 'cudaGraphLaunch')
+
 
 class _TensorRTRunner:
     """One FP16 engine, float32 I/O, pinned host buffers, one stream. Not thread-safe."""
@@ -154,6 +187,24 @@ class _TensorRTRunner:
         self.stream = self.cuda.stream()
         self.context.set_tensor_address(self.input_name, self.d_in.value)
         self.context.set_tensor_address(self.output_name, self.d_out.value)
+        self.graph = None
+        if os.environ.get('HUMANOID_TRT_CUDA_GRAPH', '1') != '0':
+            self.graph = self._capture_graph()
+
+    def _capture_graph(self):
+        """Replay the engine as one CUDA graph instead of launching its kernels one
+        by one. execute_async_v3 costs ~4 ms of CPU per frame on the Jetson (one
+        launch per layer), the graph launch a small fraction of that. Shapes and
+        buffer addresses are fixed, so one capture stays valid. Any failure keeps
+        the plain path; HUMANOID_TRT_CUDA_GRAPH=0 disables the graph."""
+        try:
+            # TensorRT needs one ordinary enqueue (lazy set-up) before a capture.
+            if not self.context.execute_async_v3(self.stream.value):
+                return None
+            self.cuda.sync(self.stream)
+            return self.cuda.capture_graph(self.stream, lambda: self.context.execute_async_v3(self.stream.value))
+        except Exception:
+            return None
 
     def run(self, tensor):
         np.copyto(self.h_in, tensor)
@@ -163,12 +214,15 @@ class _TensorRTRunner:
         """Run on one HxWx3 uint8 image of the input size: x / 255 in float32,
         written in NCHW order straight into the pinned input buffer (one pass,
         no full-size temporaries; same values as the float32 tensor path)."""
-        np.divide(image.transpose(2, 0, 1), np.float32(255), out=self.h_in[0], dtype=np.float32)
+        for plane, out in zip(cv2.split(image), self.h_in[0]):   # contiguous planes: ~3x faster
+            np.divide(plane, np.float32(255), out=out, dtype=np.float32)
         return self._execute()
 
-    def _execute(self):
+    def _execute(self, use_graph=True):
         self.cuda.copy(self.d_in, self.h_in_ptr, self.in_bytes, _CudaRuntime.H2D, self.stream)
-        if not self.context.execute_async_v3(self.stream.value):
+        if use_graph and self.graph is not None:
+            self.cuda.launch_graph(self.graph, self.stream)
+        elif not self.context.execute_async_v3(self.stream.value):
             raise RuntimeError('TensorRT execution failed')
         self.cuda.copy(self.h_out_ptr, self.d_out, self.out_bytes, _CudaRuntime.D2H, self.stream)
         self.cuda.sync(self.stream)

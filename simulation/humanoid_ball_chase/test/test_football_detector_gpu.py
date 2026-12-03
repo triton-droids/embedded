@@ -77,3 +77,20 @@ def test_gpu_image_path_matches_tensor_path():
     got = gpu._runner.run_image(image)
     assert np.array_equal(gpu._runner.h_in, tensor)
     assert np.array_equal(got, expected)
+
+
+def test_gpu_cuda_graph_matches_plain_enqueue():
+    """The captured CUDA graph gives the same output as launching layer by layer."""
+    onnx = next((p for p in MODELS if engine_path(p).exists()), None)
+    if onnx is None:
+        pytest.skip('no engine built')
+    gpu = FootballDetector(str(onnx), device='gpu')
+    runner = gpu._runner
+    if runner.graph is None:
+        pytest.skip('CUDA graph capture not available')
+    image = np.random.default_rng(2).integers(0, 256, (640, 640, 3)).astype(np.uint8)
+    graph_out = runner.run_image(image)
+    plain_out = runner._execute(use_graph=False)
+    assert np.array_equal(graph_out, plain_out)
+    image2 = np.random.default_rng(3).integers(0, 256, (640, 640, 3)).astype(np.uint8)
+    assert not np.array_equal(runner.run_image(image2), graph_out)  # the graph reads new input
