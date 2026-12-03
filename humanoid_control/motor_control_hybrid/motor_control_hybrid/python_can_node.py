@@ -51,8 +51,9 @@ class PythonCanNode(Node):
                 raise ValueError('CAN RT priorities must be between 1 and 99')
         self.declare_parameter('publish_rate_hz', 50.0)
         # RX continuously consumes frames. feedback_poll_when_idle: probe enabled
-        # joints that have no motion command yet at feedback_poll_hz (see
-        # _poll_idle_feedback); RobStride firmware only reports in reply to a frame.
+        # joints that have no motion command yet, and disabled joints, at
+        # feedback_poll_hz (see _poll_idle_feedback); RobStride firmware only
+        # reports in reply to a frame.
         self.declare_parameter('feedback_poll_hz', 50.0)
         self.declare_parameter('feedback_poll_when_idle', True)
         self.poll_when_idle = bool(self.get_parameter('feedback_poll_when_idle').value)
@@ -140,7 +141,7 @@ class PythonCanNode(Node):
         self.transport_fault = threading.Event()
         self.running = True
         self.timing = {'tx_cycles': 0, 'tx_max_work_ms': 0.0, 'tx_errors': 0,
-                       'idle_feedback_polls': 0, 'rx_frames': 0, 'rx_ignored': 0}
+                       'idle_feedback_polls': 0, 'disabled_feedback_polls': 0, 'rx_frames': 0, 'rx_ignored': 0}
         for joint, settings in self.motor_settings.items():
             for index, _, name, value in settings.firmware_writes:
                 seconds = value / CAN_TIMEOUT_TICKS_PER_S
@@ -676,42 +677,54 @@ class PythonCanNode(Node):
             self._tx_wakeup.wait(max(0.0, wake_at - end))
 
     def _poll_idle_feedback(self):
-        """Probe enabled joints that have no motion command yet.
+        """Probe quiet joints so their feedback stays fresh.
 
-        RobStride firmware reports status only in reply to a frame. Between a
-        verified ENABLE and the first motion command nothing else is sent, so
-        /joint_states goes stale and a controller that waits for fresh, aligned
-        feedback never sends that first command. The probe is a zero-gain,
-        zero-torque MIT frame: the motor has no motion target yet, so its
-        output does not change. It never extends the command deadline.
+        RobStride firmware reports status only in reply to a frame, so a joint
+        nothing is sending to has stale feedback. Two kinds are probed at
+        feedback_poll_hz:
+        - enabled, with no motion command yet (between a verified ENABLE and
+          the first command): a zero-gain, zero-torque MIT frame. The motor has
+          no motion target yet, so its output does not change. It never
+          extends the command deadline.
+        - disabled, with no command in flight: the disable frame again. The
+          motor stays disabled (the frame does not clear faults) and replies
+          with its status, so a supervisor checking feedback age around an
+          ENABLE sees fresh feedback instead of one that hovers at its timeout.
         """
         if not self.poll_when_idle:
             return
-        now = None  # read the clock only when some joint is enabled
+        now = None  # read the clock only when some joint is due a probe
         for joint, bus in self.bus_by_joint.items():
-            if (joint not in self.enabled_at or joint in self.enable_pending
-                    or joint in self.firmware_pending or joint in self.pending_disable
-                    or joint in self.inhibited_since or self._zero_owns(joint)):
-                continue
-            if now is None:
-                now = time.monotonic()
-            if now >= self.command_deadlines.get(joint, -math.inf):
+            if (joint in self.enable_pending or joint in self.firmware_pending
+                    or joint in self.pending_disable or self._zero_owns(joint)):
                 continue
             with self.active_command_lock:
                 if joint in self.active_commands:
                     continue
-            if self.current_mode_by_joint.get(joint) not in (None, 0):
-                continue  # MIT (operation) mode only; ENABLE selects it
+            if now is None:
+                now = time.monotonic()
+            live = now < self.command_deadlines.get(joint, -math.inf)
+            enabled = joint in self.enabled_at
+            if enabled:
+                if not live or joint in self.inhibited_since:
+                    continue  # the watchdog owns it
+                if self.current_mode_by_joint.get(joint) not in (None, 0):
+                    continue  # MIT (operation) mode only; ENABLE selects it
+            elif live:
+                continue  # a command is in flight for it
             if now - self.last_idle_poll.get(joint, -math.inf) < self.feedback_poll_period_s:
                 continue
             self.last_idle_poll[joint] = now
             try:
                 with self.bus_locks[bus.channel]:
-                    bus.write_operation_frame(self.motor_name_by_joint[joint], 0.0, 0.0, 0.0, 0.0, 0.0)
-                self.timing['idle_feedback_polls'] += 1
+                    if enabled:
+                        bus.write_operation_frame(self.motor_name_by_joint[joint], 0.0, 0.0, 0.0, 0.0, 0.0)
+                    else:
+                        bus.disable(self.motor_name_by_joint[joint])
+                self.timing['idle_feedback_polls' if enabled else 'disabled_feedback_polls'] += 1
             except Exception as exc:
                 self.timing['tx_errors'] += 1
-                self.get_logger().error(f'Failed to send idle feedback probe to {joint}: {exc}',
+                self.get_logger().error(f'Failed to send feedback probe to {joint}: {exc}',
                                         throttle_duration_sec=1.0)
 
     def _publish_timing(self):

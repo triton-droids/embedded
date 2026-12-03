@@ -354,4 +354,6 @@ def test_virtual_bus_registry_without_hardware_verified_rejects(virtual_node):
     response = zero(node, joints[0])
     assert not response.accepted and 'hardware_verified' in response.message
     time.sleep(0.1)
-    assert motors.zero_writes == [] and motors.trace == []  # no CAN frame at all
+    # No CAN frame beyond the backend's disabled-motor feedback polls (type 4, empty).
+    assert motors.zero_writes == []
+    assert [t for t in motors.trace if (t[1], t[3]) != (4, '0000000000000000')] == []

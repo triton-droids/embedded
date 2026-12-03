@@ -85,8 +85,9 @@ frames on one thread per interface. TX sends without waiting for feedback;
 new commands wake it immediately, while hold-last repetition uses a deadline
 wait. `control_rate_hz` remains 50 Hz by default for control, publication and TX
 repetition; it does not throttle incoming feedback. `feedback_poll_hz` in the child
-launch only sets the idle feedback probe rate for enabled joints that have no
-motion command yet (docs/control_watchdogs.md); it is not a system option.
+launch only sets the feedback probe rate for enabled joints that have no
+motion command yet and for disabled joints (docs/control_watchdogs.md); it is
+not a system option.
 
 Use `can_tx_rt_priority:=20 can_rx_rt_priority:=21 control_rt_priority:=10`
 to tune the independent scheduling requests. Rebuild all affected packages and

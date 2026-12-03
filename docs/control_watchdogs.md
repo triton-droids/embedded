@@ -52,18 +52,30 @@ valid. `/can_timing` exposes per-interface submission/error counts, worker cycle
 maximum work duration, RX counts and mailbox size. Worker cycles are not motor
 update rate. Actual arbitration/adapter/motor latency still requires measurement.
 `feedback_poll_hz` and `feedback_poll_when_idle` no longer schedule synchronous
-reads. They control one narrow case: a joint whose ENABLE is verified but which
-has no motion command yet. RobStride firmware reports status only in reply to a
-frame, so nothing would refresh its feedback, and a controller that waits for
-fresh, aligned `/joint_states` before its first command would never start (on
-the Jetson with emulated motors this locked up roughly 3 of 10 start-ups). Such
-a joint is sent a zero-gain, zero-torque MIT frame at `feedback_poll_hz`; it has
-no motion target, so its output does not change. The probe never extends the
-command deadline (the joint still times out and is disabled unless a real
-command arrives), stops as soon as a motion command is active, and is skipped
-for velocity mode, pending enables and zero transactions. Both backends do the
-same (`idle_feedback_polls` in `/can_timing`); `feedback_poll_when_idle:=false`
-turns it off.
+reads. They control two narrow cases where nothing else is sent to a motor.
+RobStride firmware reports status only in reply to a frame, so such a joint's
+feedback would go stale.
+- A joint whose ENABLE is verified but which has no motion command yet. A
+  controller that waits for fresh, aligned `/joint_states` before its first
+  command would never start (on the Jetson with emulated motors this locked up
+  roughly 3 of 10 start-ups). Such a joint is sent a zero-gain, zero-torque MIT
+  frame at `feedback_poll_hz`; it has no motion target, so its output does not
+  change. The probe never extends the command deadline (the joint still times
+  out and is disabled unless a real command arrives), stops as soon as a motion
+  command is active, and is skipped for velocity mode, pending enables and zero
+  transactions (`idle_feedback_polls` in `/can_timing`).
+- A disabled joint with no command in flight (before the first ENABLE, after a
+  DISABLE, a timeout or an estop). It is sent the disable frame again at
+  `feedback_poll_hz`: the motor stays disabled (the frame carries no
+  fault-clear flag) and replies with its status. Without this, the only frames a
+  disabled motor saw were cpp_control's own disables once its feedback was
+  already older than `state_timeout_s` (0.2 s), so feedback age hovered at that
+  threshold and an ENABLE accepted just before the age crossed it was aborted
+  ("outputs disabled; inspect safety/feedback"), about 1 in 10 start-ups on the
+  Jetson. Pending enables and disables, firmware readback and zero transactions
+  are skipped (`disabled_feedback_polls` in `/can_timing`).
+
+Both backends do the same; `feedback_poll_when_idle:=false` turns both off.
 RX is passive and continuously consumes the motor's status reports. Disabled
 motors that do not emit status cannot be made fresh by reading cached values;
 their feedback-report behavior must be commissioned separately. No automatic

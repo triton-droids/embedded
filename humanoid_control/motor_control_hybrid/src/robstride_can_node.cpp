@@ -326,8 +326,9 @@ class RobstrideCanNode : public rclcpp::Node {
     declare_parameter<int>("can_rx_rt_priority", 21);
     declare_parameter<double>("publish_rate_hz", 50.0);
     // RX continuously consumes frames. feedback_poll_when_idle: probe enabled
-    // joints that have no motion command yet at feedback_poll_hz (see
-    // poll_idle_feedback); RobStride firmware only reports in reply to a frame.
+    // joints that have no motion command yet, and disabled joints, at
+    // feedback_poll_hz (see poll_idle_feedback); RobStride firmware only
+    // reports in reply to a frame.
     declare_parameter<double>("feedback_poll_hz", 50.0);
     declare_parameter<bool>("feedback_poll_when_idle", true);
     declare_parameter<double>("feedback_timeout_s", 0.1);
@@ -1109,13 +1110,18 @@ class RobstrideCanNode : public rclcpp::Node {
     }
   }
 
-  // RobStride firmware reports status only in reply to a frame. Between a
-  // verified ENABLE and the first motion command nothing else is sent, so
-  // /joint_states goes stale and a controller that waits for fresh, aligned
-  // feedback never sends that first command. Probe such joints with a
-  // zero-gain, zero-torque MIT frame: the motor has no motion target yet, so
-  // its output does not change. A probe never extends the command deadline;
-  // the joint still times out unless a real command arrives.
+  // RobStride firmware reports status only in reply to a frame, so a joint
+  // nothing is sending to has stale feedback. feedback_poll_when_idle probes
+  // two kinds of quiet joint at feedback_poll_hz:
+  // - enabled, with no motion command yet (between a verified ENABLE and the
+  //   first command): a zero-gain, zero-torque MIT frame. The motor has no
+  //   motion target yet, so its output does not change. A probe never extends
+  //   the command deadline; the joint still times out unless a real command
+  //   arrives.
+  // - disabled, with no command in flight: the disable frame again. The motor
+  //   stays disabled (the frame does not clear faults) and replies with its
+  //   status, so a supervisor checking feedback age before and right after an
+  //   ENABLE sees fresh feedback instead of one that hovers at its timeout.
   void poll_idle_feedback() {
     if (!poll_when_idle_) {
       return;
@@ -1124,13 +1130,8 @@ class RobstrideCanNode : public rclcpp::Node {
     for (const auto& jp : joints_) {
       JointRuntime& j = *jp;
       const std::string& name = j.cfg.name;
-      if (!enabled_at_.count(name) || enable_pending_.count(name) ||
-          firmware_pending_.count(name) || pending_disable_.count(name) ||
-          inhibited_since_.count(name) || zero_owns(name)) {
-        continue;
-      }
-      const auto deadline = command_deadlines_.find(name);
-      if (deadline == command_deadlines_.end() || now >= deadline->second) {
+      if (enable_pending_.count(name) || firmware_pending_.count(name) ||
+          pending_disable_.count(name) || zero_owns(name)) {
         continue;
       }
       {
@@ -1139,9 +1140,20 @@ class RobstrideCanNode : public rclcpp::Node {
           continue;
         }
       }
-      const auto mode = current_mode_.find(name);
-      if (mode != current_mode_.end() && mode->second && *mode->second != 0) {
-        continue;  // MIT (operation) mode only; ENABLE selects it
+      const auto deadline = command_deadlines_.find(name);
+      const bool live = deadline != command_deadlines_.end() && now < deadline->second;
+      bool enabled = false;
+      if (enabled_at_.count(name)) {
+        if (!live || inhibited_since_.count(name)) {
+          continue;  // the watchdog owns it
+        }
+        const auto mode = current_mode_.find(name);
+        if (mode != current_mode_.end() && mode->second && *mode->second != 0) {
+          continue;  // MIT (operation) mode only; ENABLE selects it
+        }
+        enabled = true;
+      } else if (live) {
+        continue;  // a command is in flight for it
       }
       double& last = last_idle_poll_[name];
       if (now - last < feedback_poll_period_s_) {
@@ -1150,16 +1162,20 @@ class RobstrideCanNode : public rclcpp::Node {
       last = now;
       try {
         std::lock_guard<std::mutex> lock(j.bus->lock);
-        send(j, robstride::operation_frame(j.profile, j.cfg.motor_id, 0.0, 0.0, 0.0, 0.0, 0.0));
+        if (enabled) {
+          send(j, robstride::operation_frame(j.profile, j.cfg.motor_id, 0.0, 0.0, 0.0, 0.0, 0.0));
+        } else {
+          send(j, robstride::disable_frame(j.bus->host_id, j.cfg.motor_id));
+        }
         std::lock_guard<std::mutex> timing(timing_lock_);
-        idle_polls_++;
+        (enabled ? idle_polls_ : disabled_polls_)++;
       } catch (const std::exception& exc) {
         {
           std::lock_guard<std::mutex> timing(timing_lock_);
           tx_errors_++;
         }
         RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 1000,
-                              "Failed to send idle feedback probe to %s: %s", name.c_str(),
+                              "Failed to send feedback probe to %s: %s", name.c_str(),
                               exc.what());
       }
     }
@@ -1511,7 +1527,8 @@ class RobstrideCanNode : public rclcpp::Node {
     {
       std::lock_guard<std::mutex> lock(timing_lock_);
       os << "{\"tx_cycles\": " << tx_cycles_ << ", \"tx_max_work_ms\": " << json_number(tx_max_work_ms_)
-         << ", \"tx_errors\": " << tx_errors_ << ", \"idle_feedback_polls\": " << idle_polls_;
+         << ", \"tx_errors\": " << tx_errors_ << ", \"idle_feedback_polls\": " << idle_polls_
+         << ", \"disabled_feedback_polls\": " << disabled_polls_;
     }
     os << ", \"rx_frames\": " << rx_frames_.load() << ", \"rx_ignored\": " << rx_ignored_.load()
        << ", \"pending_commands\": " << command_queue_.size()
@@ -1589,6 +1606,7 @@ class RobstrideCanNode : public rclcpp::Node {
   double tx_max_work_ms_{0.0};
   uint64_t tx_errors_{0};
   uint64_t idle_polls_{0};
+  uint64_t disabled_polls_{0};
   bool poll_when_idle_{true};
   double feedback_poll_period_s_{0.02};
   std::map<std::string, double> last_idle_poll_;  // TX thread only

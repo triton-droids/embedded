@@ -59,7 +59,7 @@ def can_node():
     node.estop_active = threading.Event()
     node.transport_fault = threading.Event()
     node._tx_wakeup = threading.Event()
-    node.timing = {'tx_errors': 0, 'idle_feedback_polls': 0}
+    node.timing = {'tx_errors': 0, 'idle_feedback_polls': 0, 'disabled_feedback_polls': 0}
     node.poll_when_idle, node.feedback_poll_period_s, node.last_idle_poll = True, 0.02, {}
     node.get_clock = lambda: ros_clock(100)
     node.logger = Mock()
@@ -266,6 +266,7 @@ def test_tx_waits_only_period_remainder(can_node, monkeypatch):
     node = can_node
     node.running = True
     node.tx_period_s = 0.02
+    node.poll_when_idle = False  # feedback probes read the clock; covered below
     node._expire_commands = Mock()
     node._drain_command_queue = Mock()
     node.timing.update(tx_cycles=0, tx_max_work_ms=0)
@@ -333,6 +334,49 @@ def test_idle_probe_can_be_disabled(can_node):
         command(node, MotorCommand.MODE_ENABLE)
         node._poll_idle_feedback()
     assert not _idle_probes(node)
+
+
+def _disable_probes(node, motor):
+    return [c for c in node.bus_by_joint['a'].disable.call_args_list if c.args == (motor,)]
+
+
+def test_disabled_joints_are_polled_with_the_disable_frame(can_node):
+    node = can_node
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10):
+        node._poll_idle_feedback()
+        node._poll_idle_feedback()  # same instant: rate limited
+    assert len(_disable_probes(node, 'motor_1')) == 1
+    assert len(_disable_probes(node, 'motor_2')) == 1
+    assert node.timing['disabled_feedback_polls'] == 2
+    assert not node.bus_by_joint['a'].enable.called
+    assert not node.command_deadlines  # a poll arms nothing
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10.03):
+        node._poll_idle_feedback()
+    assert len(_disable_probes(node, 'motor_1')) == 2
+
+
+def test_disabled_poll_skips_a_joint_with_a_command_in_flight(can_node):
+    node = can_node
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10), \
+            patch('motor_control_hybrid.python_can_node.time.sleep'):
+        command(node, MotorCommand.MODE_ENABLE)  # 'a' enable pending; 'b' still disabled
+        node.bus_by_joint['a'].disable.reset_mock()
+        node._poll_idle_feedback()
+    assert not _disable_probes(node, 'motor_1')
+    assert len(_disable_probes(node, 'motor_2')) == 1
+    # An enabled joint gets the MIT probe, never a disable frame.
+    node.enable_reports['a'] = (10, 2)
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10.05):
+        node._process_enable_reports()
+        before = len(_idle_probes(node))
+        node._poll_idle_feedback()
+    assert not _disable_probes(node, 'motor_1')
+    assert len(_idle_probes(node)) == before + 1
+    polls = len(_disable_probes(node, 'motor_2'))
+    node.poll_when_idle = False
+    with patch('motor_control_hybrid.python_can_node.time.monotonic', return_value=10.2):
+        node._poll_idle_feedback()
+    assert len(_disable_probes(node, 'motor_2')) == polls  # switched off: no more polls
 
 
 def test_transport_fault_cannot_be_reset_by_supervisor_false(can_node):
