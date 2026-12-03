@@ -224,3 +224,44 @@ In simulation: `scene:=field` draws a complete KidSize field (spawn = field
   yet, and the measurements above are pure stereo VO.
 - On hardware the head IMU and the D435 need a common clock (MCU time sync);
   cuVSLAM rejects IMU jitter over `imu_jitter_threshold_ms` (10 ms).
+
+## On the robot (D435 infrared pair)
+
+Merged from the hardware branch (`robstride-idle-poll`). Host:
+`ros2 launch humanoid_localization vio_d435.launch.py` starts the IR-only D435,
+the measured camera mount as a static TF (no default) and `vio_localizer`.
+Container: `ISAAC_LAUNCH=/workspaces/humanoid/perception/humanoid_localization/launch/cuvslam_d435.launch.py scripts/run_cuvslam.sh`
+runs cuVSLAM on `/camera/camera/infra{1,2}/image_rect_raw` with
+`config/cuvslam_d435.yaml`. Verified on the Orin Nano Super (JetPack 7.2.1)
+with the camera stationary only: 30 Hz odometry, position at zero over 60 s.
+
+### Method
+
+- **Position**: each VO step is converted to a base displacement with the
+  `base_frame → camera_link` transform at both stamps, rotated into `world` and
+  added. Steps implying more than `max_speed_m_s` (2 m/s) are rejected; a VO gap
+  longer than 0.5 s restarts the increment chain without moving the estimate.
+- **Attitude** (`attitude_source`):
+  - `vo` (launch default): from the VO rig pose. The world frame is fixed at the
+    first VO sample, assuming the base is level there at `initial_yaw`. Use it
+    with an IMU that publishes no orientation: the control launch runs the
+    serial MPU reader with orientation output off. VO yaw drift is not corrected.
+  - `imu`: from the orientation quaternion on `imu_topic`, with a one-time yaw
+    offset so the start heading equals `initial_yaw`. This is the intended mode
+    with the BNO085 body IMU firmware (game rotation vector, no magnetometer);
+    it has not run on hardware yet.
+- cuVSLAM runs as pure stereo VO (`imu_fusion:=false`). Fusing the head IMU
+  (`/head/imu`) needs the measured `camera_link → head_imu_link` transform and a
+  common camera/IMU clock; cuVSLAM rejects IMU jitter over 10 ms.
+- cuVSLAM publishes no TF; `vio_localizer` owns the base pose.
+
+### Camera
+
+- Infrared pair only (`enable_color:=false` in `vio_d435.launch.py`), 640×480 at
+  30 Hz, projector off (`depth_module.emitter_enabled: 0`). The projected dot
+  pattern moves with the camera and would be tracked as static scenery.
+- Passive stereo needs ambient near-infrared light and texture. Dim LED or
+  fluorescent lighting gives dark images and long exposures (motion blur);
+  uniform surfaces (plain walls, carpet) give few features.
+- One process per camera: when head tracking also needs the color stream, start
+  a single `realsense2_camera_node` with both and pass `start_camera:=false` here.

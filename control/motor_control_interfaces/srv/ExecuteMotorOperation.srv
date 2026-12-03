@@ -4,10 +4,18 @@ string request_id
 string joint_name
 uint8 operation
 ---
-# accepted means queued, never completed. Currently zero admission is disabled
-# until the core lease, firmware profile and verification path are implemented.
+# accepted=false is only ever paired with REJECTED: a definitive refusal that
+# promises no zero frame was transmitted (safe to reset and retry explicitly).
+# accepted=true means the backend took ownership and a zero frame may have been
+# transmitted. ACCEPTED: queued only, completion not verified (simulation).
+# COMPLETED: the RobStride backend wrote type-6 and verified the mechPos
+# readback plus fresh post-write raw feedback. FAILED: type-6 was (or may have
+# been) transmitted but verification failed or timed out; the coordinate state
+# is unknown and the backend never retries automatically.
 uint8 REJECTED=0
 uint8 ACCEPTED=1
+uint8 COMPLETED=2
+uint8 FAILED=3
 bool accepted
 uint8 state
 string request_id

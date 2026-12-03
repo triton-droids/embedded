@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from humanoid_localization.fusion import (FusionConfig, VioFusion, invert, matrix_to_quat,
+from humanoid_localization.fusion import (FusionConfig, VioFusion, VoAttitudeFusion, invert, matrix_to_quat,
                                           quat_to_matrix, rot_z, transform)
 
 
@@ -60,3 +60,46 @@ def test_waits_for_imu():
     fusion = VioFusion()
     assert fusion.add_vo(0.0, np.eye(4), np.eye(4)) == 'no_imu'
     assert not fusion.initialized
+
+
+class WithoutImu:
+    """Feeds VoAttitudeFusion from simulate(): the IMU samples are discarded."""
+
+    def __init__(self, fusion):
+        self.fusion = fusion
+
+    def add_imu(self, stamp_s, quat_wxyz):
+        pass
+
+    def add_vo(self, *args):
+        return self.fusion.add_vo(*args)
+
+
+def test_vo_attitude_recovers_pose_with_moving_head():
+    # simulate() starts the base level at yaw 0, as VoAttitudeFusion assumes.
+    fusion = VoAttitudeFusion(FusionConfig(initial_position=(0.0, 0.0, 0.6), initial_yaw=0.0))
+    truth = simulate(WithoutImu(fusion))
+    assert fusion.accepted == len(truth) - 1
+    assert np.allclose(fusion.position, truth[-1][:3, 3], atol=1e-6)
+    assert np.allclose(fusion.orientation(), truth[-1][:3, :3], atol=1e-6)
+
+
+def test_vo_attitude_applies_initial_heading():
+    fusion = VoAttitudeFusion(FusionConfig(initial_position=(1.0, 2.0, 0.6), initial_yaw=math.pi / 2))
+    rig = transform(rot_x(-0.5), (0.05, 0.0, 0.3))  # camera tilted down on the base
+    odom_offset = transform(rot_z(1.0) @ rot_x(0.3), (5., -2., 1.))
+    assert fusion.add_vo(0.0, odom_offset, rig) == 'initialized'
+    # The base drives 0.1 m forward along its own x axis.
+    forward = odom_offset @ invert(rig) @ transform(np.eye(3), (0.1, 0.0, 0.0)) @ rig
+    assert fusion.add_vo(0.1, forward, rig) == 'accepted'
+    assert np.allclose(fusion.position, (1.0, 2.1, 0.6), atol=1e-9)  # +x of the base is world +y
+    assert np.allclose(fusion.orientation(), rot_z(math.pi / 2), atol=1e-9)
+
+
+def test_vo_attitude_rejects_jump_and_keeps_position():
+    fusion = VoAttitudeFusion(FusionConfig(initial_position=(0.0, 0.0, 0.6)))
+    simulate(WithoutImu(fusion), n=20)
+    before = fusion.position.copy()
+    jump = transform(np.eye(3), (50.0, 0.0, 0.0))
+    assert fusion.add_vo(20 / 15, jump, np.eye(4)) == 'rejected'
+    assert np.allclose(fusion.position, before)

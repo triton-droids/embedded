@@ -1,7 +1,8 @@
 """Body control + safety + Web + feedback-driven collision RViz, without policy/vision.
 
 Real motors are the default; fake mode is explicit and mutually exclusive with
-CAN. No launch action enables, homes or zeros motors. The existing safety-owned
+CAN. No launch action enables, homes or zeros motors; Set Zero admission stays
+off unless abstract_actions_enabled:=true is passed. The existing safety-owned
 JointState relay preserves measured coordinates and timestamps. The URDF state
 publisher performs forward kinematics; world/base translation is not estimated.
 """
@@ -35,7 +36,11 @@ def generate_launch_description():
         DeclareLaunchArgument('port', default_value='8080'),
         DeclareLaunchArgument('control_rate_hz', default_value='50.0'),
         DeclareLaunchArgument('cmd_timeout_s', default_value='0.5'),
+        DeclareLaunchArgument('home_disable_on_complete', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('can_command_timeout_s', default_value='0.5'),
+        DeclareLaunchArgument('can_backend', default_value='python', choices=['python', 'cpp']),
+        DeclareLaunchArgument('abstract_actions_enabled', default_value='false', choices=['true', 'false'],
+                              description='Explicit opt-in for Set Zero (fake or hardware-verified CAN)'),
         DeclareLaunchArgument('display_source_topic', default_value='/joint_states',
                              description='Measured JointState input; policy target display is explicitly selectable'),
         SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
@@ -50,9 +55,12 @@ def generate_launch_description():
             'enable_rl': 'false',
             'control_rate_hz': arg('control_rate_hz'),
             'cmd_timeout_s': arg('cmd_timeout_s'),
+            'home_disable_on_complete': arg('home_disable_on_complete'),
             'can_command_timeout_s': arg('can_command_timeout_s'),
             'can_rt_enabled': 'false',
             'control_rt_enabled': 'false',
+            'can_backend': arg('can_backend'),
+            'abstract_actions_enabled': arg('abstract_actions_enabled'),
         }),
         include('humanoid_safety', 'safety.launch.py', {
             'mode': 'all',

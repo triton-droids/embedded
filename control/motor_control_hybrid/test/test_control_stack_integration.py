@@ -7,14 +7,18 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.error import URLError
 from urllib.request import urlopen
 
 import pytest
 import rclpy
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from motor_control_interfaces.msg import AbstractCommand, MotorCommand
 from motor_control_interfaces.srv import SubmitAbstractCommand
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
 from tf2_msgs.msg import TFMessage
@@ -28,24 +32,49 @@ def test_unified_fake_control_web_safety_and_tf():
         port = sock.getsockname()[1]
     rclpy.init()
     node = rclpy.create_node('unified_control_probe')
+    data_lock = threading.Lock()
     displayed, transforms, commands = [], [], []
-    node.create_subscription(JointState, '/safety/visualization/joint_states', displayed.append, qos_profile_sensor_data)
-    node.create_subscription(TFMessage, '/tf', transforms.append, qos_profile_sensor_data)
-    node.create_subscription(MotorCommand, '/motor_commands', commands.append, 10)
+    def record(buf, msg):
+        with data_lock:
+            buf.append(msg)
+    node.create_subscription(
+        JointState, '/safety/visualization/joint_states',
+        lambda m: record(displayed, m), qos_profile_sensor_data)
+    node.create_subscription(
+        TFMessage, '/tf',
+        lambda m: record(transforms, m), qos_profile_sensor_data)
+    node.create_subscription(
+        MotorCommand, '/motor_commands',
+        lambda m: record(commands, m), 10)
     # Match the body micro-ROS default publisher and the safety subscriber's
     # reliable QoS; a best-effort fixture cannot satisfy that subscription.
     imu_pub = node.create_publisher(Imu, '/imu/data_raw', 10)
     desired_pub = node.create_publisher(MotorCommand, '/desired_motor_subset', 10)
     client = node.create_client(SubmitAbstractCommand, '/control_core/submit_abstract_command')
     mode = [None]
+    imu_seq = [0]
     def inputs():
-        imu = Imu(); imu.header.stamp = node.get_clock().now().to_msg(); imu.orientation.w = 1.
+        tick = imu_seq[0]
+        imu_seq[0] = tick + 1
+        # Small smooth oscillation avoids triggering ImuStuckCheck (50 identical samples).
+        angle = 1e-4 * math.sin(tick * 0.2)
+        imu = Imu()
+        imu.header.stamp = node.get_clock().now().to_msg()
+        imu.orientation.x = math.sin(0.5 * angle)
+        imu.orientation.w = math.cos(0.5 * angle)
+        imu.angular_velocity.x = 1e-3 * math.cos(tick * 0.2)
         imu_pub.publish(imu)
-        if mode[0] is not None:
-            command = MotorCommand(joint_name=['left_hip1_joint'], mode=[mode[0]], position=[.4])
+        current_mode = mode[0]
+        if current_mode is not None:
+            command = MotorCommand(joint_name=['left_hip1_joint'], mode=[current_mode], position=[.4])
             command.header.stamp = node.get_clock().now().to_msg()
             desired_pub.publish(command)
     timer = node.create_timer(.02, inputs)
+    # Keep the 50 Hz IMU publisher spinning independently of blocking HTTP urlopen() calls.
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
     url = f'http://127.0.0.1:{port}/api/status'
     def status():
         try:
@@ -56,16 +85,32 @@ def test_unified_fake_control_web_safety_and_tf():
     def wait(predicate, timeout=18):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=.02)
-            if predicate():
+            with data_lock:
+                ok = predicate()
+            if ok:
                 return
+            time.sleep(.02)
         raise AssertionError('Timed out waiting for unified stack')
     process = None
     with_rviz = os.environ.get('CONTROL_STACK_TEST_RVIZ') == '1'
+    safety_src = Path(get_package_share_directory('humanoid_safety')) / 'config' / 'safety.yaml'
+    safety_cfg = yaml.safe_load(safety_src.read_text())
+    safety_params = safety_cfg['safety_node']['ros__parameters']
+    # fake_motor_node does not emulate CAN bus /can_timing or /motor_telemetry;
+    # keep IMU/feedback/joint limits active with non-RT startup jitter headroom.
+    safety_params['can_link_enabled'] = False
+    safety_params['motor_temperature_enabled'] = False
+    safety_params['motor_fault_enabled'] = False
+    safety_params['motor_feedback_timeout_s'] = 1.5
+    safety_params['imu_timeout_s'] = 1.5
+    with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as sfile:
+        yaml.safe_dump(safety_cfg, sfile, sort_keys=False)
+        fake_safety_path = sfile.name
     with tempfile.TemporaryFile(mode='w+') as log:
         try:
             process = subprocess.Popen(['ros2', 'launch', 'motor_control_hybrid', 'control_test.launch.py',
-                'enable_fake_motor:=true', f'use_rviz:={str(with_rviz).lower()}', f'port:={port}'],
+                'enable_fake_motor:=true', f'use_rviz:={str(with_rviz).lower()}', f'port:={port}',
+                f'safety_config_file:={fake_safety_path}'],
                 stdout=log, stderr=log, start_new_session=True)
             wait(lambda: (data := status()) and data['connected'] and data['estop'] is False
                  and displayed and transforms and client.service_is_ready())
@@ -116,4 +161,7 @@ def test_unified_fake_control_web_safety_and_tf():
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     os.killpg(process.pid, signal.SIGKILL); process.wait()
+            executor.shutdown(timeout_sec=2)
+            spinner.join(timeout=2)
             node.destroy_timer(timer); node.destroy_node(); rclpy.shutdown()
+            Path(fake_safety_path).unlink(missing_ok=True)

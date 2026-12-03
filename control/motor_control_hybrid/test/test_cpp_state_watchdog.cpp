@@ -61,6 +61,12 @@ struct CppControlNodeTestPeer {
     node.safety_estop_active_.store(true);
     EXPECT_FALSE(node.submit_action(action, reason));
     node.safety_estop_active_.store(false);
+
+    const auto expiry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    node.enabled_evidence_["a"] = {false, expiry};
+    EXPECT_FALSE(node.submit_action(action, reason));
+    EXPECT_EQ(reason, "Selected joint must be enabled before Home");
+    node.enabled_evidence_["a"] = {true, expiry};
     ASSERT_TRUE(node.submit_action(action, reason)) << reason;
     EXPECT_TRUE(node.home_active_);
     EXPECT_FALSE(node.action_status().zero_may_have_changed);
@@ -71,13 +77,57 @@ struct CppControlNodeTestPeer {
     node.step_home(node.latest_state_map_);
     EXPECT_LT(node.home_targets_.at("a"), 0.1);
     EXPECT_GT(node.home_targets_.at("a"), 0.09);  // Bounded target step, no jump to zero.
+    EXPECT_LT(node.home_feedforward_velocity_.at("a"), 0.0);
+    EXPECT_EQ(node.action_status().stage, CppControlNode::ActionStatus::RESUMING);
     node.home_targets_.at("a") = 0;
     node.latest_state_map_.at("a").pos = 0;
+    node.step_home(node.latest_state_map_);
+    EXPECT_TRUE(node.home_active_);
+    EXPECT_DOUBLE_EQ(node.home_feedforward_velocity_.at("a"), 0.0);
+    EXPECT_EQ(node.action_status().stage, CppControlNode::ActionStatus::SETTLING);
     node.home_settle_ -= std::chrono::seconds(1);
     node.step_home(node.latest_state_map_);
     EXPECT_FALSE(node.home_active_);
     EXPECT_EQ(node.action_status().stage, CppControlNode::ActionStatus::COMPLETED);
     EXPECT_FALSE(node.has_cmd_);
+
+    // Negative positions must ramp upward with positive feedforward velocity.
+    node.latest_state_map_.at("a").pos = -0.1;
+    action.request_id = "home-negative"; action.header.stamp = node.now();
+    action.valid_until = node.now() + rclcpp::Duration::from_seconds(0.1);
+    ASSERT_TRUE(node.submit_action(action, reason)) << reason;
+    node.home_tick_ -= std::chrono::milliseconds(20);
+    node.step_home(node.latest_state_map_);
+    EXPECT_GT(node.home_targets_.at("a"), -0.1);
+    EXPECT_GT(node.home_feedforward_velocity_.at("a"), 0.0);
+
+    CppControlNode::Action recover = action;
+    recover.operation = CppControlNode::Action::CANCEL;
+    recover.header.stamp = node.now(); recover.valid_until = node.now() + rclcpp::Duration::from_seconds(0.1);
+    ASSERT_TRUE(node.submit_action(recover, reason)) << reason;
+    EXPECT_FALSE(node.home_active_);
+    EXPECT_EQ(node.action_status().stage, CppControlNode::ActionStatus::CANCELLED);
+    EXPECT_EQ(node.action_status().message, "Home cancelled; outputs disabled");
+    recover.operation = CppControlNode::Action::RESET; recover.header.stamp = node.now();
+    recover.valid_until = node.now() + rclcpp::Duration::from_seconds(0.1);
+    ASSERT_TRUE(node.submit_action(recover, reason)) << reason;
+    EXPECT_EQ(node.action_status().stage, CppControlNode::ActionStatus::IDLE);
+    EXPECT_EQ(node.action_status().message, "Home reset; remain disabled");
+
+    // Optional completion policy keeps only selected joints in zero-gain motion mode.
+    node.home_disable_on_complete_ = false;
+    node.latest_state_map_.at("a").pos = 0.0;
+    action.request_id = "home-stay-enabled"; action.header.stamp = node.now();
+    action.valid_until = node.now() + rclcpp::Duration::from_seconds(0.1);
+    ASSERT_TRUE(node.submit_action(action, reason)) << reason;
+    node.home_targets_.at("a") = 0.0; node.home_settle_ -= std::chrono::seconds(1);
+    node.step_home(node.latest_state_map_);
+    EXPECT_FALSE(node.home_active_);
+    EXPECT_EQ(node.action_status().stage, CppControlNode::ActionStatus::COMPLETED);
+    EXPECT_EQ(node.idle_enabled_.count("a"), 1u);
+    EXPECT_EQ(node.idle_enabled_.count("b"), 0u);
+    node.home_disable_on_complete_ = true;
+
     action.request_id = "home-fault"; action.header.stamp = node.now();
     action.valid_until = node.now() + rclcpp::Duration::from_seconds(0.1);
     ASSERT_TRUE(node.submit_action(action, reason)) << reason;
@@ -199,6 +249,17 @@ struct CppControlNodeTestPeer {
     return node.backend_client_->service_is_ready() && node.enabled_evidence_.size() == 2;
   }
   static bool zero_failed(CppControlNode& node) {return node.zero_.status().stage == control_core::OperationStage::Failed;}
+  static const control_core::OperationStatus& zero_status(CppControlNode& node) {return node.zero_.status();}
+  static bool recover(CppControlNode& node, uint8_t operation, std::string& reason) {
+    CppControlNode::Action action; action.header.stamp = node.now();
+    action.request_id = "mock-zero"; action.joint_name = "a"; action.operation = operation;
+    return node.submit_action(action, reason);
+  }
+  static bool has_cmd(CppControlNode& node) {return node.has_cmd_;}
+  static void set_settle(CppControlNode& node, double seconds) {node.operation_limits_.settle_s = seconds;}
+  static bool command_cleared(CppControlNode& node) {
+    return !node.has_cmd_ && node.desired_subset_.empty() && node.minimum_command_source_ > 0;
+  }
   static std::string zero_reason(CppControlNode& node) {return node.zero_.status().message;}
   static void check_default_action_gate(CppControlNode& node) {
     CppControlNode::Action action; action.header.stamp = node.now();
@@ -473,6 +534,115 @@ TEST_F(CppStateWatchdogTest, AsyncMockBackendRejectionKeepsCorePaused) {
   EXPECT_TRUE(CppControlNodeTestPeer::zero_failed(*node)); EXPECT_EQ(calls, 1u);
   EXPECT_NE(CppControlNodeTestPeer::zero_reason(*node).find("mock unsupported profile"), std::string::npos);
   executor.remove_node(node); executor.remove_node(backend);
+}
+
+namespace {
+// Real (non-simulation) backend double: replies `state` to the zero request and
+// serves raw feedback at raw zero, disabled, stopped and freshly stamped.
+struct MockRealBackend {
+  using Service = motor_control_interfaces::srv::ExecuteMotorOperation;
+  using Feedback = motor_control_interfaces::srv::GetMotorFeedback;
+  rclcpp::Node::SharedPtr node;
+  rclcpp::Service<Service>::SharedPtr zero;
+  rclcpp::Service<Feedback>::SharedPtr feedback;
+  size_t calls{0};
+  double raw_position{0.0};
+  explicit MockRealBackend(uint8_t state) : node(std::make_shared<rclcpp::Node>("mock_real_backend")) {
+    zero = node->create_service<Service>("/motor_backend/execute_operation",
+      [this, state](const Service::Request::SharedPtr req, Service::Response::SharedPtr res) {
+        ++calls; res->request_id = req->request_id; res->accepted = true; res->state = state;
+        res->message = state == Service::Response::COMPLETED ? "mock verified" : "mock mechPos mismatch";
+      });
+    feedback = node->create_service<Feedback>("/motor_backend/get_feedback",
+      [this](const Feedback::Request::SharedPtr req, Feedback::Response::SharedPtr res) {
+        res->success = true; res->feedback.joint_name = req->joint_name;
+        res->feedback.available = res->feedback.fresh = true;
+        res->feedback.stamp = node->get_clock()->now(); res->feedback.age_s = 0;
+        res->feedback.status_mode = 0; res->feedback.position_rad = raw_position;
+      });
+  }
+};
+
+template <typename Predicate>
+bool spin_until(rclcpp::executors::SingleThreadedExecutor& executor, CppControlNode& node,
+                Predicate done, double seconds = 3.0) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  while (!done() && std::chrono::steady_clock::now() < deadline) {
+    CppControlNodeTestPeer::observe(node, {"a", "b"});
+    executor.spin_some(); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return done();
+}
+}  // namespace
+
+TEST_F(CppStateWatchdogTest, RealBackendCompletedZeroRebindsOnlyOnPostReplyRawEvidence) {
+  auto node = std::make_shared<CppControlNode>();
+  MockRealBackend backend(MockRealBackend::Service::Response::COMPLETED);
+  backend.raw_position = 0.05;  // not at zero yet: rebind must wait
+  CppControlNodeTestPeer::enable_test_actions(*node);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node); executor.add_node(backend.node);
+  ASSERT_TRUE(spin_until(executor, *node, [&] {return CppControlNodeTestPeer::backend_ready(*node);}));
+  CppControlNodeTestPeer::start_zero(*node);
+  using Stage = control_core::OperationStage;
+  ASSERT_TRUE(spin_until(executor, *node, [&] {
+    return CppControlNodeTestPeer::zero_status(*node).stage == Stage::WaitingRebind;}));
+  EXPECT_EQ(backend.calls, 1u);
+  EXPECT_FALSE(spin_until(executor, *node, [&] {
+    return CppControlNodeTestPeer::zero_status(*node).stage == Stage::Completed;}, 0.3));
+  EXPECT_TRUE(CppControlNodeTestPeer::zero_status(*node).zero_may_have_changed);
+  backend.raw_position = 0.0004;
+  ASSERT_TRUE(spin_until(executor, *node, [&] {
+    return CppControlNodeTestPeer::zero_status(*node).stage == Stage::Completed;}))
+    << CppControlNodeTestPeer::zero_reason(*node);
+  const auto& status = CppControlNodeTestPeer::zero_status(*node);
+  EXPECT_EQ(status.calibration_epoch, 1u);
+  EXPECT_FALSE(status.zero_may_have_changed);
+  EXPECT_EQ(backend.calls, 1u);  // never re-sent
+  EXPECT_TRUE(CppControlNodeTestPeer::command_cleared(*node));
+  CppControlNodeTestPeer::command(*node, "a", 0.3);  // a pre-zero (old-coordinate) target
+  EXPECT_FALSE(CppControlNodeTestPeer::has_cmd(*node));
+  executor.remove_node(node); executor.remove_node(backend.node);
+}
+
+TEST_F(CppStateWatchdogTest, RealBackendFailedZeroKeepsUnknownOutcomeLatched) {
+  auto node = std::make_shared<CppControlNode>();
+  MockRealBackend backend(MockRealBackend::Service::Response::FAILED);
+  CppControlNodeTestPeer::enable_test_actions(*node);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node); executor.add_node(backend.node);
+  ASSERT_TRUE(spin_until(executor, *node, [&] {return CppControlNodeTestPeer::backend_ready(*node);}));
+  CppControlNodeTestPeer::start_zero(*node);
+  ASSERT_TRUE(spin_until(executor, *node, [&] {return CppControlNodeTestPeer::zero_failed(*node);}));
+  const auto& status = CppControlNodeTestPeer::zero_status(*node);
+  EXPECT_TRUE(status.zero_may_have_changed);
+  EXPECT_NE(status.message.find("mock mechPos mismatch"), std::string::npos);
+  EXPECT_EQ(status.calibration_epoch, 0u);
+  std::string reason;
+  EXPECT_FALSE(CppControlNodeTestPeer::recover(*node, motor_control_interfaces::msg::AbstractCommand::RESET, reason));
+  EXPECT_NE(reason.find("reconciliation"), std::string::npos) << reason;
+  EXPECT_EQ(backend.calls, 1u);
+  executor.remove_node(node); executor.remove_node(backend.node);
+}
+
+TEST_F(CppStateWatchdogTest, CancelThenResetRecoversBeforeBackendWrite) {
+  auto node = std::make_shared<CppControlNode>();
+  MockRealBackend backend(MockRealBackend::Service::Response::COMPLETED);
+  CppControlNodeTestPeer::enable_test_actions(*node);
+  CppControlNodeTestPeer::set_settle(*node, 5.0);  // stays in Settling: nothing sent to the backend
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node); executor.add_node(backend.node);
+  ASSERT_TRUE(spin_until(executor, *node, [&] {return CppControlNodeTestPeer::backend_ready(*node);}));
+  CppControlNodeTestPeer::start_zero(*node);
+  spin_until(executor, *node, [] {return false;}, 0.1);
+  std::string reason;
+  ASSERT_TRUE(CppControlNodeTestPeer::recover(*node, motor_control_interfaces::msg::AbstractCommand::CANCEL, reason)) << reason;
+  EXPECT_EQ(CppControlNodeTestPeer::zero_status(*node).stage, control_core::OperationStage::Cancelled);
+  EXPECT_FALSE(CppControlNodeTestPeer::zero_status(*node).zero_may_have_changed);
+  ASSERT_TRUE(CppControlNodeTestPeer::recover(*node, motor_control_interfaces::msg::AbstractCommand::RESET, reason)) << reason;
+  EXPECT_EQ(CppControlNodeTestPeer::zero_status(*node).stage, control_core::OperationStage::Idle);
+  EXPECT_EQ(backend.calls, 0u);
+  executor.remove_node(node); executor.remove_node(backend.node);
 }
 
 TEST_F(CppStateWatchdogTest, HomeUsesCurrentZeroAndHonorsOwnershipLimitsAndWatchdog) {

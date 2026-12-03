@@ -41,9 +41,21 @@
         <div class="action"><button id="allZeroButton" class="danger" disabled>All motors · Set Zero</button></div>
         <div class="action"><button id="homeButton" disabled>Home · review</button><p>Move the selected joint to its current coordinate zero (0 rad) using a limited trajectory.</p></div>
         <div class="action"><button id="zeroButton" class="danger" disabled>Set Zero · review</button><p>Make the current physical position the motor's mechanical zero. This changes the coordinate reference.</p></div>
-        <p class="muted">Set Zero requests are submitted to control_core for admission. Home moves to the current coordinate zero (0 rad), without changing encoder zero or enabling motors.</p>
+        <p class="muted">Set Zero requests are submitted to control_core for admission (off unless the core runs with <code>abstract_actions_enabled:=true</code>; real CAN also needs a <code>hardware_verified</code> registry). Home moves to the current coordinate zero (0 rad), without changing encoder zero or enabling motors.</p>
       </section>
-      <section class="panel" aria-labelledby="statusTitle"><h2 id="statusTitle">Action status</h2><p class="detail" id="actionStatus" role="status">No action sent.</p><ul id="actionResults"></ul><p class="muted">Action results show the last verified state. Continuous enable/calibration telemetry is unavailable.</p></section>
+      <section class="panel" aria-labelledby="zeroOpTitle">
+        <div class="panel-head"><h2 id="zeroOpTitle">Home / Set Zero operation</h2><span class="badge" id="zeroStageBadge">none</span></div>
+        <dl class="readings">
+          <div><dt>Joint · request</dt><dd id="zeroOpTarget">—</dd></div>
+          <div><dt>Stage</dt><dd id="zeroOpStage">—</dd></div>
+          <div><dt>Calibration epoch</dt><dd id="zeroOpEpoch">—</dd></div>
+          <div><dt>Zero may have changed</dt><dd id="zeroOpChanged">—</dd></div>
+        </dl>
+        <p class="detail" id="zeroOpMessage" role="status">No Home or Set Zero submitted from this UI.</p>
+        <div class="action"><button id="zeroCancelButton" class="danger" disabled>Cancel operation · review</button><button id="zeroResetButton" disabled>Reset failed/cancelled · review</button></div>
+        <p class="muted">A failed or cancelled Home or Set Zero remains disabled until Reset. Set Zero Reset is refused while <em>zero may have changed</em> is true: reconcile the coordinate state before recovery.</p>
+      </section>
+      <section class="panel" aria-labelledby="statusTitle"><h2 id="statusTitle">Action status</h2><p class="detail" id="actionStatus" role="status">No action sent.</p><ul id="actionResults"></ul><p class="muted">Action results show the last verified state, including the control_core stage of the tracked request.</p></section>
     </aside>
     <section class="panel config-panel" aria-labelledby="configTitle">
       <div class="panel-head"><div><h2 id="configTitle">Motor configuration</h2><p class="muted">All configured joints and fields · updates from the server's selected YAML file</p></div></div>

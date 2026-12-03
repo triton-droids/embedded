@@ -78,7 +78,8 @@ def test_fresh_feedback_does_not_hide_latched_or_reported_fault(node, faults, tr
     ('zero-1', 'knee', 6),  # Raw CAN frame numbers are not ROS operations.
     ('zero-1', 'knee', 2), ('zero-1', 'missing', 1), ('', 'knee', 1),
     ('x' * 129, 'knee', 1)])
-def test_zero_endpoint_never_transmits_without_transaction_support(node, request_id, joint, operation):
+def test_zero_endpoint_rejects_invalid_or_unverified_requests_without_transmit(
+        node, request_id, joint, operation):
     response = node._operation_callback(ExecuteMotorOperation.Request(
         request_id=request_id, joint_name=joint, operation=operation), ExecuteMotorOperation.Response())
     assert not response.accepted and response.state == response.REJECTED
@@ -86,8 +87,15 @@ def test_zero_endpoint_never_transmits_without_transaction_support(node, request
     assert not node.bus_by_joint['knee'].mock_calls
 
 
-def test_zero_endpoint_explicitly_reports_missing_workflow(node):
+def test_zero_endpoint_requires_hardware_verified_registry(node):
+    # The fixture (like the tracked motors.yaml) is not hardware_verified: true.
     response = node._operation_callback(ExecuteMotorOperation.Request(
         request_id='zero-1', joint_name='knee', operation=1), ExecuteMotorOperation.Response())
-    assert 'pause/exclusive lease' in response.message
+    assert 'hardware_verified' in response.message
     assert 'no CAN command sent' in response.message
+    node.hardware_verified = True
+    node.estop_active.set()
+    response = node._operation_callback(ExecuteMotorOperation.Request(
+        request_id='zero-2', joint_name='knee', operation=1), ExecuteMotorOperation.Response())
+    assert not response.accepted and 'estop' in response.message
+    assert not node.bus_by_joint['knee'].mock_calls

@@ -133,6 +133,151 @@ def test_lifecycle_all_uses_typed_core_operation(action, operation):
     assert bridge.snapshot()['result']['completed'] == 2
 
 
+def zero_status(request_id, stage, epoch=0, changed=False, message='m'):
+    return AbstractCommandStatus(request_id=request_id, joint_name='knee', stage=stage, message=message,
+                                 calibration_epoch=epoch, zero_may_have_changed=changed)
+
+
+def test_zero_stage_epoch_and_changed_flag_are_tracked():
+    bridge, client, status = setup_bridge()
+    result = bridge.submit(dict(action='zero', joint_name='knee'), status)
+    bridge.tick()
+    zero = bridge.snapshot()['zero']
+    assert zero['request_id'] == result['request_id'] and zero['stage_name'] == 'queued'
+    client.call_async.return_value.set_result(SimpleNamespace(
+        accepted=True, message='Accepted', status=zero_status(result['request_id'], AbstractCommandStatus.DECELERATING)))
+    assert bridge.snapshot()['zero']['stage_name'] == 'decelerating'
+    bridge.on_status(zero_status(result['request_id'], AbstractCommandStatus.WAITING_REBIND, 0, True))
+    snapshot = bridge.snapshot()
+    assert snapshot['zero']['zero_may_have_changed'] and snapshot['zero']['stage_name'] == 'waiting_rebind'
+    assert snapshot['result']['stage'] == AbstractCommandStatus.WAITING_REBIND and snapshot['busy']
+    bridge.on_status(zero_status('other-home', AbstractCommandStatus.COMPLETED))
+    assert bridge.snapshot()['zero']['stage_name'] == 'waiting_rebind'  # other operations do not overwrite
+    assert bridge.snapshot()['core']['request_id'] == 'other-home'
+    bridge.on_status(zero_status(result['request_id'], AbstractCommandStatus.COMPLETED, 1, False, 'verified'))
+    snapshot = bridge.snapshot()
+    assert snapshot['zero']['calibration_epoch'] == 1 and not snapshot['zero']['zero_may_have_changed']
+    assert snapshot['result']['state'] == 'completed' and not snapshot['busy']
+
+
+def test_cancel_preempts_running_zero_with_its_own_request_id_even_offline():
+    bridge, client, status = setup_bridge()
+    first, second = Future(), Future()
+    client.call_async.side_effect = [first, second]
+    zero = bridge.submit(dict(action='zero', joint_name='knee'), status)
+    bridge.tick()
+    status['estop'] = True; status['motors'][0]['online'] = False
+    with pytest.raises(ValueError):
+        bridge.submit(dict(action='cancel', joint_name='ankle'), status)  # wrong joint
+    cancel = bridge.submit(dict(action='cancel', joint_name='knee'), status)
+    bridge.tick()
+    request = client.call_async.call_args[0][0].command
+    assert request.operation == AbstractCommand.CANCEL and request.request_id == zero['request_id']
+    assert cancel['action'] == 'cancel'
+    client.remove_pending_request.assert_called_once_with(first)
+    first.set_result(SimpleNamespace(accepted=True, message='late zero reply', status=SimpleNamespace(stage=1)))
+    assert bridge.snapshot()['result']['state'] == 'queued'  # late reply never counts for cancel
+    bridge.on_status(zero_status(zero['request_id'], AbstractCommandStatus.CANCELLED, message='Cancelled'))
+    assert bridge.snapshot()['result']['state'] == 'queued'
+    second.set_result(SimpleNamespace(accepted=True, message='Cancelled',
+                                      status=zero_status(zero['request_id'], AbstractCommandStatus.CANCELLED)))
+    snapshot = bridge.snapshot()
+    assert snapshot['result']['state'] == 'completed' and not snapshot['busy']
+    assert snapshot['zero']['stage_name'] == 'cancelled'
+
+
+def test_reset_targets_tracked_zero_and_returns_it_to_idle():
+    bridge, client, status = setup_bridge()
+    futures = [Future(), Future()]
+    client.call_async.side_effect = futures
+    zero = bridge.submit(dict(action='zero', joint_name='knee'), status)
+    bridge.tick()
+    futures[0].set_result(SimpleNamespace(accepted=True, message='Accepted', status=SimpleNamespace(stage=1)))
+    bridge.on_status(zero_status(zero['request_id'], AbstractCommandStatus.FAILED, message='Backend rejected'))
+    assert bridge.snapshot()['result']['state'] == 'failed' and not bridge.snapshot()['busy']
+    bridge.submit(dict(action='reset', joint_name='knee'), status)
+    bridge.tick()
+    request = client.call_async.call_args[0][0].command
+    assert request.operation == AbstractCommand.RESET and request.request_id == zero['request_id']
+    futures[1].set_result(SimpleNamespace(accepted=True, message='Reset; explicit enable required',
+                                          status=AbstractCommandStatus(stage=AbstractCommandStatus.IDLE)))
+    snapshot = bridge.snapshot()
+    assert snapshot['result']['state'] == 'completed'
+    assert snapshot['zero']['stage_name'] == 'idle' and snapshot['zero']['zero_may_have_changed'] is False
+
+
+
+def test_home_can_be_cancelled_with_its_original_request_id():
+    bridge, client, status = setup_bridge()
+    futures = [Future(), Future()]
+    client.call_async.side_effect = futures
+    home = bridge.submit(dict(action='home', joint_name='knee'), status)
+    bridge.tick()
+    futures[0].set_result(SimpleNamespace(accepted=True, message='Accepted', status=SimpleNamespace(stage=1)))
+    bridge.on_status(zero_status(home['request_id'], AbstractCommandStatus.RESUMING, message='moving'))
+    bridge.submit(dict(action='cancel', joint_name='knee'), status)
+    bridge.tick()
+    request = client.call_async.call_args[0][0].command
+    assert request.operation == AbstractCommand.CANCEL and request.request_id == home['request_id']
+    futures[1].set_result(SimpleNamespace(
+        accepted=True, message='Home cancelled; outputs disabled',
+        status=zero_status(home['request_id'], AbstractCommandStatus.CANCELLED, message='cancelled')))
+    snapshot = bridge.snapshot()
+    assert snapshot['result']['state'] == 'completed' and not snapshot['busy']
+    assert snapshot['recovery']['operation'] == 'home'
+    assert snapshot['recovery']['stage_name'] == 'cancelled'
+    assert snapshot['zero'] is None
+
+
+def test_failed_home_can_be_reset_without_overwriting_zero_history():
+    bridge, client, status = setup_bridge()
+    futures = [Future(), Future()]
+    client.call_async.side_effect = futures
+    home = bridge.submit(dict(action='home', joint_name='knee'), status)
+    bridge.tick()
+    futures[0].set_result(SimpleNamespace(accepted=True, message='Accepted', status=SimpleNamespace(stage=1)))
+    bridge.on_status(zero_status(home['request_id'], AbstractCommandStatus.FAILED, message='tracking error'))
+    assert bridge.snapshot()['result']['state'] == 'failed'
+    bridge.submit(dict(action='reset', joint_name='knee'), status)
+    bridge.tick()
+    request = client.call_async.call_args[0][0].command
+    assert request.operation == AbstractCommand.RESET and request.request_id == home['request_id']
+    futures[1].set_result(SimpleNamespace(
+        accepted=True, message='Home reset; remain disabled',
+        status=zero_status(home['request_id'], AbstractCommandStatus.IDLE, message='reset')))
+    snapshot = bridge.snapshot()
+    assert snapshot['result']['state'] == 'completed'
+    assert snapshot['recovery']['operation'] == 'home'
+    assert snapshot['recovery']['stage_name'] == 'idle'
+    assert snapshot['zero'] is None
+
+def test_reset_rejection_is_reported_and_recovery_needs_a_tracked_zero():
+    bridge, client, status = setup_bridge()
+    with pytest.raises(ValueError, match='No Set Zero'):
+        bridge.submit(dict(action='reset', joint_name='knee'), status)
+    zero = bridge.submit(dict(action='zero', joint_name='knee'), status)
+    bridge.tick()
+    with pytest.raises(ValueError, match='pending'):
+        bridge.submit(dict(action='reset', joint_name='knee'), status)  # zero still active
+    bridge.on_status(zero_status(zero['request_id'], AbstractCommandStatus.FAILED, 0, True))
+    client.call_async.return_value = Future()
+    bridge.submit(dict(action='reset', joint_name='knee'), status)
+    bridge.tick()
+    client.call_async.return_value.set_result(SimpleNamespace(
+        accepted=False, message='Zero outcome unknown; coordinate reconciliation required',
+        status=SimpleNamespace(stage=AbstractCommandStatus.REJECTED)))
+    snapshot = bridge.snapshot()
+    assert snapshot['result']['state'] == 'rejected' and 'reconciliation' in snapshot['result']['message']
+    assert snapshot['zero']['zero_may_have_changed'] is True
+
+
+def test_unknown_action_is_rejected_before_ros():
+    bridge, client, status = setup_bridge()
+    with pytest.raises(ValueError):
+        bridge.submit(dict(action='write_can', joint_name='knee'), status)
+    client.call_async.assert_not_called()
+
+
 def test_disable_can_preempt_pending_action_with_offline_feedback_and_estop():
     bridge, client, status = setup_bridge()
     first = Future(); second = Future(); client.call_async.side_effect = [first, second]

@@ -55,11 +55,19 @@ def setup(context):
             # Device mapping also accepts a stable host /dev/serial/by-id path.
             # Host IPC lets Fast DDS share memory with host-side ROS processes.
             # Pass an argv list: no shell quoting or interactive sudo is involved.
+            # The Agent embeds Fast DDS. With the workspace's local CycloneDDS
+            # profile it must use the same loopback-only Fast DDS profile
+            # (scripts/dds_env.sh), or neither side discovers the other.
+            fastdds_profile = os.environ.get('FASTRTPS_DEFAULT_PROFILES_FILE', '')
+            profile_args = (['--volume', f'{fastdds_profile}:/humanoid_fastdds.xml:ro',
+                             '--env', 'FASTRTPS_DEFAULT_PROFILES_FILE=/humanoid_fastdds.xml']
+                            if fastdds_profile else [])
             actions.append(ExecuteProcess(
                 cmd=['docker', 'run', '--rm', '--init',
                      '--name', 'head-tracking-agent', '--network', 'host',
                      '--ipc', 'host', '--device', f'{port}:/dev/head_mcu',
                      '--env', f'ROS_DOMAIN_ID={os.environ.get("ROS_DOMAIN_ID", "0")}',
+                     *profile_args,
                      value('agent_image'), 'serial', '--dev', '/dev/head_mcu',
                      '-b', baud, '-v4'],
                 output='screen', on_exit=stop_with('micro-ROS Agent')))
@@ -101,6 +109,8 @@ def setup(context):
             parameters['model_path'] = value('model_path')
         if value('use_cuda') != 'auto':
             parameters['use_cuda'] = boolean('use_cuda')
+        parameters['target_class_id'] = int(value('target_class_id'))
+        parameters['track_target'] = boolean('track_target')
         actions.append(Node(
             package='humanoid_vision', executable='ball_detection_node',
             ros_arguments=['--log-level', value('log_level')],
@@ -149,7 +159,10 @@ def generate_launch_description():
         ('command_topic', '/head/servo_target_rad', 'MCU target radians'),
         ('show_image', 'false', 'Display box and image centers (requires GUI)'),
         ('use_cuda', 'auto', 'auto uses detector build default; or true/false'),
+        ('target_class_id', '-1', 'Only this class becomes the target; -1 any (face), 0 ball (td-perception)'),
         ('model_path', '', 'Optional override of detector model'),
+        ('track_target', 'true',
+         'Lock on to one target across frames (gating, smoothing, short coasting)'),
         ('axis', 'yaw', 'yaw or pitch; one servo only'),
         ('direction', '-1.0', 'Reverse to 1.0 if error grows'),
         ('kp', '1.0', 'Visual P gain'),

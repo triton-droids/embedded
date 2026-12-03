@@ -20,11 +20,17 @@ import rclpy
 import yaml
 from motor_control_interfaces.msg import MotorCommand
 from motor_control_interfaces.srv import ExecuteMotorOperation, GetMotorFeedback
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from robstride_dynamics import CommunicationType, Motor, ParameterType, RobstrideBus
-from motor_control_hybrid.motor_configuration import validate_registry
+from motor_control_hybrid.motor_configuration import (
+    CAN_TIMEOUT_INDEX, CAN_TIMEOUT_TICKS_PER_S, parameter_payload, validate_registry)
 from motor_control_hybrid.can_transport import NonblockingRobstrideBus, LatestCommandMailbox
+from motor_control_hybrid.zero_transaction import (
+    COMPLETED as ZERO_COMPLETED, FAILED as ZERO_FAILED, REJECTED as ZERO_REJECTED,
+    ZeroContext, ZeroLimits, ZeroTransaction)
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, String
 
@@ -44,9 +50,18 @@ class PythonCanNode(Node):
             if not 1 <= priority <= 99:
                 raise ValueError('CAN RT priorities must be between 1 and 99')
         self.declare_parameter('publish_rate_hz', 50.0)
-        # Legacy launch compatibility only: RX now continuously consumes frames.
+        # RX continuously consumes frames. feedback_poll_when_idle: probe enabled
+        # joints that have no motion command yet, and disabled joints, at
+        # feedback_poll_hz (see _poll_idle_feedback); RobStride firmware only
+        # reports in reply to a frame.
         self.declare_parameter('feedback_poll_hz', 50.0)
         self.declare_parameter('feedback_poll_when_idle', True)
+        self.poll_when_idle = bool(self.get_parameter('feedback_poll_when_idle').value)
+        poll_rate = float(self.get_parameter('feedback_poll_hz').value)
+        if not (math.isfinite(poll_rate) and poll_rate > 0):
+            raise ValueError('feedback_poll_hz must be finite and positive')
+        self.feedback_poll_period_s = 1.0 / poll_rate
+        self.last_idle_poll = {}  # CAN worker thread only
         self.declare_parameter('feedback_timeout_s', 0.1)
         # A transport-local watchdog: upstream process death must not leave MIT
         # targets being retransmitted forever. Zero/negative disables are forbidden.
@@ -57,6 +72,18 @@ class PythonCanNode(Node):
         self.feedback_timeout_s = float(self.get_parameter('feedback_timeout_s').value)
         if not 0 < self.feedback_timeout_s <= 1.0:
             raise ValueError('feedback_timeout_s must be in (0, 1]')
+        # SET_MECHANICAL_ZERO verification bounds (raw motor coordinates).
+        self.declare_parameter('zero_settled_velocity_rad_s', 0.02)
+        self.declare_parameter('zero_position_tolerance_rad', 0.01)
+        self.zero_limits = ZeroLimits(
+            settled_velocity=float(self.get_parameter('zero_settled_velocity_rad_s').value),
+            position_tolerance=float(self.get_parameter('zero_position_tolerance_rad').value),
+            fresh_s=self.feedback_timeout_s).validate()
+        # Active transaction (TX-thread driven; RX reads it under state_lock)
+        # and every request_id ever admitted, so a replay never re-zeroes.
+        self.zero_txn = None
+        self.zero_request_ids = set()
+        self.zero_admission_lock = threading.Lock()
 
         cfg_path = self.get_parameter('motor_config_file').get_parameter_value().string_value
         publish_rate = self.get_parameter('publish_rate_hz').get_parameter_value().double_value
@@ -96,15 +123,32 @@ class PythonCanNode(Node):
         self.inhibited_since = {joint: float('-inf') for joint in self.motor_name_by_joint}
         self.pending_disable = set()
         self.enable_pending = {}
+        # Last submitted state per joint ('enable', 'disable', 'active'), for logging only.
+        self.submitted_state = {}
         self.enable_reports = {}
         self.enable_report_lock = threading.Lock()
         self._awaiting_enable_ack = threading.Event()
+        # Verified ENABLE: joint -> (submitted_at, last read request) while its
+        # firmware parameters are written and read back; the ENABLE frame is
+        # sent only after every value matches. TX-thread owned.
+        self.firmware_pending = {}
+        # (joint, index) -> (value bytes, host monotonic receipt) of type-17 replies.
+        self.param_readback = {}
+        # joint -> host monotonic time its enable was confirmed (Motor mode).
+        self.enabled_at = {}
         self.tx_period_s = 1.0 / publish_rate if publish_rate > 0.0 else 0.02
         self._tx_wakeup = threading.Event()
         self.transport_fault = threading.Event()
         self.running = True
         self.timing = {'tx_cycles': 0, 'tx_max_work_ms': 0.0, 'tx_errors': 0,
-                       'rx_frames': 0, 'rx_ignored': 0}
+                       'idle_feedback_polls': 0, 'disabled_feedback_polls': 0, 'rx_frames': 0, 'rx_ignored': 0}
+        for joint, settings in self.motor_settings.items():
+            for index, _, name, value in settings.firmware_writes:
+                seconds = value / CAN_TIMEOUT_TICKS_PER_S
+                if index == CAN_TIMEOUT_INDEX and seconds <= self.command_timeout_s:
+                    raise ValueError(f'{joint}: firmware_can_timeout_s must exceed '
+                                     f'command_timeout_s ({self.command_timeout_s}); '
+                                     'the host watchdog acts first')
         self._joint_by_motor = {
             (bus.channel, self.motor_name_by_joint[joint]): joint
             for joint, bus in self.bus_by_joint.items()}
@@ -131,8 +175,13 @@ class PythonCanNode(Node):
         )
         self.feedback_service = self.create_service(
             GetMotorFeedback, 'motor_backend/get_feedback', self._get_feedback_callback)
+        # The zero service waits for the TX-owned transaction (< 2 s). Its own
+        # callback group plus the multithreaded executor in main() keep
+        # joint_states, commands and feedback services running meanwhile.
+        self.operation_group = MutuallyExclusiveCallbackGroup()
         self.operation_service = self.create_service(
-            ExecuteMotorOperation, 'motor_backend/execute_operation', self._operation_callback)
+            ExecuteMotorOperation, 'motor_backend/execute_operation', self._operation_callback,
+            callback_group=self.operation_group)
         estop_qos = QoSProfile(
             depth=1,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -184,6 +233,8 @@ class PythonCanNode(Node):
         self.freq_hz = float(params.get('FREQ_HZ', 0.8))
 
         self.motor_settings = validate_registry(params)
+        # Startup only refuses an explicit false; zeroing requires an explicit true.
+        self.hardware_verified = params.get('hardware_verified') is True
         motors_cfg = params.get('motors', {}) or {}
         self.motor_identity = {
             name: dict(joint_name=name,
@@ -229,6 +280,60 @@ class PythonCanNode(Node):
                 )
             except Exception as e:
                 self.get_logger().error(f'Failed to connect {iface}: {e}')
+
+    def _apply_firmware_parameters(self, bus, joint_name: str, motor_name: str, write=True):
+        """Write (motor still disabled) and request readback of firmware parameters."""
+        writes = getattr(self.motor_settings[joint_name], 'firmware_writes', ())
+        for index, kind, name, value in writes:
+            if write:
+                dtype = np.uint32 if kind == 'u32' else np.float32
+                self._write_parameter(bus, joint_name, motor_name, (index, dtype, name), value)
+            bus.read_parameter(motor_name, index)
+        return bool(writes)
+
+    def _process_firmware_readback(self):
+        """Send the deferred ENABLE once every firmware parameter reads back as written.
+
+        A missing reply is re-requested every 50 ms; a wrong value never enables
+        the motor and the ENABLE simply expires with its command deadline.
+        """
+        if not getattr(self, 'firmware_pending', None):
+            return
+        now = time.monotonic()
+        for joint, (submitted_at, requested_at) in list(self.firmware_pending.items()):
+            if joint not in self.enable_pending:
+                self.firmware_pending.pop(joint, None)
+                continue
+            bus, motor_name = self.bus_by_joint[joint], self.motor_name_by_joint[joint]
+            verified = True
+            for index, kind, name, value in self.motor_settings[joint].firmware_writes:
+                with self.state_lock:
+                    reply = self.param_readback.get((joint, index))
+                if reply is None or reply[1] < submitted_at:
+                    verified = False
+                elif reply[0] != parameter_payload(kind, value):
+                    verified = False
+                    self.get_logger().error(
+                        f'{joint}: {name} reads back {reply[0].hex()}, wrote {value}; '
+                        'motor stays disabled', throttle_duration_sec=1.0)
+            if verified:
+                # Arm before I/O: the Motor-mode ack (which may arrive before
+                # bus.enable returns) must be newer than this, not the request.
+                self.firmware_pending.pop(joint, None)
+                self.enable_pending[joint] = time.monotonic()
+            try:
+                with self.bus_locks[bus.channel]:
+                    if verified:
+                        bus.enable(motor_name)
+                    elif now - requested_at >= 0.05:
+                        self.firmware_pending[joint] = (submitted_at, now)
+                        self._apply_firmware_parameters(bus, joint, motor_name, write=False)
+            except Exception as exc:
+                self.get_logger().error(f'{joint}: firmware readback I/O failed: {exc}',
+                                        throttle_duration_sec=1.0)
+                continue
+            if verified:
+                self.get_logger().info(f'{joint}: firmware parameters verified; enable sent')
 
     def _clamp(self, value: float, min_value: float, max_value: float) -> float:
         return max(min(value, max_value), min_value)
@@ -312,6 +417,16 @@ class PythonCanNode(Node):
                     continue
                 sample = bus.decode_feedback(frame)
                 if sample is None:
+                    reply = (bus.decode_parameter_reply(frame)
+                             if hasattr(bus, 'decode_parameter_reply') else None)
+                    if reply is not None:
+                        joint = self._joint_by_motor.get((bus.channel, reply.motor_name))
+                        if joint is not None:
+                            with self.state_lock:
+                                self.param_readback[(joint, reply.index)] = (
+                                    reply.value, time.monotonic())
+                            self._tx_wakeup.set()
+                        continue
                     self.timing['rx_ignored'] += 1
                     continue
                 self.timing['rx_frames'] += 1
@@ -320,8 +435,28 @@ class PythonCanNode(Node):
                 if age <= self.feedback_timeout_s:
                     received_at = time.monotonic() - age
                     source_stamp = self.get_clock().now().nanoseconds * 1e-9 - age
+                    reanchor = False
                     with self.state_lock:
+                        previous = self.raw_feedback.get(joint)
                         self.raw_feedback[joint] = (sample, received_at, source_stamp)
+                        txn = getattr(self, 'zero_txn', None)
+                        if txn is not None and txn.joint == joint:
+                            # Only the authorized zero of this joint may move its
+                            # raw baseline, once, to the verified post-write zero.
+                            reanchor = txn.may_reanchor(received_at, sample.position)
+                            txn.anchored = txn.anchored or reanchor
+                            self._tx_wakeup.set()
+                    if reanchor:
+                        ankle = getattr(self.motor_settings[joint], 'ankle', None)
+                        if ankle is not None:
+                            ankle.last_time = None  # no finite-difference spike across the zero
+                        self.get_logger().info(
+                            f'{joint}: feedback baseline re-anchored at post-zero raw position '
+                            f'{sample.position:+.4f} rad (authorized zero {txn.request_id})')
+                    elif previous is not None:
+                        # Raises (latching the transport fault) on an impossible step.
+                        self.motor_settings[joint].check_feedback_step(
+                            (previous[0].position, previous[1]), (sample.position, received_at))
                 if sample.fault_bits:
                     raise RuntimeError(f'{sample.motor_name}: status fault bits 0x{sample.fault_bits:02x}')
                 if age > self.feedback_timeout_s:
@@ -385,28 +520,132 @@ class PythonCanNode(Node):
         return response
 
     def _operation_callback(self, request, response):
-        """Reserve typed zero admission; never offer an unguarded type-6 send.
+        """Typed SET_MECHANICAL_ZERO; the CAN TX/RX owners execute it.
 
-        No profile in this repository proves that the installed firmware/mode
-        supports safe zeroing. The future TX-owned transaction also requires a
-        core pause lease and post-write raw readback before it may be admitted.
-        A caller-provided 'stopped' flag cannot substitute for those mechanisms.
+        Static admission happens here (no CAN I/O); the transaction itself is
+        stepped by the TX thread (zero_transaction.py) and this callback only
+        waits for its terminal result. REJECTED promises that no type-6 frame
+        was sent; COMPLETED/FAILED (accepted=True) mean it was. A caller's
+        'stopped' flag can never substitute for the raw-feedback checks.
         """
         response.request_id = request.request_id
         response.accepted = False
         response.state = ExecuteMotorOperation.Response.REJECTED
-        if not request.request_id or len(request.request_id) > 128:
-            response.message = 'request_id must contain 1–128 characters'
-        elif request.joint_name not in self.motor_identity:
-            response.message = 'Unknown joint'
-        elif request.operation != ExecuteMotorOperation.Request.SET_MECHANICAL_ZERO:
-            response.message = 'Unsupported operation; use typed ROS constants, not CAN frame numbers'
-        elif self.estop_active.is_set() or self.transport_fault.is_set():
-            response.message = 'Safety estop or CAN transport fault is active'
+        reason = self._zero_admission_error(request)
+        if reason:
+            response.message = reason + '; no CAN command sent'
+            return response
+        txn = ZeroTransaction(request.request_id, request.joint_name, time.monotonic(),
+                              self.zero_limits)
+        with self.zero_admission_lock:
+            if getattr(self, 'zero_txn', None) is not None:
+                response.message = 'Another zero transaction is active; no CAN command sent'
+                return response
+            if request.request_id in self.zero_request_ids:
+                response.message = 'Duplicate request_id: replay refused; no CAN command sent'
+                return response
+            self.zero_request_ids.add(request.request_id)
+            with self.state_lock:
+                self.zero_txn = txn
+        self.get_logger().warn(f'{request.joint_name}: SET_MECHANICAL_ZERO {request.request_id} admitted; '
+                               'TX owner verifying stop, run_mode and readback')
+        self._tx_wakeup.set()
+        budget = (txn.limits.precheck_s + 2 * txn.limits.parameter_s + txn.limits.verify_s + 1.0)
+        deadline = time.monotonic() + budget
+        while not txn.done and time.monotonic() < deadline and self.running and rclpy.ok():
+            time.sleep(0.005)  # TX steps it; RX wakes TX on its replies
+        with self.state_lock:
+            if not txn.done:
+                txn.abandon('Backend service deadline passed')
+            if self.zero_txn is txn:
+                self.zero_txn = None
+        state, message = txn.result
+        response.message = message
+        if state == ZERO_COMPLETED:
+            response.accepted, response.state = True, ExecuteMotorOperation.Response.COMPLETED
+            self.get_logger().info(
+                f'{request.joint_name}: SET_MECHANICAL_ZERO {request.request_id} {state}: {message}')
+        elif state == ZERO_FAILED:
+            response.accepted, response.state = True, ExecuteMotorOperation.Response.FAILED
+            self.get_logger().error(
+                f'{request.joint_name}: SET_MECHANICAL_ZERO {request.request_id} {state}: {message}')
         else:
-            response.message = ('Not ready: control_core pause/exclusive lease, verified firmware/run_mode '
-                                'profile and zero readback transaction are not implemented; no CAN command sent')
+            self.get_logger().warn(
+                f'{request.joint_name}: SET_MECHANICAL_ZERO {request.request_id} {state}: {message}')
         return response
+
+    def _zero_admission_error(self, request):
+        """Static checks only; '' means the TX-owned transaction may start."""
+        ids = getattr(self, 'zero_request_ids', set())
+        if not request.request_id or len(request.request_id) > 128:
+            return 'request_id must contain 1–128 characters'
+        if request.request_id in ids:
+            return 'Duplicate request_id: replay refused'
+        if len(ids) >= 256:
+            return 'Zero request_id history exhausted; restart the backend after review'
+        if request.operation != ExecuteMotorOperation.Request.SET_MECHANICAL_ZERO:
+            return 'Unsupported operation; use typed ROS constants, not CAN frame numbers'
+        if request.joint_name not in self.motor_identity or request.joint_name not in self.bus_by_joint:
+            return 'Unknown joint or joint without an open CAN bus (exactly one registry joint)'
+        if getattr(self, 'hardware_verified', False) is not True:
+            return ('Registry hardware_verified is not true: zero requires a hardware-verified '
+                    'motor registry')
+        if self.estop_active.is_set() or self.transport_fault.is_set():
+            return 'Safety estop or CAN transport fault is active'
+        return ''
+
+    def _zero_owns(self, joint):
+        txn = getattr(self, 'zero_txn', None)
+        return txn is not None and txn.joint == joint and not txn.done
+
+    def _zero_host_disabled(self, joint):
+        """TX-thread view: nothing enabled, pending or active for this joint."""
+        with self.active_command_lock:
+            active = joint in self.active_commands
+        return not (active or joint in self.enable_pending
+                    or joint in getattr(self, 'firmware_pending', {})
+                    or joint in getattr(self, 'enabled_at', {})
+                    or joint in self.pending_disable)
+
+    def _process_zero_transaction(self):
+        """Step the active zero transaction; all its CAN I/O happens here."""
+        txn = getattr(self, 'zero_txn', None)
+        if txn is None or txn.done:
+            return
+        joint = txn.joint
+        bus, motor_name = self.bus_by_joint[joint], self.motor_name_by_joint[joint]
+        blocked = ('Safety estop' if self.estop_active.is_set() else
+                   'CAN transport fault' if self.transport_fault.is_set() else '')
+        with self.state_lock:
+            raw = self.raw_feedback.get(joint)
+            params = {index: reply for (name, index), reply in self.param_readback.items()
+                      if name == joint}
+        ctx = ZeroContext(host_disabled=self._zero_host_disabled(joint),
+                          sample=None if raw is None else raw[0],
+                          sample_at=-math.inf if raw is None else raw[1],
+                          params=params, blocked=blocked)
+        with self.state_lock:
+            # Under the lock: the service may abandon concurrently, and RX reads
+            # written_at for re-anchoring. A write is decided at most once.
+            actions = txn.step(time.monotonic(), ctx)
+        for action in actions:
+            try:
+                with self.bus_locks[bus.channel]:
+                    if action[0] == 'zero':
+                        bus.set_mechanical_zero(motor_name)
+                        self.get_logger().warn(f'{joint}: type-6 SET_MECHANICAL_ZERO transmitted '
+                                               f'({txn.request_id}); verifying readback')
+                    elif action[0] == 'read':
+                        bus.read_parameter(motor_name, action[1])
+                    elif action[0] == 'disable':
+                        bus.disable(motor_name)
+            except Exception as exc:
+                with self.state_lock:
+                    if txn.write_sent:
+                        txn.finish(ZERO_FAILED, f'CAN I/O failed during zero verification: {exc}')
+                    else:
+                        txn.finish(ZERO_REJECTED, f'CAN I/O failed before the zero write: {exc}')
+                return
 
     def _can_tx_loop(self):
         self._configure_can_scheduling('TX', self.can_tx_rt_priority)
@@ -416,7 +655,9 @@ class PythonCanNode(Node):
             self._tx_wakeup.clear()
             self._expire_commands()
             self._drain_command_queue()
+            self._process_firmware_readback()
             self._process_enable_reports()
+            self._process_zero_transaction()
             if self.estop_active.is_set() or self.transport_fault.is_set():
                 self._enforce_estop()
             else:
@@ -424,13 +665,67 @@ class PythonCanNode(Node):
                     active = list(self.active_commands.values())
                 for cmd in active:
                     self._send_active_command(cmd)
+                self._poll_idle_feedback()
             end = time.monotonic()
             self.timing['tx_cycles'] += 1
             self.timing['tx_max_work_ms'] = max(self.timing['tx_max_work_ms'], (end - begin) * 1000)
             # Wait only the remainder of the period, or wake immediately on a
             # new command, stop request, or an earlier per-joint deadline.
             wake_at = min([begin + self.tx_period_s] + list(self.command_deadlines.values()))
+            if self.poll_when_idle:
+                wake_at = min(wake_at, begin + self.feedback_poll_period_s)
             self._tx_wakeup.wait(max(0.0, wake_at - end))
+
+    def _poll_idle_feedback(self):
+        """Probe quiet joints so their feedback stays fresh.
+
+        RobStride firmware reports status only in reply to a frame, so a joint
+        nothing is sending to has stale feedback. Two kinds are probed at
+        feedback_poll_hz:
+        - enabled, with no motion command yet (between a verified ENABLE and
+          the first command): a zero-gain, zero-torque MIT frame. The motor has
+          no motion target yet, so its output does not change. It never
+          extends the command deadline.
+        - disabled, with no command in flight: the disable frame again. The
+          motor stays disabled (the frame does not clear faults) and replies
+          with its status, so a supervisor checking feedback age around an
+          ENABLE sees fresh feedback instead of one that hovers at its timeout.
+        """
+        if not self.poll_when_idle:
+            return
+        now = None  # read the clock only when some joint is due a probe
+        for joint, bus in self.bus_by_joint.items():
+            if (joint in self.enable_pending or joint in self.firmware_pending
+                    or joint in self.pending_disable or self._zero_owns(joint)):
+                continue
+            with self.active_command_lock:
+                if joint in self.active_commands:
+                    continue
+            if now is None:
+                now = time.monotonic()
+            live = now < self.command_deadlines.get(joint, -math.inf)
+            enabled = joint in self.enabled_at
+            if enabled:
+                if not live or joint in self.inhibited_since:
+                    continue  # the watchdog owns it
+                if self.current_mode_by_joint.get(joint) not in (None, 0):
+                    continue  # MIT (operation) mode only; ENABLE selects it
+            elif live:
+                continue  # a command is in flight for it
+            if now - self.last_idle_poll.get(joint, -math.inf) < self.feedback_poll_period_s:
+                continue
+            self.last_idle_poll[joint] = now
+            try:
+                with self.bus_locks[bus.channel]:
+                    if enabled:
+                        bus.write_operation_frame(self.motor_name_by_joint[joint], 0.0, 0.0, 0.0, 0.0, 0.0)
+                    else:
+                        bus.disable(self.motor_name_by_joint[joint])
+                self.timing['idle_feedback_polls' if enabled else 'disabled_feedback_polls'] += 1
+            except Exception as exc:
+                self.timing['tx_errors'] += 1
+                self.get_logger().error(f'Failed to send feedback probe to {joint}: {exc}',
+                                        throttle_duration_sec=1.0)
 
     def _publish_timing(self):
         payload = dict(self.timing)
@@ -450,12 +745,17 @@ class PythonCanNode(Node):
         with self.enable_report_lock:
             reports = self.enable_reports.copy()
             self.enable_reports.clear()
+        firmware_pending = getattr(self, 'firmware_pending', {})
         for joint, (received_at, mode) in reports.items():
+            if joint in firmware_pending:
+                continue  # our ENABLE frame has not been sent yet; ignore stale Motor mode
             submitted_at = self.enable_pending.get(joint)
             if (submitted_at is not None and received_at >= submitted_at and mode == 2
                     and time.monotonic() < self.command_deadlines.get(joint, 0)):
                 self.enable_pending.pop(joint, None)
                 self.inhibited_since.pop(joint, None)
+                if hasattr(self, 'enabled_at'):
+                    self.enabled_at[joint] = received_at
         if not self.enable_pending:
             self._awaiting_enable_ack.clear()
 
@@ -464,6 +764,8 @@ class PythonCanNode(Node):
             return
         self.command_deadlines.clear()
         self.enable_pending.clear()
+        getattr(self, 'firmware_pending', {}).clear()
+        getattr(self, 'enabled_at', {}).clear()
         self._awaiting_enable_ack.clear()
         self.inhibited_since.update({joint: time.monotonic() for joint in self.bus_by_joint})
         with self.active_command_lock:
@@ -484,6 +786,20 @@ class PythonCanNode(Node):
         if all_disabled:
             self._estop_disable_pending.clear()
             self.get_logger().fatal('ESTOP disable requests submitted; verify physical stop via feedback')
+
+    def _log_submission(self, joint_name, state):
+        """INFO once per state change; repeats go to DEBUG.
+
+        While motors are idle the controller re-sends DISABLE for every joint
+        each cycle (10 joints x 50 Hz). Logging each one at INFO cost most of a
+        core and stalled this TX thread for up to ~100-180 ms per cycle on the
+        Jetson, because the write goes through stdout and the launch relay.
+        """
+        if self.submitted_state.get(joint_name) == state:
+            self.get_logger().debug(f'{state.capitalize()} resubmitted for {joint_name}')
+            return
+        self.submitted_state[joint_name] = state
+        self.get_logger().info(f'{state.capitalize()} submitted for {joint_name}')
 
     def _drain_command_queue(self):
         # Bound work even when producers continuously update targets.
@@ -510,6 +826,8 @@ class PythonCanNode(Node):
             if mode != MotorCommand.MODE_DISABLE:
                 if self.estop_active.is_set() or self.transport_fault.is_set() or time.monotonic() >= cmd['deadline']:
                     continue
+                if self._zero_owns(joint_name):
+                    continue  # the zero transaction owns this joint; only DISABLE passes
                 if mode == MotorCommand.MODE_ENABLE:
                     if joint_name in self.pending_disable:
                         continue
@@ -531,11 +849,17 @@ class PythonCanNode(Node):
                     with self.bus_locks[bus.channel]:
                         motor_name = self.motor_name_by_joint[joint_name]
                         self._set_mode_raw(bus, motor_name, 0)
-                        bus.enable(motor_name)
+                        # Arm before I/O: a readback reply may arrive before the call returns.
+                        if getattr(self.motor_settings[joint_name], 'firmware_writes', ()):
+                            now = time.monotonic()
+                            self.firmware_pending[joint_name] = (now, now)  # ENABLE deferred
+                            self._apply_firmware_parameters(bus, joint_name, motor_name)
+                        else:
+                            bus.enable(motor_name)
                         self.current_mode_by_joint[joint_name] = None
                     self.pending_disable.discard(joint_name)
                     self.command_deadlines[joint_name] = cmd['deadline']
-                    self.get_logger().info(f'Enable submitted for {joint_name}')
+                    self._log_submission(joint_name, 'enable')
                     continue
 
                 if mode == MotorCommand.MODE_DISABLE:
@@ -543,15 +867,18 @@ class PythonCanNode(Node):
                         self.active_commands.pop(joint_name, None)
                     self.command_deadlines.pop(joint_name, None)
                     self.enable_pending.pop(joint_name, None)
+                    getattr(self, 'firmware_pending', {}).pop(joint_name, None)
+                    getattr(self, 'enabled_at', {}).pop(joint_name, None)
                     self.inhibited_since[joint_name] = time.monotonic()
                     self.pending_disable.add(joint_name)
                     with self.bus_locks[bus.channel]:
                         bus.disable(self.motor_name_by_joint[joint_name])
                         self.current_mode_by_joint[joint_name] = None
                     self.pending_disable.discard(joint_name)
-                    self.get_logger().info(f'Disable submitted for {joint_name}')
+                    self._log_submission(joint_name, 'disable')
                     continue
 
+                self.submitted_state[joint_name] = 'active'
                 with self.active_command_lock:
                     previous_cmd = self.active_commands.get(joint_name)
                     self.active_commands[joint_name] = cmd
@@ -593,6 +920,8 @@ class PythonCanNode(Node):
             if now >= deadline:
                 self.command_deadlines.pop(joint, None)
                 self.enable_pending.pop(joint, None)
+                getattr(self, 'firmware_pending', {}).pop(joint, None)
+                getattr(self, 'enabled_at', {}).pop(joint, None)
                 self.inhibited_since[joint] = now
                 with self.active_command_lock:
                     self.active_commands.pop(joint, None)
@@ -614,7 +943,8 @@ class PythonCanNode(Node):
         # Host scheduling may exhaust the deadline after the active snapshot.
         self._expire_commands()
         joint_name = cmd['joint']
-        if self.estop_active.is_set() or self.transport_fault.is_set() or joint_name in self.inhibited_since:
+        if (self.estop_active.is_set() or self.transport_fault.is_set()
+                or joint_name in self.inhibited_since or self._zero_owns(joint_name)):
             return
         bus = self.bus_by_joint.get(joint_name)
         motor_name = self.motor_name_by_joint.get(joint_name)
@@ -624,7 +954,21 @@ class PythonCanNode(Node):
         mode = cmd['mode']
 
         try:
-            cmd = self.motor_settings[joint_name].command(cmd)
+            with self.state_lock:
+                raw = self.raw_feedback.get(joint_name)
+            enabled_at = getattr(self, 'enabled_at', {}).get(joint_name)
+            # Velocity mode rewrites run_mode while enabled; only MIT joints are checked.
+            if (raw is not None and enabled_at is not None and raw[1] > enabled_at
+                    and raw[0].mode != 2 and self.current_mode_by_joint.get(joint_name) != 2):
+                # Status mode left Motor/run without our DISABLE: the motor-side CAN
+                # watchdog, undervoltage or a fault reset it. Stop everything.
+                self.transport_fault.set()
+                self._estop_disable_pending.set()
+                raise RuntimeError(f'{joint_name}: motor left run mode (status mode '
+                                   f'{raw[0].mode}) without a host DISABLE')
+            measured = (raw[0].position if raw is not None
+                        and 0.0 <= time.monotonic() - raw[1] <= self.feedback_timeout_s else None)
+            cmd = self.motor_settings[joint_name].command(cmd, measured)
             with self.bus_locks[bus.channel]:
                 if mode == MotorCommand.MODE_VELOCITY:
                     self._send_velocity_command(bus, joint_name, motor_name, cmd)
@@ -834,10 +1178,13 @@ class PythonCanNode(Node):
             for joint_name, (pos, vel, tq, temp, timestamp) in self.state_buffer.items():
                 if time.monotonic() - timestamp > self.feedback_timeout_s:
                     continue
+                raw = self.raw_feedback.get(joint_name)
                 telemetry.append(dict(
                     self.motor_identity[joint_name],
                     source_stamp=self.telemetry_stamps[joint_name],
-                    temperature_c=float(temp)))
+                    temperature_c=float(temp),
+                    # Status-frame fault bits of the latest raw sample (0 = none).
+                    fault_bits=int(raw[0].fault_bits) if raw is not None else 0))
                 motor_index = self.motor_index_map.get(joint_name)
                 if motor_index is None:
                     continue
@@ -883,12 +1230,17 @@ class PythonCanNode(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = PythonCanNode()
+    # Default-group callbacks stay mutually exclusive; only the zero service
+    # (own group) runs beside them while it waits for the TX-owned transaction.
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
 
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
+        executor.shutdown(timeout_sec=1.0)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

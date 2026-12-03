@@ -160,3 +160,61 @@ class VioFusion:
         self.position = self.position + world_from_previous_base @ step
         self.accepted += 1
         return 'accepted'
+
+
+class VoAttitudeFusion:
+    """Base pose from VO alone: attitude and translation both from the rig pose.
+
+    For a body IMU that publishes no orientation (the robot's control launch runs
+    its MPU reader with orientation output off). The world frame is fixed at the
+    first VO sample by assuming the base is level there, at ``initial_yaw`` and
+    ``initial_position``, as when the robot is placed at kickoff. VO yaw drift is
+    not corrected; roll and pitch are relative to that first, assumed-level pose.
+
+    Same step gate and gap restart as VioFusion, so one implausible VO jump is
+    rejected without moving the estimate.
+    """
+
+    def __init__(self, config: FusionConfig | None = None):
+        self.config = config or FusionConfig()
+        self.position = None
+        self._world_from_odom = None  # Rotation, fixed at the first sample.
+        self._previous = None  # (stamp_s, T_odom_rig, T_base_rig)
+        self._attitude = None  # Latest accepted world-from-base rotation.
+        self.accepted = 0
+        self.rejected = 0
+        self.restarts = 0
+
+    @property
+    def initialized(self) -> bool:
+        return self.position is not None
+
+    def orientation(self, stamp_s: float | None = None) -> np.ndarray | None:
+        return self._attitude
+
+    def add_vo(self, stamp_s: float, odom_from_rig: np.ndarray, base_from_rig: np.ndarray) -> str:
+        odom_from_base = odom_from_rig @ invert(base_from_rig)
+        if self._world_from_odom is None:
+            self._world_from_odom = rot_z(self.config.initial_yaw) @ odom_from_base[:3, :3].T
+            self.position = np.asarray(self.config.initial_position, dtype=float)
+            self._attitude = rot_z(self.config.initial_yaw)
+            self._previous = (stamp_s, odom_from_rig, base_from_rig)
+            return 'initialized'
+        previous_stamp, previous_odom_rig, previous_base_rig = self._previous
+        dt = stamp_s - previous_stamp
+        if dt <= 0.0:
+            return 'stale'
+        self._previous = (stamp_s, odom_from_rig, base_from_rig)
+        if dt > self.config.max_step_gap_s:
+            self.restarts += 1
+            return 'restarted'
+        previous_odom_base = previous_odom_rig @ invert(previous_base_rig)
+        step = previous_odom_base[:3, :3].T @ (odom_from_base[:3, 3] - previous_odom_base[:3, 3])
+        if not np.isfinite(step).all() or np.linalg.norm(step) > self.config.max_speed_m_s * dt:
+            self.rejected += 1
+            return 'rejected'
+        world_from_previous_base = self._world_from_odom @ previous_odom_base[:3, :3]
+        self.position = self.position + world_from_previous_base @ step
+        self._attitude = self._world_from_odom @ odom_from_base[:3, :3]
+        self.accepted += 1
+        return 'accepted'

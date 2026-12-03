@@ -1,3 +1,5 @@
+# Python CAN backend (python_can_node) and its tests.
+robstride-dynamics
 pyyaml
 typeguard
 empy==3.3.4

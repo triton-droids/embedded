@@ -535,6 +535,9 @@ class SafetyNode(Node):
 
 
 def main(args=None) -> None:
+    from rclpy.executors import ExternalShutdownException
+
+    from humanoid_safety.executors import make_executor
     rclpy.init(args=args)
     scheduler = os.environ.get('HUMANOID_THREAD_SCHEDULER', '')
     # Building and serialising a DiagnosticArray holds the GIL for the whole

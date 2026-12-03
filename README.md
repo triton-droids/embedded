@@ -1,5 +1,16 @@
 # Humanoid ROS 2 Simulation
 
+> [!WARNING]
+> **UNTESTED ON THE PHYSICAL ROBOT.** Nothing in this repository has been
+> validated on the assembled robot with motors powered. What *has* been run:
+> unit and ROS integration tests, virtual-CAN (vcan) tests with emulated
+> RobStride motors, synthetic-IMU and camera-replay benches on a Jetson Orin Nano
+> ([evaluation/bt_jetson](evaluation/bt_jetson/README.md)). The shipped motor
+> registry is deliberately `hardware_verified: false`, so real CAN startup is
+> refused until motor IDs, zero, polarity, limits and stop behaviour are
+> commissioned on hardware. Treat every launch that can reach motors as a first
+> bring-up, with the robot supported and a physical power cut-off within reach.
+
 MuJoCo simulation of a ten-joint humanoid leg robot running the robot's own
 software stack: an ONNX tracking policy or a model-based walking controller
 (LIPM MPC + TSID), the C++ command scheduler, safety supervision and Web

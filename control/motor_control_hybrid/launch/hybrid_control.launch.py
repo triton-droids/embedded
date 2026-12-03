@@ -1,11 +1,14 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
-from launch.conditions import IfCondition, UnlessCondition
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 import yaml
+
+from motor_control_hybrid.realtime_launch import (
+    app_pinning, blas_threads, control_prefix, dds_rt_env, flag, pinning_arguments)
 
 
 def registry_joint_names(context):
@@ -22,15 +25,20 @@ def make_cpp_control(context):
         registry = yaml.safe_load(stream)
     params = registry.get('motor_control_node', {}).get('ros__parameters', registry)
     motors = params['motors']
-    return [Node(
+    dds_env, warnings = dds_rt_env(context, flag(context, 'control_rt_enabled'),
+                                   int(LaunchConfiguration('control_rt_priority').perform(context)))
+    return warnings + [Node(
         package='motor_control_hybrid', executable='cpp_control_node',
-        name='cpp_control_node', output='screen',
+        name='cpp_control_node', output='screen', additional_env=dds_env, prefix=control_prefix(context),
         condition=IfCondition(LaunchConfiguration('enable_cpp_control')),
         parameters=[{
             'joint_names': registry_joint_names(context),
             'simulation_zero_enabled': LaunchConfiguration('enable_fake_motor').perform(context).lower() == 'true',
+            # SET_MECHANICAL_ZERO admission (fake or real CAN) is an explicit opt-in.
+            'abstract_actions_enabled': LaunchConfiguration('abstract_actions_enabled').perform(context).lower() == 'true',
             'home_joint_lower': [float(cfg.get('min_position', float('nan'))) for cfg in motors.values()],
             'home_joint_upper': [float(cfg.get('max_position', float('nan'))) for cfg in motors.values()],
+            'home_disable_on_complete': LaunchConfiguration('home_disable_on_complete').perform(context).lower() == 'true',
             'control_rate_hz': float(LaunchConfiguration('control_rate_hz').perform(context)),
             'cmd_timeout_s': float(LaunchConfiguration('cmd_timeout_s').perform(context)),
             'control_rt_enabled': ParameterValue(LaunchConfiguration('control_rt_enabled'), value_type=bool),
@@ -72,10 +80,17 @@ def generate_launch_description():
         description='Control loop rate in Hz'
     )
 
+    home_disable_on_complete_arg = DeclareLaunchArgument(
+        'home_disable_on_complete', default_value='true', choices=['true', 'false'],
+        description='Disable HOME-selected joints after verified completion'
+    )
+
     feedback_poll_rate_arg = DeclareLaunchArgument(
         'feedback_poll_hz',
         default_value='50.0',
-        description='Legacy compatibility parameter; CAN RX now runs continuously'
+        description='Feedback probe rate for enabled joints without a motion command '
+                    '(zero-gain, zero-torque frame) and disabled joints (disable frame); '
+                    'CAN RX runs continuously'
     )
 
     cmd_timeout_arg = DeclareLaunchArgument(
@@ -131,8 +146,8 @@ def generate_launch_description():
 
     enable_websocket_ui_arg = DeclareLaunchArgument(
         'enable_websocket_ui',
-        default_value='true',
-        description='Start browser websocket double-pendulum UI'
+        default_value='false',
+        description='Start browser websocket double-pendulum UI (legacy/motor_adapters, not installed by default)'
     )
 
     enable_policy_bridge_arg = DeclareLaunchArgument(
@@ -182,36 +197,54 @@ def generate_launch_description():
     )
 
     # -------------------- Safety supervisor --------------------
-    safety_node = Node(
+    # With cpu_pinning on the control CPUs, as part of the control chain.
+    safety_node = OpaqueFunction(function=lambda context: [Node(
         package='humanoid_safety',
         executable='safety_node',
         name='safety_node',
         condition=IfCondition(LaunchConfiguration('enable_safety')),
-        output='screen',
-        parameters=[LaunchConfiguration('safety_config_file')],
-    )
+        output='screen', prefix=control_prefix(context),
+        # The supervisor's joint lists, limits and torque limits must come from
+        # the same registry the CAN node drives, not the package default.
+        parameters=[LaunchConfiguration('safety_config_file'),
+                    {'motor_config_file': LaunchConfiguration('motor_config_file')}],
+    )])
 
     # -------------------- Fake motor node --------------------
     fake_motor_node = OpaqueFunction(function=make_fake_motor)
 
-    # -------------------- Python CAN node --------------------
-    real_python_can_node = Node(
-        package='motor_control_hybrid',
-        executable='python_can_node',
-        name='python_can_node',
-        condition=UnlessCondition(LaunchConfiguration('enable_fake_motor')),
-        output='screen',
-        parameters=[
-            {'motor_config_file': LaunchConfiguration('motor_config_file')},
-            {'publish_rate_hz': LaunchConfiguration('control_rate_hz')},
-            {'feedback_poll_hz': LaunchConfiguration('feedback_poll_hz')},
-            {'feedback_poll_when_idle': True},
-            {'command_timeout_s': LaunchConfiguration('can_command_timeout_s')},
-            {'can_rt_enabled': ParameterValue(LaunchConfiguration('can_rt_enabled'), value_type=bool)},
-            {'can_tx_rt_priority': ParameterValue(LaunchConfiguration('can_tx_rt_priority'), value_type=int)},
-            {'can_rx_rt_priority': ParameterValue(LaunchConfiguration('can_rx_rt_priority'), value_type=int)},
-        ],
-    )
+    # -------------------- RobStride CAN node (Python or C++ backend) --------------------
+    # Both backends share the topic/service contract and parameters; the C++ one
+    # (robstride_can_node) is frame-identical on vcan but not yet bench-verified.
+    def make_can_node(context):
+        if LaunchConfiguration('enable_fake_motor').perform(context).lower() == 'true':
+            return []
+        # Its DDS threads at the CAN TX priority (commands arrive through them).
+        dds_env, warnings = dds_rt_env(context, flag(context, 'can_rt_enabled'),
+                                       int(LaunchConfiguration('can_tx_rt_priority').perform(context)))
+        return warnings + [can_node(context, dds_env)]
+
+    def can_node(context, dds_env):
+        return Node(
+            package='motor_control_hybrid', additional_env=dds_env, prefix=control_prefix(context),
+            executable={'python': 'python_can_node', 'cpp': 'robstride_can_node'}[
+                LaunchConfiguration('can_backend').perform(context)],
+            name={'python': 'python_can_node', 'cpp': 'robstride_can_node'}[
+                LaunchConfiguration('can_backend').perform(context)],
+            output='screen',
+            parameters=[
+                {'motor_config_file': LaunchConfiguration('motor_config_file')},
+                {'publish_rate_hz': LaunchConfiguration('control_rate_hz')},
+                {'feedback_poll_hz': LaunchConfiguration('feedback_poll_hz')},
+                {'feedback_poll_when_idle': True},
+                {'command_timeout_s': LaunchConfiguration('can_command_timeout_s')},
+                {'can_rt_enabled': ParameterValue(LaunchConfiguration('can_rt_enabled'), value_type=bool)},
+                {'can_tx_rt_priority': ParameterValue(LaunchConfiguration('can_tx_rt_priority'), value_type=int)},
+                {'can_rx_rt_priority': ParameterValue(LaunchConfiguration('can_rx_rt_priority'), value_type=int)},
+            ],
+        )
+
+    real_python_can_node = OpaqueFunction(function=make_can_node)
 
     # -------------------- C++ Control node --------------------
     cpp_control_node = OpaqueFunction(function=make_cpp_control)
@@ -260,13 +293,27 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('can_backend', default_value='python', choices=['python', 'cpp'],
+                              description='RobStride CAN backend: python_can_node or robstride_can_node'),
         DeclareLaunchArgument('can_rt_enabled', default_value='false'),
         DeclareLaunchArgument('can_tx_rt_priority', default_value='20'),
         DeclareLaunchArgument('can_rx_rt_priority', default_value='21'),
         DeclareLaunchArgument('control_rt_enabled', default_value='false'),
-        DeclareLaunchArgument('control_rt_priority', default_value='10'),
+        # Above the tracking policy (SCHED_FIFO 15 where it runs real-time), below CAN TX/RX.
+        DeclareLaunchArgument('control_rt_priority', default_value='18'),
+        DeclareLaunchArgument(
+            'dds_realtime', default_value='true', choices=['true', 'false'],
+            description='With can_rt_enabled / control_rt_enabled: also run that node\'s CycloneDDS '
+                        'receive, delivery and timed-event threads at SCHED_FIFO at its priority '
+                        '(CAN TX, control); skipped with a warning without rtprio'),
+        DeclareLaunchArgument(
+            'abstract_actions_enabled', default_value='false', choices=['true', 'false'],
+            description='Admit SET_MECHANICAL_ZERO in cpp_control_node. Real CAN additionally '
+                        'requires hardware_verified: true in the registry; keep false on hardware '
+                        'unless commissioning'),
         motor_config_arg,
         control_rate_arg,
+        home_disable_on_complete_arg,
         feedback_poll_rate_arg,
         cmd_timeout_arg,
         can_cmd_timeout_arg,
@@ -284,6 +331,13 @@ def generate_launch_description():
         websocket_host_arg,
         websocket_port_arg,
         imu_topic_arg,
+        *[DeclareLaunchArgument(name, default_value=value, description=description)
+          for name, value, description in pinning_arguments()],
+        blas_threads(),
+        # Before every node: the app CPUs as the launch-wide prefix (control
+        # nodes override it with their own prefix).
+        OpaqueFunction(function=lambda context: app_pinning(
+            context, flag(context, 'can_rt_enabled') and flag(context, 'control_rt_enabled'))),
         safety_node,
         fake_motor_node,
         real_python_can_node,

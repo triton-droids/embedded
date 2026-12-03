@@ -1,6 +1,6 @@
 """ROS-free core of the advisory fall predictor.
 
-Mirrors evaluation/fall_predictor/shadow_node.py, which was
+Mirrors evaluation/fall_predictor/shadow_node.py (simulation branch), which was
 validated online against the offline training features: same features, same
 20-sample window, same per-head threshold and consecutive-frame confirmation.
 The simulation-only gantry gate is dropped; the estop gate and the header-stamp

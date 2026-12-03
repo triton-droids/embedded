@@ -192,19 +192,44 @@ public:
     // Explicit commissioning switch; ordinary launch files leave this false.
     home_lower_ = declare_parameter<std::vector<double>>("home_joint_lower", std::vector<double>{});
     home_upper_ = declare_parameter<std::vector<double>>("home_joint_upper", std::vector<double>{});
+    home_velocity_ = declare_parameter<double>("home_velocity_rad_s", 0.1);
     home_kp_ = declare_parameter<double>("home_kp", 2.0);
     home_kd_ = declare_parameter<double>("home_kd", 0.2);
+    // Admission margin outside home_joint_lower/upper (sim: model joint limits).
     home_limit_tolerance_ = declare_parameter<double>("home_limit_tolerance_rad", 0.0);
-    if (!std::isfinite(home_kp_) || home_kp_ < 0.0 || home_kp_ > 1000.0 ||
-        !std::isfinite(home_kd_) || home_kd_ < 0.0 || home_kd_ > 100.0 ||
-        !std::isfinite(home_limit_tolerance_) || home_limit_tolerance_ < 0.0 ||
-        home_limit_tolerance_ > 0.1) {
-      throw std::invalid_argument("HOME kp/kd/limit_tolerance parameters are invalid");
-    }
+    home_timeout_s_ = declare_parameter<double>("home_timeout_s", 30.0);
+    home_settle_s_ = declare_parameter<double>("home_settle_s", 0.3);
+    home_position_tolerance_ = declare_parameter<double>("home_position_tolerance_rad", 0.01);
+    home_velocity_tolerance_ = declare_parameter<double>("home_velocity_tolerance_radps", 0.02);
+    home_tracking_tolerance_ = declare_parameter<double>("home_tracking_tolerance_rad", 0.2);
+    home_admission_velocity_ = declare_parameter<double>("home_admission_velocity", 0.05);
+    home_require_enabled_ = declare_parameter<bool>("home_require_enabled", false);
     home_disable_on_complete_ = declare_parameter<bool>("home_disable_on_complete", true);
+    const auto finite_in = [](double value, double lower, double upper) {
+      return std::isfinite(value) && value >= lower && value <= upper;
+    };
+    if (!finite_in(home_velocity_, 1e-6, 10.0) ||
+        !finite_in(home_kp_, 0.0, 1000.0) || !finite_in(home_kd_, 0.0, 100.0) ||
+        !finite_in(home_timeout_s_, 0.01, 600.0) ||
+        !finite_in(home_settle_s_, 0.0, home_timeout_s_) ||
+        !finite_in(home_position_tolerance_, 1e-6, 1.0) ||
+        !finite_in(home_velocity_tolerance_, 0.0, 10.0) ||
+        !finite_in(home_tracking_tolerance_, 1e-6, 3.2) ||
+        !finite_in(home_admission_velocity_, 0.0, 10.0) ||
+        !finite_in(home_limit_tolerance_, 0.0, 0.1)) {
+      throw std::invalid_argument("HOME tuning parameters must be finite and within safe ranges");
+    }
     simulation_zero_ = declare_parameter<bool>("simulation_zero_enabled", false);
-    actions_enabled_ = declare_parameter<bool>("abstract_actions_enabled", false) || simulation_zero_;
-    if (simulation_zero_) RCLCPP_WARN(get_logger(), "SIMULATION zero enabled: using only /simulation/motor_backend services");
+    // SET_MECHANICAL_ZERO is opt-in for every backend (fake or CAN); the
+    // simulation switch only selects which backend services are used.
+    actions_enabled_ = declare_parameter<bool>("abstract_actions_enabled", false);
+    zero_rebind_tolerance_ = declare_parameter<double>("zero_rebind_position_tolerance_rad", 0.01);
+    if (!std::isfinite(zero_rebind_tolerance_) || zero_rebind_tolerance_ <= 0 || zero_rebind_tolerance_ > 0.1) {
+      throw std::invalid_argument("zero_rebind_position_tolerance_rad must be in (0, 0.1]");
+    }
+    if (simulation_zero_) RCLCPP_WARN(get_logger(), "SIMULATION zero backend: using only /simulation/motor_backend services");
+    if (actions_enabled_) RCLCPP_WARN(get_logger(), "abstract_actions_enabled: SET_MECHANICAL_ZERO admission is ON (%s backend)",
+                                      simulation_zero_ ? "simulation" : "real CAN");
     operation_limits_.acceleration = declare_parameter<double>("zero_stop_acceleration", 0.2);
     operation_limits_.velocity = declare_parameter<double>("zero_admission_velocity", 0.2);
     operation_limits_.max_effort = declare_parameter<double>("zero_measured_effort_trip", 1.0);
@@ -355,11 +380,14 @@ private:
           if (!response->success || !f.available || !f.fresh || f.joint_name != name ||
               f.fault_bits || !std::isfinite(f.age_s) || f.age_s < 0 || f.age_s > freshness ||
               age < -future_tolerance_s_ || age > freshness || (f.status_mode != 0 && f.status_mode != 2)) {
-            enabled_evidence_.erase(name); return;
+            enabled_evidence_.erase(name); raw_evidence_.erase(name); return;
           }
-          enabled_evidence_[name] = {f.status_mode == 2, Steady::now() +
-            std::chrono::duration_cast<Steady::duration>(std::chrono::duration<double>(freshness - std::max(age, f.age_s)))};
-        } catch (const std::exception&) {enabled_evidence_.erase(name);}
+          const auto expiry = Steady::now() +
+            std::chrono::duration_cast<Steady::duration>(std::chrono::duration<double>(freshness - std::max(age, f.age_s)));
+          enabled_evidence_[name] = {f.status_mode == 2, expiry};
+          raw_evidence_[name] = RawEvidence{f.position_rad, f.velocity_radps, rclcpp::Time(f.stamp).seconds(),
+                                            f.status_mode, f.fault_bits, expiry};
+        } catch (const std::exception&) {enabled_evidence_.erase(name); raw_evidence_.erase(name);}
       });
       const auto pending_ms = std::max(200, static_cast<int>(std::ceil(feedback_freshness_s_ * 1000.0)));
       feedback_pending_[name] = {future.request_id, current + std::chrono::milliseconds(pending_ms)};
@@ -378,6 +406,25 @@ private:
     if (action.operation == Action::ENABLE || action.operation == Action::DISABLE)
       return begin_lifecycle(action, reason);
     if (lifecycle_active_) {reason = "Enable/disable verification pending"; return false;}
+    if (action.operation == Action::CANCEL && home_active_ &&
+        action.request_id == home_status_.request_id) {
+      home_active_ = false;  // Do not let publish_disable_all rewrite CANCELLED as FAILED.
+      home_status_.stage = ActionStatus::CANCELLED;
+      home_status_.message = "Home cancelled; outputs disabled";
+      minimum_command_source_ = now().seconds();
+      publish_disable_all(joint_order_);
+      reason = home_status_.message; publish_action_status(); return true;
+    }
+    if (action.operation == Action::RESET && !home_active_ && home_status_valid_ &&
+        action.request_id == home_status_.request_id &&
+        (home_status_.stage == ActionStatus::FAILED || home_status_.stage == ActionStatus::CANCELLED) &&
+        !safety_estop_active_.load()) {
+      home_status_.stage = ActionStatus::IDLE;
+      home_status_.message = "Home reset; remain disabled";
+      minimum_command_source_ = now().seconds();
+      publish_disable_all(joint_order_);
+      reason = home_status_.message; publish_action_status(); return true;
+    }
     if (action.operation == Action::HOME) return begin_home(action, reason);
     if (home_active_) {reason = "Home owns control; wait for completion or assert estop"; return false;}
     if (action.operation == Action::CANCEL) {
@@ -395,7 +442,12 @@ private:
       if (accepted) {minimum_command_source_ = now().seconds(); publish_disable_all(joint_order_);}
       publish_action_status(); return accepted;
     }
-    if (!actions_enabled_) {reason = "Hardware Set Zero unavailable: commissioning and firmware/readback verification are not implemented. Use fake mode for simulated zero"; return false;}
+    if (!actions_enabled_) {
+      reason = "Hardware Set Zero unavailable: abstract_actions_enabled is false, so SET_MECHANICAL_ZERO is "
+               "disabled by default. Opt in explicitly (abstract_actions_enabled:=true) only on a commissioned, "
+               "hardware-verified registry or in fake mode";
+      return false;
+    }
     if (action.operation != Action::SET_MECHANICAL_ZERO) {reason = "Unsupported abstract operation"; return false;}
     if (!core_configured_ || safety_estop_active_.load() || !state_is_fresh(joint_order_, latest_state_map_)) {
       reason = "Estop, unconfigured core or stale joint feedback"; return false;
@@ -424,7 +476,7 @@ private:
   void publish_lifecycle(const std::vector<std::string>& names, uint8_t mode) {
     if (names.empty()) return;
     motor_control_interfaces::msg::MotorCommand msg;
-    msg.header.stamp = now(); msg.valid_until = now() + rclcpp::Duration::from_seconds(0.3);
+    msg.header.stamp = now(); msg.valid_until = msg.header.stamp + rclcpp::Duration::from_seconds(cmd_timeout_s_);
     msg.joint_name = names; msg.mode = {mode};
     msg.position.assign(names.size(), 0); msg.velocity.assign(names.size(), 0);
     msg.torque.assign(names.size(), 0); msg.kp.assign(names.size(), 0); msg.kd.assign(names.size(), 0);
@@ -508,10 +560,20 @@ private:
       if (it == joint_order_.end()) {reason = "Unknown Home joint"; return false;}
       const size_t i = std::distance(joint_order_.begin(), it);
       const auto& state = latest_state_map_.at(name);
+      const auto enabled = enabled_evidence_.find(name);
+      const bool fresh_enabled = enabled != enabled_evidence_.end() &&
+        Steady::now() < enabled->second.second;
+      if (fresh_enabled && !enabled->second.first) {
+        reason = "Selected joint must be enabled before Home"; return false;
+      }
+      if (home_require_enabled_ && (!fresh_enabled || !enabled->second.first)) {
+        reason = "Fresh enabled-state evidence required for every selected Home joint"; return false;
+      }
       if (!std::isfinite(home_lower_[i]) || !std::isfinite(home_upper_[i]) ||
           home_lower_[i] > 0 || home_upper_[i] < 0 || home_lower_[i] >= home_upper_[i] ||
           state.pos < home_lower_[i] - home_limit_tolerance_ ||
-          state.pos > home_upper_[i] + home_limit_tolerance_ || std::abs(state.vel) > 0.05) {
+          state.pos > home_upper_[i] + home_limit_tolerance_ ||
+          std::abs(state.vel) > home_admission_velocity_) {
         reason = "Home needs settled joints and finite limits containing current positions and zero"; return false;
       }
     }
@@ -521,6 +583,7 @@ private:
     home_status_ = ActionStatus{};
     home_status_.request_id = action.request_id; home_status_.joint_name = action.joint_name;
     home_status_.stage = ActionStatus::RESUMING;
+    home_status_.zero_may_have_changed = zero_.status().zero_may_have_changed;
     home_status_.message = "Moving to current coordinate zero; no encoder write or automatic enable";
     home_status_valid_ = home_active_ = true;
     home_start_ = home_tick_ = Steady::now(); home_settle_ = home_start_;
@@ -532,23 +595,32 @@ private:
   void step_home(const std::unordered_map<std::string, JointDataRT>& state) {
     const auto current = Steady::now();
     if (!supervisor_warning_reason().empty()) {publish_disable_all(joint_order_); return;}
-    if (std::chrono::duration<double>(current - home_start_).count() > 30.0) {
+    if (std::chrono::duration<double>(current - home_start_).count() > home_timeout_s_) {
       publish_disable_all(joint_order_); return;
     }
-    const double dt = std::max(0.0, std::min(0.05, std::chrono::duration<double>(current - home_tick_).count()));
+    const double dt = std::max(0.0, std::min(0.05,
+      std::chrono::duration<double>(current - home_tick_).count()));
     home_tick_ = current;
     bool settled = true;
     home_feedforward_velocity_.clear();
     for (auto& item : home_targets_) {
       const auto& measured = state.at(item.first);
-      if (std::abs(item.second - measured.pos) > 0.2) {publish_disable_all(joint_order_); return;}
-      const double step = std::clamp(-item.second, -0.1 * dt, 0.1 * dt);
+      if (std::abs(item.second - measured.pos) > home_tracking_tolerance_) {
+        publish_disable_all(joint_order_); return;
+      }
+      const double step = std::clamp(-item.second, -home_velocity_ * dt, home_velocity_ * dt);
       item.second += step;
       home_feedforward_velocity_[item.first] = (dt > 1e-6) ? (step / dt) : 0.0;
-      settled = settled && std::abs(measured.pos) <= 0.01 && std::abs(measured.vel) <= 0.02 && std::abs(item.second) <= 1e-6;
+      settled = settled && std::abs(measured.pos) <= home_position_tolerance_ &&
+        std::abs(measured.vel) <= home_velocity_tolerance_ && std::abs(item.second) <= 1e-6;
     }
-    if (!settled) home_settle_ = current;
-    if (std::chrono::duration<double>(current - home_settle_).count() >= 0.3) {
+    if (!settled) {
+      home_settle_ = current;
+      home_status_.stage = ActionStatus::RESUMING;
+    } else {
+      home_status_.stage = ActionStatus::SETTLING;
+    }
+    if (settled && std::chrono::duration<double>(current - home_settle_).count() >= home_settle_s_) {
       home_active_ = false;
       minimum_command_source_ = now().seconds();
       home_status_.stage = ActionStatus::COMPLETED;
@@ -574,6 +646,52 @@ private:
     }
     publish_output(output, true); publish_action_status();
   }
+  // Real CAN backend: COMPLETED already verified the type-6 write against the
+  // mechPos readback and raw feedback. The core rebinds only on its own fresh
+  // evidence stamped after that reply: complete /joint_states, and a raw
+  // GetMotorFeedback sample of the zeroed joint that is fresh, disabled,
+  // stopped, fault-free and at raw zero. Otherwise WaitingRebind times out.
+  bool real_rebind_evidence(const std::unordered_map<std::string, JointDataRT>& state_map,
+                            std::string& missing) const {
+    const auto& name = zero_.status().joint;
+    for (const auto& item : state_map) {
+      if (item.second.source_stamp <= real_zero_reply_stamp_) {missing = "post-zero /joint_states"; return false;}
+    }
+    const auto selected = state_map.find(name);
+    if (selected == state_map.end() || std::abs(selected->second.vel) > 0.01) {
+      missing = "stopped post-zero joint state"; return false;
+    }
+    const auto ev = raw_evidence_.find(name);
+    if (ev == raw_evidence_.end() || Steady::now() >= ev->second.expiry ||
+        ev->second.stamp <= real_zero_reply_stamp_) {
+      missing = "fresh post-zero raw GetMotorFeedback"; return false;
+    }
+    const auto& raw = ev->second;
+    if (raw.fault_bits != 0 || raw.status_mode != 0 || !std::isfinite(raw.position) ||
+        !std::isfinite(raw.velocity) || std::abs(raw.velocity) > operation_limits_.settled_velocity ||
+        std::abs(raw.position) > zero_rebind_tolerance_) {
+      missing = "raw feedback at zero, disabled, stopped and fault-free"; return false;
+    }
+    return true;
+  }
+  void try_real_rebind(const std::unordered_map<std::string, JointDataRT>& state_map,
+                       const control_core::State& state) {
+    std::string missing;
+    if (!real_rebind_evidence(state_map, missing)) return;
+    const auto& status = zero_.status();
+    if (!zero_.confirm_rebind(status.request_id, status.calibration_epoch + 1, state)) return;
+    real_zero_reply_stamp_ = 0;
+    // Pre-zero targets are in the old coordinate frame: none may survive.
+    minimum_command_source_ = now().seconds();
+    {
+      std::lock_guard<std::mutex> lock(cmd_mutex_);
+      desired_subset_.clear(); command_times_.clear(); has_cmd_ = false;
+    }
+    idle_enabled_.clear();
+    RCLCPP_WARN(get_logger(), "Mechanical zero of %s verified and rebound (calibration epoch %lu); "
+                "all motors remain disabled until explicitly enabled", status.joint.c_str(),
+                static_cast<unsigned long>(zero_.status().calibration_epoch));
+  }
   void dispatch_zero() {
     if (!zero_.take_backend_request()) return;
     const auto id = zero_.status().request_id;
@@ -586,15 +704,26 @@ private:
     try {
       auto future = backend_client_->async_send_request(req, [this, id](rclcpp::Client<BackendOperation>::SharedFuture result) {
         backend_pending_id_ = 0;
+        using Reply = BackendOperation::Response;
         try {
           const auto reply = result.get();
-          if (reply->request_id != id ||
-              (reply->accepted && reply->state != BackendOperation::Response::ACCEPTED) ||
-              (!reply->accepted && reply->state != BackendOperation::Response::REJECTED)) {
-            zero_.abort("Invalid backend acknowledgement; outcome unknown");
+          const bool sim_ack = simulation_zero_ && reply->accepted && reply->state == Reply::ACCEPTED;
+          const bool real_done = !simulation_zero_ && reply->accepted && reply->state == Reply::COMPLETED;
+          if (reply->request_id != id) {
+            zero_.abort("Backend acknowledgement for another request; outcome unknown");
+          } else if (!reply->accepted && reply->state == Reply::REJECTED) {
+            zero_.backend_reply(id, false, reply->message);  // definitive: no zero frame sent
+          } else if (reply->accepted && reply->state == Reply::FAILED) {
+            // A zero frame may have reached the motor: keep zero_may_have_changed latched.
+            zero_.abort("Backend zero write not verified: " + reply->message +
+                        ". Coordinate state unknown; reconcile before any reset");
+          } else if (sim_ack || real_done) {
+            zero_.backend_reply(id, true, reply->message);
+            // Only feedback stamped after this reply may confirm the rebind.
+            (simulation_zero_ ? simulated_zero_reply_stamp_ : real_zero_reply_stamp_) = now().seconds();
           } else {
-            zero_.backend_reply(id, reply->accepted, reply->message);
-            if (simulation_zero_ && reply->accepted) simulated_zero_reply_stamp_ = now().seconds();
+            zero_.abort("Invalid backend acknowledgement (accepted=" + std::to_string(reply->accepted) +
+                        ", state=" + std::to_string(reply->state) + "); outcome unknown");
           }
         } catch (const std::exception& error) {zero_.abort(std::string("Unknown backend outcome: ") + error.what());}
         publish_action_status();
@@ -1057,6 +1186,10 @@ private:
           desired_subset_.clear(); command_times_.clear(); has_cmd_ = false;
         }
       }
+      if (!simulation_zero_ && actions_enabled_ && real_zero_reply_stamp_ > 0 &&
+          zero_.status().stage == control_core::OperationStage::WaitingRebind) {
+        try_real_rebind(state_map, state);
+      }
       const auto output = zero_.step(state, dt);
       publish_output(output, true);
       dispatch_zero();
@@ -1175,7 +1308,7 @@ private:
     // A single envelope conservatively covers all held per-joint commands.
     // Preserve the oldest source and earliest deadline instead of re-stamping.
     if (!operation_owned && command_times_.empty()) return;
-    double source = this->now().seconds(), expiry = source + (operation_owned ? std::min(0.1, cmd_timeout_s_) : cmd_timeout_s_);
+    double source = this->now().seconds(), expiry = source + cmd_timeout_s_;
     for (const auto& item : command_times_) {
       source = std::min(source, item.second.source);
       expiry = std::min(expiry, item.second.expiry);
@@ -1257,12 +1390,27 @@ private:
   Steady::time_point lifecycle_deadline_;
   bool simulation_zero_{false};
   double simulated_zero_reply_stamp_{0};
-  bool home_active_{false}, home_status_valid_{false}, home_disable_on_complete_{true};
-  double home_kp_{2.0}, home_kd_{0.2}, home_limit_tolerance_{0.0};
+  // ROS time of a real backend COMPLETED reply; 0 when no rebind is pending.
+  double real_zero_reply_stamp_{0};
+  double zero_rebind_tolerance_{0.01};
+  struct RawEvidence {
+    double position, velocity, stamp;
+    uint8_t status_mode, fault_bits;
+    Steady::time_point expiry;
+  };
+  std::unordered_map<std::string, RawEvidence> raw_evidence_;
+  bool home_active_{false}, home_status_valid_{false};
   ActionStatus home_status_;
-  std::unordered_map<std::string, double> home_targets_, home_feedforward_velocity_;
+  std::unordered_map<std::string, double> home_targets_;
+  std::unordered_map<std::string, double> home_feedforward_velocity_;
+  double home_limit_tolerance_{0.0};
   Steady::time_point home_start_, home_tick_, home_settle_;
   std::vector<double> home_lower_, home_upper_;
+  double home_velocity_{0.1}, home_kp_{2.0}, home_kd_{0.2}, home_timeout_s_{30.0};
+  double home_settle_s_{0.3}, home_position_tolerance_{0.01};
+  double home_velocity_tolerance_{0.02}, home_tracking_tolerance_{0.2};
+  double home_admission_velocity_{0.05};
+  bool home_require_enabled_{false}, home_disable_on_complete_{true};
   control_core::ZeroOperation zero_;
   control_core::OperationLimits operation_limits_;
   bool actions_enabled_{false};

@@ -64,6 +64,43 @@ target_include_directories(cpp_control_node PUBLIC
 )
 
 # =========================
+# RobStride CAN backend in C++ (drop-in for python_can_node; SocketCAN, no SDK).
+# =========================
+find_package(yaml-cpp REQUIRED)
+add_executable(robstride_can_node src/robstride_can_node.cpp)
+target_include_directories(robstride_can_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+ament_target_dependencies(robstride_can_node
+  rclcpp
+  sensor_msgs
+  std_msgs
+  motor_control_interfaces
+)
+target_link_libraries(robstride_can_node yaml-cpp)
+install(TARGETS robstride_can_node DESTINATION lib/${PROJECT_NAME})
+
+# =========================
+# ENCOS motor node: prefer an installed driver, otherwise fetch a pinned revision.
+# =========================
+# The legs use RobStride motors; the ENCOS backend needs libcap and its driver.
+option(MOTOR_CONTROL_BUILD_ENCOS "Build the ENCOS CAN backend" OFF)
+option(MOTOR_CONTROL_FETCH_ENCOS "Download encos_driver if not installed" ON)
+if(MOTOR_CONTROL_BUILD_ENCOS)
+  include(cmake/EncosDriver.cmake)
+  motor_control_find_encos_driver()
+  find_package(yaml-cpp REQUIRED)
+  add_executable(encos_can_node src/encos_can_node.cpp)
+  target_compile_features(encos_can_node PRIVATE cxx_std_17)
+  ament_target_dependencies(encos_can_node
+    rclcpp
+    sensor_msgs
+    std_msgs
+    motor_control_interfaces
+  )
+  target_link_libraries(encos_can_node Encos::encos_driver yaml-cpp)
+  install(TARGETS encos_can_node DESTINATION lib/${PROJECT_NAME})
+endif()
+
+# =========================
 # Install
 # =========================
 install(TARGETS
@@ -103,16 +140,42 @@ if(BUILD_TESTING)
   ament_add_pytest_test(tracking_node_test test/test_tracking_node.py TIMEOUT 90)
   ament_add_pytest_test(inference_deadlines_test test/test_inference_deadlines.py TIMEOUT 30)
   ament_add_pytest_test(model_control_settings_test test/test_model_control_settings.py TIMEOUT 30)
+  ament_add_pytest_test(control_watchdogs_test test/test_control_watchdogs.py TIMEOUT 30)
+  ament_add_pytest_test(can_transport_test test/test_can_transport.py TIMEOUT 30)
+  ament_add_pytest_test(motor_services_test test/test_motor_services.py TIMEOUT 30)
+  # SET_MECHANICAL_ZERO: state machine + python_can_node on python-can 'virtual'.
+  ament_add_pytest_test(zero_transaction_test test/test_zero_transaction.py TIMEOUT 120
+    ENV ROS_DOMAIN_ID=183 ROS_LOCALHOST_ONLY=1)
+  # Web UI -> cpp_control_node -> python/robstride backends -> fake motors.
+  # The 'virtual' case always runs; vcan cases skip without a kernel vcan.
+  ament_add_pytest_test(zero_web_e2e_test test/test_zero_web_e2e.py TIMEOUT 400
+    ENV ROS_DOMAIN_ID=186 ROS_LOCALHOST_ONLY=1)
+  ament_add_gtest(robstride_zero_test test/test_robstride_zero.cpp)
+  target_include_directories(robstride_zero_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(robstride_zero_test yaml-cpp)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(cpp_state_watchdog_test test/test_cpp_state_watchdog.cpp)
   ament_target_dependencies(cpp_state_watchdog_test rclcpp sensor_msgs std_msgs diagnostic_msgs motor_control_interfaces)
   target_link_libraries(cpp_state_watchdog_test control_core)
   ament_add_gtest(core_operation_test test/test_core_operation.cpp)
   target_link_libraries(core_operation_test control_core)
+  # C++ RobStride codec vs vectors generated from the Python reference modules.
+  find_package(yaml-cpp REQUIRED)
+  ament_add_gtest(robstride_codec_test test/test_robstride_codec.cpp)
+  target_include_directories(robstride_codec_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(robstride_codec_test yaml-cpp)
+  target_compile_definitions(robstride_codec_test PRIVATE
+    TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/data"
+    CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
   set_tests_properties(cpp_state_watchdog_test PROPERTIES
     ENVIRONMENT "ROS_DOMAIN_ID=179;ROS_LOCALHOST_ONLY=1;ROS_LOG_DIR=/tmp/cpp-state-watchdog-logs")
 endif()
 
+install(PROGRAMS
+  motor_control_hybrid/python_can_node.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME python_can_node
+)
 install(PROGRAMS
   motor_control_hybrid/fake_motor_node.py
   DESTINATION lib/${PROJECT_NAME}

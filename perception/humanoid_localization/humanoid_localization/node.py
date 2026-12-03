@@ -1,7 +1,14 @@
 """vio_localizer: base pose from the body IMU and stereo visual odometry.
+attitude_source selects where the base attitude comes from:
+  imu (default)  orientation quaternion of ``imu_topic``; VO gives translation only.
+  vo             the VO rig pose alone (VoAttitudeFusion); ``imu_topic`` is unused.
+                 For a body IMU without orientation output. Assumes the base is
+                 level at the first VO sample.
+
 
 Subscribes
-  /imu/data_raw                     sensor_msgs/Imu (BNO085 game rotation vector)
+  /imu/data_raw                     sensor_msgs/Imu with orientation (attitude_source imu;
+                                    BNO085 game rotation vector in simulation)
   /visual_slam/tracking/odometry    nav_msgs/Odometry, pose of ``rig_frame`` (cuVSLAM)
   TF ``base_frame`` -> ``rig_frame`` at each VO stamp (head forward kinematics)
 
@@ -30,7 +37,8 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .fusion import FusionConfig, VioFusion, matrix_to_quat, quat_to_matrix, transform
+from .fusion import (FusionConfig, VioFusion, VoAttitudeFusion, matrix_to_quat,
+                     quat_to_matrix, transform)
 
 
 def _stamp_s(stamp) -> float:
@@ -48,6 +56,7 @@ class VioLocalizer(Node):
         super().__init__('vio_localizer')
         defaults = {
             'imu_topic': '/imu/data_raw',
+            'attitude_source': 'imu',
             'vo_topic': '/visual_slam/tracking/odometry',
             'odom_topic': '/localization/odom',
             'world_frame': 'world',
@@ -62,15 +71,17 @@ class VioLocalizer(Node):
             self.declare_parameter(name, value)
         p = {name: self.get_parameter(name).value for name in defaults}
         self.p = p
-        self.fusion = VioFusion(FusionConfig(
-            initial_position=(float(p['initial_x']), float(p['initial_y']), float(p['initial_z'])),
-            initial_yaw=float(p['initial_yaw']), max_speed_m_s=float(p['max_speed_m_s'])))
+        if p['attitude_source'] not in ('imu', 'vo'):
+            raise ValueError('attitude_source must be imu or vo')
+        self.vo_attitude = p['attitude_source'] == 'vo'
+        self.fusion = self._new_fusion()
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.odom_pub = self.create_publisher(Odometry, p['odom_topic'], 2)
         self.status_pub = self.create_publisher(String, '/localization/status', 2)
         self.create_service(Trigger, '/localization/reset', self._reset)
-        self.create_subscription(Imu, p['imu_topic'], self._on_imu, qos_profile_sensor_data)
+        if not self.vo_attitude:
+            self.create_subscription(Imu, p['imu_topic'], self._on_imu, qos_profile_sensor_data)
         self.create_subscription(Odometry, p['vo_topic'], self._on_vo, qos_profile_sensor_data)
         self.create_timer(1.0 / float(p['publish_rate_hz']), self._publish)
         self.create_timer(1.0, self._publish_status)
@@ -81,11 +92,15 @@ class VioLocalizer(Node):
         self.velocity = np.zeros(3)
         self._velocity_sample = None
 
-    def _reset(self, _request, response):
+    def _new_fusion(self):
         p = self.p
-        self.fusion = VioFusion(FusionConfig(
+        config = FusionConfig(
             initial_position=(float(p['initial_x']), float(p['initial_y']), float(p['initial_z'])),
-            initial_yaw=float(p['initial_yaw']), max_speed_m_s=float(p['max_speed_m_s'])))
+            initial_yaw=float(p['initial_yaw']), max_speed_m_s=float(p['max_speed_m_s']))
+        return VoAttitudeFusion(config) if self.vo_attitude else VioFusion(config)
+
+    def _reset(self, _request, response):
+        self.fusion = self._new_fusion()
         self.outcomes = {}
         self.tf_failures = 0
         self.last_vo_stamp = None
@@ -133,10 +148,11 @@ class VioLocalizer(Node):
 
     def _publish(self):
         orientation = self.fusion.orientation()
-        if orientation is None or not self.fusion.initialized or self.last_imu_stamp is None:
+        stamp = self.last_vo_stamp if self.vo_attitude else self.last_imu_stamp
+        if orientation is None or not self.fusion.initialized or stamp is None:
             return
         msg = Odometry()
-        msg.header.stamp = self.last_imu_stamp
+        msg.header.stamp = stamp
         msg.header.frame_id = self.p['world_frame']
         msg.child_frame_id = self.p['base_frame']
         pose = msg.pose.pose
@@ -159,6 +175,7 @@ class VioLocalizer(Node):
             'tf_failures': self.tf_failures,
             'vo_age_s': age(self.last_vo_stamp),
             'imu_age_s': age(self.last_imu_stamp),
+            'attitude_source': self.p['attitude_source'],
             'position': None if self.fusion.position is None else [round(float(v), 3) for v in self.fusion.position],
         }
         self.status_pub.publish(String(data=json.dumps(status)))

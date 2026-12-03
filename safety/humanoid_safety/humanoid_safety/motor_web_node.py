@@ -235,8 +235,21 @@ class LiveMotorConfig:
                     reload_interval_s=1.0)
 
 
+STAGE_NAMES = {AbstractCommandStatus.IDLE: 'idle', AbstractCommandStatus.DECELERATING: 'decelerating',
+               AbstractCommandStatus.SETTLING: 'settling', AbstractCommandStatus.WAITING_BACKEND: 'waiting_backend',
+               AbstractCommandStatus.WAITING_REBIND: 'waiting_rebind', AbstractCommandStatus.RESUMING: 'resuming',
+               AbstractCommandStatus.COMPLETED: 'completed', AbstractCommandStatus.FAILED: 'failed',
+               AbstractCommandStatus.CANCELLED: 'cancelled', AbstractCommandStatus.REJECTED: 'rejected'}
+ACTIONS = ('zero', 'home', 'enable', 'disable', 'cancel', 'reset')
+
+
 class WebActionBridge:
-    """Bounded HTTP-to-ROS queue; only the executor touches the ROS client."""
+    """Bounded HTTP-to-ROS queue; only the executor touches the ROS client.
+
+    The bridge tracks the latest HOME or Set Zero operation for CANCEL/RESET,
+    while retaining independent Set Zero stage, calibration_epoch, and
+    zero_may_have_changed history for coordinate-state reporting.
+    """
     def __init__(self, client, clock):
         self.client, self.clock = client, clock
         self.lock = threading.Lock()
@@ -250,17 +263,61 @@ class WebActionBridge:
         self.batch = []
         self.batch_action = None
         self.all_home = False
+        self.sequence = 0       # service-call counter for response matching
+        self.zero = None       # latest known state of the latest zero operation
+        self.recovery = None   # latest HOME or zero operation targeted by CANCEL/RESET
+        self.core = None        # latest abstract_command_status of any operation
 
     def snapshot(self):
         with self.lock:
+            copy = lambda value: None if value is None else json.loads(json.dumps(value))
             return dict(connected=self.available, home_supported=True,
-                        zero_supported=True, busy=self.active,
-                        result=None if self.result is None else json.loads(json.dumps(self.result)))
+                        zero_supported=True, recovery_supported=True, busy=self.active,
+                        result=copy(self.result), zero=copy(self.zero),
+                        recovery=copy(self.recovery), core=copy(self.core))
+
+    def _status_dict(self, msg):
+        return dict(request_id=msg.request_id, joint_name=msg.joint_name, stage=int(msg.stage),
+                    stage_name=STAGE_NAMES.get(msg.stage, 'unknown'), message=msg.message,
+                    zero_may_have_changed=bool(msg.zero_may_have_changed),
+                    calibration_epoch=int(msg.calibration_epoch))
+
+    def _submit_recovery(self, action, joint):
+        """CANCEL/RESET of the latest tracked HOME or zero operation."""
+        operation = self.recovery
+        if operation is None or not operation.get('request_id'):
+            raise ValueError('No Set Zero or Home operation submitted from this UI to cancel or reset')
+        if joint not in (operation['joint_name'], '*'):
+            raise ValueError(f"The tracked {operation['operation']} operation belongs to {operation['joint_name']}")
+        if action == 'reset' and self.active:
+            raise ValueError('An action is still pending; cancel it before reset')
+        if self.future is not None and not self.future.done():
+            self.client.remove_pending_request(self.future)
+        try:
+            self.pending.get_nowait()
+        except queue.Empty:
+            pass
+        self.deadline = None
+        request_id = operation['request_id']
+        self.result = dict(request_id=request_id, joint_name=operation['joint_name'], action=action,
+                           state='queued', message=f'{action.capitalize()} queued for ROS admission',
+                           total=1, completed=0, results=[])
+        self.active, self.all_home = True, False
+        self.batch, self.batch_action = [operation['joint_name']], action
+        self._queue_next()
+        return dict(self.result)
 
     def submit(self, body, status):
         if (not isinstance(body, dict) or set(body) != {'action', 'joint_name'}
-                or body.get('action') not in ('zero', 'home', 'enable', 'disable') or not isinstance(body.get('joint_name'), str)):
-            raise ValueError('Expected action=zero, home, enable or disable and joint_name')
+                or body.get('action') not in ACTIONS or not isinstance(body.get('joint_name'), str)):
+            raise ValueError('Expected action=zero, home, enable, disable, cancel or reset and joint_name')
+        if body['action'] in ('cancel', 'reset'):
+            # Recovery is allowed with stale feedback or an asserted estop: CANCEL
+            # only disables; RESET admission (released estop) is decided by the core.
+            with self.lock:
+                if not self.available:
+                    raise ValueError('Control service unavailable')
+                return self._submit_recovery(body['action'], body['joint_name'])
         all_motors = body['joint_name'] == '*'
         selected = status['motors'] if all_motors else [m for m in status['motors'] if m['joint_name'] == body['joint_name']]
         if not selected or len(selected) > 256:
@@ -280,7 +337,7 @@ class WebActionBridge:
                     self.client.remove_pending_request(self.future)
                 self.deadline = None
             request_id = str(uuid.uuid4())
-            self.result = dict(request_id=request_id, joint_name=body['joint_name'],
+            self.result = dict(request_id=request_id, joint_name=body['joint_name'], action=body['action'],
                                state='queued', message='Queued for ROS admission; not completed',
                                total=len(selected), completed=0, results=[])
             self.active = True
@@ -295,6 +352,17 @@ class WebActionBridge:
         self.current_id = self.result['request_id'] if self.result['total'] == 1 or self.all_home else f"{self.result['request_id']}:{index}"
         joint = '*' if self.all_home else self.batch[index]
         self.result.update(state='queued', current_joint=joint)
+        if self.batch_action in ('home', 'zero'):
+            # Track before submission: CANCEL/RESET need this ID even if the
+            # service response is lost. Keep zero as its own persistent history.
+            tracked = dict(request_id=self.current_id, joint_name=joint,
+                           operation=self.batch_action, stage=None, stage_name='queued',
+                           message='Queued for ROS admission', zero_may_have_changed=None,
+                           calibration_epoch=(None if self.zero is None
+                                              else self.zero['calibration_epoch']))
+            self.recovery = tracked
+            if self.batch_action == 'zero':
+                self.zero = tracked
         self.pending.put_nowait((self.current_id, joint, self.batch_action))
 
     def _terminal(self, state, message):
@@ -325,7 +393,8 @@ class WebActionBridge:
             request = SubmitAbstractCommand.Request()
             request.command.request_id, request.command.joint_name = request_id, joint
             request.command.operation = {'home': AbstractCommand.HOME, 'zero': AbstractCommand.SET_MECHANICAL_ZERO,
-                                         'enable': AbstractCommand.ENABLE, 'disable': AbstractCommand.DISABLE}[action]
+                                         'enable': AbstractCommand.ENABLE, 'disable': AbstractCommand.DISABLE,
+                                         'cancel': AbstractCommand.CANCEL, 'reset': AbstractCommand.RESET}[action]
             now = self.clock.now()
             request.command.header.stamp = now.to_msg()
             request.command.valid_until = (now + Duration(seconds=0.5)).to_msg()
@@ -336,21 +405,40 @@ class WebActionBridge:
                 self.result.update(state='failed', message=str(error))
                 self.active = False
                 return
-        self.future.add_done_callback(lambda future, ident=request_id: self.on_response(future, ident))
+            # CANCEL/RESET reuse the zero's request ID, so responses are matched
+            # per call: a late reply to a preempted call is never misattributed.
+            self.sequence += 1
+            token = (request_id, self.sequence)
+        self.future.add_done_callback(lambda future, token=token: self.on_response(future, token))
 
-    def on_response(self, future, request_id=None):
+    def on_response(self, future, token=None):
         with self.lock:
-            if request_id is not None and request_id != self.current_id:
+            if token is not None and token != (self.current_id, self.sequence):
                 return
             try:
                 response = future.result()
+                status = getattr(response, 'status', None)
+                status_id = getattr(status, 'request_id', None)
+                if (status is not None and status_id is not None
+                        and isinstance(getattr(status, 'stage', None), int)):
+                    status_dict = self._status_dict(status)
+                    if self.zero is not None and status_id == self.zero['request_id']:
+                        self.zero.update(status_dict)
+                    if self.recovery is not None and status_id == self.recovery['request_id']:
+                        self.recovery.update(status_dict)
                 if self.result['state'] in ('completed', 'failed', 'cancelled', 'rejected'):
                     return
                 self.result.update(state='accepted' if response.accepted else 'rejected',
                                    message=response.message, stage=response.status.stage)
                 if not response.accepted:
                     self._terminal('rejected', response.message)
-                if response.accepted:
+                elif self.batch_action in ('cancel', 'reset'):
+                    # Both are synchronous in control_core: acceptance is the outcome.
+                    if self.batch_action == 'reset' and self.recovery is not None:
+                        self.recovery.update(stage=AbstractCommandStatus.IDLE, stage_name='idle',
+                                             message=response.message, zero_may_have_changed=False)
+                    self._terminal('completed', response.message)
+                else:
                     self.result['message'] += ' (admitted; completion not yet verified)'
             except Exception as error:
                 self.result.update(state='unknown', message=str(error))
@@ -359,8 +447,15 @@ class WebActionBridge:
 
     def on_status(self, msg):
         with self.lock:
+            self.core = self._status_dict(msg)
+            if self.zero is not None and msg.request_id == self.zero['request_id']:
+                self.zero.update(self.core)
+            if self.recovery is not None and msg.request_id == self.recovery['request_id']:
+                self.recovery.update(self.core)
             if self.result is None or msg.request_id != self.current_id:
                 return
+            if self.batch_action in ('cancel', 'reset'):
+                return  # their outcome is the service response, not the zero's stage
             if self.result['state'] in ('completed', 'failed', 'cancelled', 'rejected'):
                 return
             self.result.update(stage=msg.stage, message=msg.message)
