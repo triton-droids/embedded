@@ -20,6 +20,7 @@ from diagnostic_msgs.msg import DiagnosticArray
 from motor_control_interfaces.msg import MotorCommand
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import (DurabilityPolicy, QoSProfile, ReliabilityPolicy,
                        qos_profile_sensor_data)
@@ -117,7 +118,9 @@ class Monitor(Node):
         self.window_at = self.duration * 0.5
         self.window = None          # (start, end, subscriptions)
         self.window_rates = {}
-        self.create_timer(1.0, self.check_done)
+        # Steady clock, not the node's (simulated) clock: the simulation pauses its
+        # clock on a safety estop, which would otherwise stop the run from ending.
+        self.create_timer(1.0, self.check_done, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info(f'monitoring for {self.duration:.0f} s wall -> {self.out}')
 
     def ros_now(self):

@@ -1,0 +1,45 @@
+== /usr/bin/python3 /home/rcli/bt-verify/merge/evaluation/bt_jetson/tools/fake_motors_runner.
+  python3: pid 2551381's current scheduling policy: SCHED_FIFO pid 2551381's current scheduling priority: 35 
+  python3: pid 2551395's current scheduling policy: SCHED_FIFO pid 2551395's current scheduling priority: 35 
+== /home/rcli/bt-verify/merge/install/motor_control_hybrid/lib/motor_control_hybrid/robstride
+  robstride_can_n: pid 2551509's current scheduling policy: SCHED_OTHER pid 2551509's current scheduling priority: 0 
+  robstride_c-ust: pid 2551522's current scheduling policy: SCHED_OTHER pid 2551522's current scheduling priority: 0 
+  robstride_c-ust: pid 2551523's current scheduling policy: SCHED_OTHER pid 2551523's current scheduling priority: 0 
+  robstride_can_n: pid 2551537's current scheduling policy: SCHED_OTHER pid 2551537's current scheduling priority: 0 
+  robstride_can_n: pid 2551538's current scheduling policy: SCHED_OTHER pid 2551538's current scheduling priority: 0 
+  gc: pid 2551542's current scheduling policy: SCHED_OTHER pid 2551542's current scheduling priority: 0 
+  dq.builtins: pid 2551543's current scheduling policy: SCHED_OTHER pid 2551543's current scheduling priority: 0 
+  dq.user: pid 2551544's current scheduling policy: SCHED_FIFO pid 2551544's current scheduling priority: 20 
+  tev: pid 2551545's current scheduling policy: SCHED_FIFO pid 2551545's current scheduling priority: 20 
+  recv: pid 2551546's current scheduling policy: SCHED_FIFO pid 2551546's current scheduling priority: 20 
+  robstride_can_n: pid 2551547's current scheduling policy: SCHED_OTHER pid 2551547's current scheduling priority: 0 
+  robstride_can_n: pid 2551594's current scheduling policy: SCHED_RR pid 2551594's current scheduling priority: 21 
+  robstride_can_n: pid 2551595's current scheduling policy: SCHED_RR pid 2551595's current scheduling priority: 20 
+  robstride_can_n: pid 2551596's current scheduling policy: SCHED_OTHER pid 2551596's current scheduling priority: 0 
+== /home/rcli/bt-verify/merge/install/motor_control_hybrid/lib/motor_control_hybrid/cpp_contr
+  cpp_control_nod: pid 2551510's current scheduling policy: SCHED_RR pid 2551510's current scheduling priority: 18 
+  cpp_control-ust: pid 2551525's current scheduling policy: SCHED_OTHER pid 2551525's current scheduling priority: 0 
+  cpp_control-ust: pid 2551526's current scheduling policy: SCHED_OTHER pid 2551526's current scheduling priority: 0 
+  cpp_control_nod: pid 2551555's current scheduling policy: SCHED_OTHER pid 2551555's current scheduling priority: 0 
+  cpp_control_nod: pid 2551556's current scheduling policy: SCHED_OTHER pid 2551556's current scheduling priority: 0 
+  gc: pid 2551565's current scheduling policy: SCHED_OTHER pid 2551565's current scheduling priority: 0 
+  dq.builtins: pid 2551566's current scheduling policy: SCHED_OTHER pid 2551566's current scheduling priority: 0 
+  dq.user: pid 2551567's current scheduling policy: SCHED_FIFO pid 2551567's current scheduling priority: 18 
+  tev: pid 2551568's current scheduling policy: SCHED_FIFO pid 2551568's current scheduling priority: 18 
+  recv: pid 2551574's current scheduling policy: SCHED_FIFO pid 2551574's current scheduling priority: 18 
+  cpp_control_nod: pid 2551580's current scheduling policy: SCHED_OTHER pid 2551580's current scheduling priority: 0 
+== python3 /home/rcli/bt-verify/merge/install/motor_control_hybrid/lib/motor_control_hybrid/t
+  python3: pid 2551511's current scheduling policy: SCHED_FIFO pid 2551511's current scheduling priority: 15 
+  python3-ust: pid 2551630's current scheduling policy: SCHED_OTHER pid 2551630's current scheduling priority: 0 
+  python3-ust: pid 2551631's current scheduling policy: SCHED_OTHER pid 2551631's current scheduling priority: 0 
+  python3: pid 2551694's current scheduling policy: SCHED_OTHER pid 2551694's current scheduling priority: 0 
+  python3: pid 2551695's current scheduling policy: SCHED_OTHER pid 2551695's current scheduling priority: 0 
+  gc: pid 2551699's current scheduling policy: SCHED_OTHER pid 2551699's current scheduling priority: 0 
+  dq.builtins: pid 2551700's current scheduling policy: SCHED_OTHER pid 2551700's current scheduling priority: 0 
+  dq.user: pid 2551701's current scheduling policy: SCHED_FIFO pid 2551701's current scheduling priority: 15 
+  tev: pid 2551702's current scheduling policy: SCHED_FIFO pid 2551702's current scheduling priority: 15 
+  recv: pid 2551703's current scheduling policy: SCHED_FIFO pid 2551703's current scheduling priority: 15 
+  python3: pid 2551704's current scheduling policy: SCHED_OTHER pid 2551704's current scheduling priority: 0 
+  python3: pid 2551727's current scheduling policy: SCHED_OTHER pid 2551727's current scheduling priority: 0 
+  python3: pid 2551741's current scheduling policy: SCHED_FIFO pid 2551741's current scheduling priority: 15 
+  python3: pid 2551742's current scheduling policy: SCHED_FIFO pid 2551742's current scheduling priority: 15 

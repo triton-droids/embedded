@@ -507,6 +507,38 @@ r17：第一版绑核，每种配置 300 s 长跑 + 10 次启动试验。r18 / r
 - 先跑 `sudo jetson_clocks`（或至少把控制组 4–5 的最低频率提上去）再开 `cpu_pinning:=true`；锁频之后绑核才有隔离的好处而没有降频的代价。本机测试不能 sudo，没有验证锁频后的效果。
 - 不要只绑核不开实时。
 
+## 合并 real-port（`robot-merge` 分支）
+
+本地分支 `robot-merge` 把 real-port 的 `robstride-idle-poll`（真机 CAN 后端、电机保护、HOME 调整、VO 姿态融合等）合并进本分支（行为树、mode manager、TensorRT 追球、仿真、第十轮的实时优化）。合并后 CAN 代码在 `control/motor_control_hybrid`，`sim.launch.py` 的 `role:=robot` 可以直接用 `can_backend:=cpp|python` 启动 CAN 后端（实时优先级和 DDS 线程优先级同第十轮）。Jetson 工作区 `~/bt-verify/merge`，构建全部通过（ENCOS 后端默认关闭：需要 libcap）。
+
+合并过程中修了两处：
+
+- **急停时停发反馈探测会锁死复位**：real-port 打开了 `motor_feedback` 检查，但两个 CAN 后端在急停（或断开使能）时不再轮询，反馈很快过期，`/safety/reset` 一直被 `motor_feedback: no feedback` 挡住（`m3_reset_before/reset.log`：IMU 掉线触发急停后 10 次复位全部失败）。现在急停时、除传输故障和正在下发失能外，照常发空闲探测（C++ 与 Python 后端相同，加了单元测试）；`m4_reset_after` 第一次复位就成功。
+- **模拟电机转速**：踝关节速度由连杆角度差分得到，模拟器 10 rad/s 的斜率会让踝速度读到 10.5 rad/s，触发 `joint_velocity`（`m1`）。`fake_motors_runner.py` 的 `FAKE_SLEW` 默认降到 2.0；这是模拟器的伪影，不改保护阈值。
+
+### 机器人栈（m5，CAN 由 launch 启动，保护全开）
+
+| 配置 | 300 s 长跑：推理 p99 / max (ms) | 节拍 p99 / max (ms) | 跳拍 /s | cpp 环最大间隔 (ms) | 5 次启动：首次 ENABLE 成功 | CAN / JointState 超时 | 结束时策略在跑 |
+|---|---|---|---|---|---|---|---|
+| `realtime` | 1.58 / 1.94 | 21.63 / 40.31 | 0.12 | 5.2 | 5 / 5 | 0 / 0 | 5 / 5 |
+| `cpu_pinning + realtime` | 0.87 / 1.48 | 21.29 / 40.4 | 0.08 | 5.2 | 5 / 5 | 0 / 0 | 5 / 5 |
+
+和合并前的 r24 / r25 在同一范围，合并没有带来退化；全程 `safety OK`，模式 disabled → gantry → stand → walk。
+
+### MuJoCo 仿真
+
+合并后 `safety.yaml` 打开的关节位置检查会让仿真急停：`m5_sim_clean` 开始行走约 18 s（仿真时间，还没踢球）左踝到 +0.651 rad，超出训练范围 ±0.6 加 0.05 裕量，安全节点锁定急停，仿真暂停物理时钟。这说明当前行走策略正常走路时踝关节就会超出训练范围约 0.05 rad，上真机同样会急停；踝关节在 CAD 上没有硬限位。策略侧由 sim-locomotion 的 RL 工作处理，这里不改限位。
+
+另外 `system_monitor.py` 的结束定时器原来走仿真时钟，仿真暂停后监控永远不结束（那次卡了 1 小时 40 分钟才手动停掉）；现在用稳定时钟（steady clock），按墙钟时间结束。
+
+仿真回归暂时只关掉关节位置检查，其余电机、关节速度、CAN 链路检查照常打开（`safety_config_file:=` 指向一份只把 `joint_position_enabled` 改成 `false` 的副本）：
+
+| 组 | 墙钟 / 仿真时间 | RTF 中位 | 安全 | 模式 | 行为树（chase / kick / dribble / search） | 踢球请求 |
+|---|---|---|---|---|---|---|
+| `m6_sim_clean`（`kick:=true scene:=clean`） | 600 s / 178.5 s | 0.30 | 全程 OK，无急停 | walk 为主（843 次采样） | 47% / 43% / 7% / 2% | 3 |
+
+退出时 `ball_chase_vision`、`safety_diagnostics_node` 在收到 SIGINT 后以退出码 1 结束，合并前就有，与合并无关。
+
 ## 总结：模块、运行方式、占用、和真机的差距
 
 数据来自第十轮 `r17_rt_long`（`realtime:=true`，不绑核，300 s，模拟电机 FIFO 35），这是矩阵里抖动最小的一组。CPU 是单核百分比（100% = 一个核），整板 6 核共 600%。
