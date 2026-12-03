@@ -520,13 +520,43 @@ def simulation_and_stack(context):
     if role == 'sim':
         return sim_nodes
     if role == 'robot':
-        return stack
+        return can_backend_nodes(context, registry_path) + stack
     if role == 'perception':
         return []
     nodes = sim_nodes
     nodes.append(RegisterEventHandler(OnProcessIO(
         target_action=simulator, on_stdout=start_stack_once, on_stderr=start_stack_once)))
     return nodes
+
+
+def can_backend_nodes(context, registry_path):
+    """role:=robot can_backend:=cpp|python: the RobStride CAN backend in this launch,
+    configured as motor_control_hybrid's hybrid_control.launch.py does. With
+    realtime:=true its CAN RX/TX threads run at SCHED_RR 21/20 and (dds_realtime)
+    its CycloneDDS threads at SCHED_FIFO 20; cpu_pinning puts it on control_cpus.
+    The registry must be hardware_verified for real CAN (vcan test copies set it)."""
+    backend = LaunchConfiguration('can_backend').perform(context)
+    if backend == 'none':
+        return []
+    executable = {'cpp': 'robstride_can_node', 'python': 'python_can_node'}[backend]
+    realtime = flag(context, 'realtime')
+    tx_priority = int(LaunchConfiguration('can_tx_rt_priority').perform(context))
+    dds_env, warning = dds_rt_env(context, tx_priority)
+    return ([LogInfo(msg=f'WARNING: {warning}')] if warning else []) + [Node(
+        package='motor_control_hybrid', executable=executable, name=executable, output='screen',
+        prefix=control_prefix(context), additional_env=dds_env,
+        ros_arguments=['--log-level', LaunchConfiguration('log_level')],
+        parameters=[{
+            'motor_config_file': registry_path,
+            'publish_rate_hz': 50.0,  # joint_states and TX repetition, as hybrid_control.launch.py
+            'feedback_poll_hz': 50.0,
+            'feedback_poll_when_idle': True,
+            'command_timeout_s': float(LaunchConfiguration('can_command_timeout_s').perform(context)),
+            'feedback_timeout_s': float(LaunchConfiguration('can_feedback_timeout_s').perform(context)),
+            'can_rt_enabled': realtime,
+            'can_tx_rt_priority': tx_priority,
+            'can_rx_rt_priority': int(LaunchConfiguration('can_rx_rt_priority').perform(context)),
+        }])]
 
 
 ROBOTS = ('legs', 'full_body', 'full_body_arms')
@@ -686,7 +716,8 @@ def generate_launch_description():
                                  'at its node\'s priority (needs rtprio; skipped with a warning without it)'),
         ('cpu_pinning', 'false', 'Pin the control chain (cpp_control_node, tracking_policy_node, safety_node) '
                                  'to control_cpus and every other node to app_cpus (taskset); '
-                                 'meant for the robot role. A separately launched CAN backend is pinned by its launcher'),
+                                 'meant for the robot role; includes the CAN backend of can_backend:=cpp|python. '
+                                 'A separately launched CAN backend is pinned by its launcher'),
         ('control_cpus', '4,5', 'With cpu_pinning: CPUs of the control chain'),
         ('app_cpus', '0-3', 'With cpu_pinning: CPUs of every other node'),
         ('control_rt_priority', '18', 'With realtime: cpp_control_node executor SCHED_RR priority; above the '
@@ -761,6 +792,12 @@ def generate_launch_description():
         ('imu_snapshot_path', '', 'Shared IMU snapshot file; empty uses the node default'),
         ('localhost_only', '1', 'Confine DDS discovery to this host (1) or not (0)'),
         ('role', 'all', 'all; sim / robot, or sim_control / perception, to split across two hosts'),
+        ('can_backend', 'none', 'role:=robot: also start the RobStride CAN backend (cpp: robstride_can_node, '
+                                'python: python_can_node); none when another launch owns CAN'),
+        ('can_command_timeout_s', '0.5', 'CAN backend: command lifetime; expiry disables and needs re-enable'),
+        ('can_feedback_timeout_s', '0.1', 'CAN backend: motor feedback freshness (0.3 for the Python vcan emulator)'),
+        ('can_tx_rt_priority', '20', 'With realtime: CAN TX thread SCHED_RR priority (also its DDS threads)'),
+        ('can_rx_rt_priority', '21', 'With realtime: CAN RX thread SCHED_RR priority'),
         ('gil_switch_interval_s', '0.0', 'mujoco_sim Python GIL switch interval; 0 keeps the default 5 ms'),
         ('ros_domain_id', EnvironmentVariable('ROS_DOMAIN_ID', default_value='0'), 'ROS domain'),
         ('blas_threads', EnvironmentVariable('OPENBLAS_NUM_THREADS', default_value='1'),
