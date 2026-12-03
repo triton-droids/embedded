@@ -73,6 +73,38 @@ def control_prefix(context):
     return f"taskset -c {LaunchConfiguration('control_cpus').perform(context)}"
 
 
+# CycloneDDS 0.10 threads that carry a node's incoming data: the receive thread
+# (one for all sockets once MultipleReceiveThreads is off; recvUC itself cannot
+# be configured), the user-data delivery queue and the timed-event thread
+# (heartbeats, acknowledgements, retransmits).
+DDS_RT_THREADS = ('recv', 'dq.user', 'tev')
+
+
+def dds_rt_env(context, priority):
+    """realtime:=true with dds_realtime:=true: this node's CycloneDDS data threads at
+    SCHED_FIFO ``priority`` (the node's own), through a fragment appended to
+    CYCLONEDDS_URI. Returns (environment, warning or None).
+
+    CycloneDDS refuses to create the domain, so the node dies, when it cannot set
+    the class; without an RLIMIT_RTPRIO that allows the priority the threads stay
+    on normal scheduling instead.
+    """
+    if not (flag(context, 'realtime') and flag(context, 'dds_realtime')):
+        return {}, None
+    import resource
+    soft, _hard = resource.getrlimit(resource.RLIMIT_RTPRIO)
+    if os.geteuid() != 0 and soft != resource.RLIM_INFINITY and soft < priority:
+        return {}, (f'dds_realtime: RLIMIT_RTPRIO {soft} < {priority}; CycloneDDS threads stay on '
+                    'normal scheduling (raise rtprio in /etc/security/limits.conf)')
+    threads = ''.join(f'<Thread Name="{name}"><Scheduling><Class>realtime</Class>'
+                      f'<Priority>{priority}</Priority></Scheduling></Thread>' for name in DDS_RT_THREADS)
+    fragment = ('<CycloneDDS><Domain Id="any"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads>'
+                f'</Internal><Threads>{threads}</Threads></Domain></CycloneDDS>')
+    environment = getattr(context, 'environment', None) or os.environ
+    base = environment.get('CYCLONEDDS_URI', '')
+    return {'CYCLONEDDS_URI': f'{base},{fragment}' if base else fragment}, None
+
+
 def app_pinning(context):
     """cpu_pinning:=true: every other node of this launch on app_cpus, through the
     launch-wide launch-prefix that a node's own prefix overrides."""
@@ -283,13 +315,17 @@ def simulation_and_stack(context):
 
     stack = []
     if not minimal:
+        control_dds_env, warning = dds_rt_env(context, int(arg('control_rt_priority').perform(context)))
+        if warning:
+            stack.append(LogInfo(msg=f'WARNING: {warning}'))
         stack += [
             # Same configuration as hybrid_control.launch.py's make_cpp_control, except
             # that it talks to the real backend service names (served by the simulator).
             Node(
                 package='motor_control_hybrid', executable='cpp_control_node',
                 name='cpp_control_node', output='screen', prefix=control_prefix(context),
-                additional_env=({'RMW_FASTRTPS_PUBLICATION_MODE': arg('dds_publication_mode')} if enable_wbc else {}),
+                additional_env={**({'RMW_FASTRTPS_PUBLICATION_MODE': arg('dds_publication_mode')} if enable_wbc else {}),
+                                **control_dds_env},
                 ros_arguments=['--log-level', arg('log_level')],
                 parameters=[{
                     'joint_names': list(motors),
@@ -325,9 +361,12 @@ def simulation_and_stack(context):
         ]
     if flag(context, 'enable_policy') and not model_walk:
         contract = params['model_contract']
+        policy_dds_env, warning = dds_rt_env(context, int(arg('policy_rt_priority').perform(context)))
+        if warning:
+            stack.append(LogInfo(msg=f'WARNING: {warning}'))
         stack.append(Node(
             package='motor_control_hybrid', executable='tracking_policy_node', output='screen',
-            prefix=control_prefix(context),
+            prefix=control_prefix(context), additional_env=policy_dds_env,
             ros_arguments=['--log-level', arg('log_level')],
             parameters=[{
                 'model_path': arg('model_path'),
@@ -642,6 +681,9 @@ def generate_launch_description():
         ('policy_joint_phase_lock', 'auto', 'Lock the policy 50 Hz clock to /joint_states arrivals: '
                                             'true, false or auto (on unless sim_time)'),
         ('policy_rt_priority', '15', 'With realtime: tracking policy executor/inference SCHED_FIFO priority'),
+        ('dds_realtime', 'true', 'With realtime: also run the CycloneDDS receive, delivery and timed-event '
+                                 'threads of cpp_control_node and tracking_policy_node at SCHED_FIFO, each '
+                                 'at its node\'s priority (needs rtprio; skipped with a warning without it)'),
         ('cpu_pinning', 'false', 'Pin the control chain (cpp_control_node, tracking_policy_node, safety_node) '
                                  'to control_cpus and every other node to app_cpus (taskset); '
                                  'meant for the robot role. A separately launched CAN backend is pinned by its launcher'),

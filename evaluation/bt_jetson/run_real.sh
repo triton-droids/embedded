@@ -72,8 +72,18 @@ fi
 can_python="${CAN_PYTHON:-/usr/bin/python3}"
 start fake_motors "${tool_pin[@]}" "$can_python" "$tools/fake_motors_runner.py" \
   "$realport/humanoid_control/motor_control_hybrid/test" "$vcan" "$out/motors_vcan.yaml"
+# RT=1: its CycloneDDS data threads at SCHED_FIFO 20 (its CAN TX priority), as
+# sim.launch.py's dds_realtime does for cpp_control_node and the policy.
+can_dds_uri="$CYCLONEDDS_URI"
+if [[ "${RT:-0}" == 1 && "${DDS_RT:-1}" == 1 ]]; then
+  dds_threads=""
+  for t in recv dq.user tev; do
+    dds_threads+="<Thread Name=\"$t\"><Scheduling><Class>realtime</Class><Priority>20</Priority></Scheduling></Thread>"
+  done
+  can_dds_uri+=",<CycloneDDS><Domain Id=\"any\"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads></Internal><Threads>$dds_threads</Threads></Domain></CycloneDDS>"
+fi
 start robstride_can_node "${ctl_pin[@]}" env -i HOME="$HOME" PATH=/usr/bin:/bin ROS_DOMAIN_ID="$ROS_DOMAIN_ID" \
-  ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" CYCLONEDDS_URI="$CYCLONEDDS_URI" \
+  ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" CYCLONEDDS_URI="$can_dds_uri" \
   bash -c "source /opt/ros/jazzy/setup.bash && source '$realport/install/setup.bash' && \
     exec ros2 run motor_control_hybrid robstride_can_node --ros-args \
       -p motor_config_file:='$out/motors_vcan.yaml' -p command_timeout_s:=0.5 -p feedback_timeout_s:=0.3 \
@@ -83,11 +93,13 @@ start fake_imu "${tool_pin[@]}" python3 "$tools/fake_imu.py"
 # NO_CAMERA=1: no camera input (vision idle), to separate its CPU load from the control chain.
 [[ "${NO_CAMERA:-0}" == 1 ]] || start camera_replay "${tool_pin[@]}" python3 "$tools/camera_replay.py" --ros-args -p bag:="$bag" -p rate_hz:=30.0
 sleep 3
-# RT=1: the stack's own real-time options (policy SCHED_FIFO 15, cpp_control SCHED_RR 10,
+# RT=1: the stack's own real-time options (policy SCHED_FIFO 15, cpp_control SCHED_RR 18,
 # CAN backend RT threads); the emulated motors get SCHED_FIFO 35 below, standing in for
 # motor firmware that does not share the host CPU.
+# DDS_RT=0: keep the CycloneDDS threads on normal scheduling (dds_realtime:=false).
 rt_args=()
 [[ "${RT:-0}" == 1 ]] && rt_args=(realtime:=true)
+[[ "${RT:-0}" == 1 && "${DDS_RT:-1}" == 0 ]] && rt_args+=(dds_realtime:=false)
 start launch ros2 launch humanoid_ball_chase ball_chase.launch.py role:=robot sim_time:=false \
   controller:=policy auto_start:=false use_viewer:=false "${rt_args[@]}" \
   use_bt:=true bt_web:=true mode_manager:=true ros_domain_id:="$ROS_DOMAIN_ID" \
