@@ -315,9 +315,28 @@
 
 ### 建议（需要你决定）
 - **真机部署打开 `realtime:=true`**：实验里唯一做到 10/10 的配置；需要 rtprio 权限（这台 Jetson 用户上限是 90）。
-- **关闭状态下也保持反馈新鲜**：让 CAN 后端给已关闭的电机按 `feedback_poll_hz` 重发关闭帧（电机本来就是关闭的，状态不变，只是回一帧状态），ENCOS 后端的 `feedback_poll_when_idle` 就是这么做的。这样使能前反馈年龄不再贴着 0.2 s 的阈值，使能就不会被偶然中断。这会改变 CAN 后端在关闭状态下的行为，所以没有直接做。
+- **关闭状态下也保持反馈新鲜**：让 CAN 后端给已关闭的电机按 `feedback_poll_hz` 重发关闭帧（电机本来就是关闭的，状态不变，只是回一帧状态），ENCOS 后端的 `feedback_poll_when_idle` 就是这么做的。这样使能前反馈年龄不再贴着 0.2 s 的阈值，使能就不会被偶然中断。（第六轮已实现并验证。）
 - 操作员（网页控制台、mode_manager）应当确认使能成功后再放吊架；当前网页控制台是否这样做需要另外核实。
 - 第四轮的 CAN 后端空闲探测可以不合并：完整系统里 cpp_control 使能后本来就以 200 Hz 发零增益指令，作用重复。
+
+## 第六轮：CAN 后端在电机关闭时也轮询反馈
+
+### 改动（real-port 本地分支 `robstride-idle-poll`，提交 48f81c47，未推送）
+- `robstride_can_node.cpp` 和 `python_can_node.py`：`feedback_poll_when_idle`（默认开）现在也覆盖关闭状态的电机。对没有在途指令的已关闭电机按 `feedback_poll_hz`（50 Hz）重发关闭帧；电机保持关闭（关闭帧不带清故障标志），只是回一帧状态。等待中的使能/关闭、固件读回、零位事务、急停和传输故障时不发。计数在 `/can_timing` 的 `disabled_feedback_polls`。
+- 单元测试新增 2 个；`test_zero_transaction` 里"拒绝零位时总线上没有任何帧"的检查改为允许这些轮询帧；`can_backend_diff.py`：PASS；gtest 全过。`test_sync_restores_model_pd_and_preserves_polarity` 和改动前一样失败。
+- 这个提交建立在第四轮空闲探测的提交之上（同一个函数）。如果只想要关闭时轮询，可以合并两个提交，或者用 `feedback_poll_when_idle` 统一开关。
+
+### 启动试验（75 s，0.15 s 有效期 + 锁相，默认调度，`TRACE=1`）
+| 配置 | 次数 | 使能被中断 | 锁死 |
+|---|---|---|---|
+| 改进后的操作员（第五轮 r9，无关闭时轮询） | 20 | 2（重试后成功） | 0 |
+| **改进后的操作员 + 关闭时轮询（r10_dpoll_op）** | 20 | **0**（20 次都是第一次使能就确认成功） | 0 |
+| 原操作员（第五轮 r5_lock_lt15，无关闭时轮询） | 10 | — | 1（启动阶段） |
+| **原操作员 + 关闭时轮询（r10_dpoll_old）** | 10 | 0 | 1（运行阶段，模拟电机跳变保护） |
+
+- 原操作员在 t≈3 s、系统还在加载（策略未标定、TensorRT 正在加载）时就使能，10 次没有一次被中断，也没有 CAN 指令超时。
+- r10_dpoll_old_01 的锁死发生在走了 13 s 之后：CAN 后端报"0.79 ms 内位置跳了 0.078 rad"，是第三种机制（Python 模拟电机应答扎堆），与使能和本改动无关。
+- 结论：第一种机制（使能撞上 0.2 s 状态超时）在 30 次试验里没有再出现。
 
 ## 复现
 
@@ -342,6 +361,7 @@ evaluation/bt_jetson/run_round3.sh trials lt15
 REALPORT_WS=~/bt-verify/realport_poll evaluation/bt_jetson/run_round3.sh probe probe200
 # 第五轮：锁相试验；启动时序记录
 evaluation/bt_jetson/run_round3.sh lock
+REALPORT_WS=~/bt-verify/realport_poll evaluation/bt_jetson/run_round3.sh dpoll   # 第六轮
 ROS_DOMAIN_ID=188 BASELINE_S=0 TRACE=1 evaluation/bt_jetson/run_real.sh r9_op_01 75 ~/bt-verify/camera_bag kick:=true
 ```
 

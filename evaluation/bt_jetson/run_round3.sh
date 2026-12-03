@@ -10,6 +10,7 @@
 #   probe   20 trials with the idle-feedback-probe CAN backend (set REALPORT_WS)
 #   probe200  10 trials, 0.1 s lifetime, probe at 200 Hz (set REALPORT_WS)
 #   lock    30 trials with the policy phase-locked to /joint_states
+#   dpoll   30 trials with the CAN backend that also polls disabled motors (REALPORT_WS)
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." || exit 1
 bag="${CAMERA_BAG:-$HOME/bt-verify/camera_bag}"
 R=evaluation/bt_jetson/results
@@ -19,7 +20,8 @@ trial_line() {  # one line per start-up trial: CAN deadline hits and policy faul
   local d=$R/real/$1
   echo "$1 can_timeout=$(grep -c 'Command timeout' "$d/robstride_can_node.log")" \
        "jointstate_timeout=$(grep -c 'JointState timeout' "$d/launch.log")" \
-       "inference_expired=$(grep -c 'Inference result expired' "$d/launch.log")"
+       "inference_expired=$(grep -c 'Inference result expired' "$d/launch.log")" \
+       "enable_interrupted=$(grep -c 'Lifecycle operation interrupted' "$d/operator.log")"
 }
 
 for part in "${parts[@]}"; do
@@ -106,6 +108,21 @@ for part in "${parts[@]}"; do
         trial_line r5_lock_lt15_$i; sleep 5
       done
       echo LOCKDONE ;;
+    dpoll)  # CAN backend polling disabled motors too (REALPORT_WS, default realport_poll)
+      export ROS_DOMAIN_ID=188
+      ws="${REALPORT_WS:-$HOME/bt-verify/realport_poll}"
+      for i in $(seq -w 1 20); do   # verifying operator: count interrupted enables (r9: 2 of 20)
+        BASELINE_S=0 CPP_DIAG=1 TRACE=1 REALPORT_WS="$ws" \
+          evaluation/bt_jetson/run_real.sh r10_dpoll_op_$i 75 "$bag" kick:=true > /dev/null 2>&1
+        trial_line r10_dpoll_op_$i; sleep 5
+      done
+      for i in $(seq -w 1 10); do   # the first rounds' operator: start-up lockups (r5_lock_lt15: 1 of 10)
+        BASELINE_S=0 CPP_DIAG=1 TRACE=1 REALPORT_WS="$ws" \
+          OPERATOR_ARGS='-p wait_for_ready:=false -p verify_enable:=false' \
+          evaluation/bt_jetson/run_real.sh r10_dpoll_old_$i 75 "$bag" kick:=true > /dev/null 2>&1
+        trial_line r10_dpoll_old_$i; sleep 5
+      done
+      echo DPOLLDONE ;;
   esac
 done
 echo ALLDONE

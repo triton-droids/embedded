@@ -136,7 +136,9 @@ pid_pid=$!
 [[ "${TRACE:-0}" == 1 ]] && start trace python3 "$tools/startup_trace.py" --ros-args \
   -p duration_s:=25.0 -p out:="$out/startup_trace.csv"
 # Operator: ENABLE all motors through the control service, then release the gantry.
-start operator python3 "$tools/test_operator.py"   # not operator.py: it would shadow the stdlib module
+# OPERATOR_ARGS: e.g. "-p wait_for_ready:=false -p verify_enable:=false" (the first rounds' operator).
+# shellcheck disable=SC2086
+start operator python3 "$tools/test_operator.py" ${OPERATOR_ARGS:+--ros-args $OPERATOR_ARGS}   # not operator.py: it would shadow the stdlib module
 
 python3 "$tools/system_monitor.py" --ros-args -p duration_s:="$wall" -p out:="$out/summary.json" \
   > "$out/monitor.log" 2>&1
