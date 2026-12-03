@@ -54,8 +54,11 @@ def mode_nodes(context):
         if no_timeouts:
             overrides.update(trip_on_imu_timeout=False, imu_timeout_s=NO_TIMEOUT_S,
                              motor_feedback_timeout_s=NO_TIMEOUT_S, can_timeout_s=NO_TIMEOUT_S)
+        # supervisor_prefix (e.g. taskset -c 4,5) puts only the supervisor with
+        # the control chain; diagnostics and web views keep the launch-prefix.
+        supervisor_prefix = LaunchConfiguration('supervisor_prefix').perform(context) or None
         nodes.append(Node(package='humanoid_safety', executable='safety_node',
-            name='safety_node', output='screen',
+            name='safety_node', output='screen', prefix=supervisor_prefix,
             ros_arguments=['--log-level', LaunchConfiguration('log_level')],
             parameters=[LaunchConfiguration('safety_config'), node_scoped(context, 'safety_node', overrides)]))
         if external:
@@ -135,6 +138,8 @@ def generate_launch_description():
         DeclareLaunchArgument('status_reliability', default_value='reliable',
                              choices=['reliable', 'best_effort']),
         DeclareLaunchArgument('display_topic', default_value='/safety/visualization/joint_states'),
+        DeclareLaunchArgument('supervisor_prefix', default_value='',
+            description='Command prefix for safety_node only (e.g. taskset -c 4,5); empty keeps launch-prefix'),
         DeclareLaunchArgument('host', default_value='127.0.0.1'),
         DeclareLaunchArgument('port', default_value='8080'),
         DeclareLaunchArgument('motor_config_file', default_value=''),

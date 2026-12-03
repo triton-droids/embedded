@@ -34,7 +34,7 @@ import os
 from typing import List
 
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, EmitEvent, GroupAction, SetLaunchConfiguration,
+from launch.actions import (DeclareLaunchArgument, EmitEvent, GroupAction, LogInfo, SetLaunchConfiguration,
                             IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler,
                             SetEnvironmentVariable, TimerAction)
 from launch.conditions import IfCondition
@@ -67,7 +67,7 @@ def flag(context, name):
 
 def control_prefix(context):
     """cpu_pinning:=true: taskset prefix for the control chain (cpp_control_node,
-    tracking_policy_node, the safety launch); None leaves the default."""
+    tracking_policy_node, safety_node); None leaves the default."""
     if not flag(context, 'cpu_pinning'):
         return None
     return f"taskset -c {LaunchConfiguration('control_cpus').perform(context)}"
@@ -78,8 +78,15 @@ def app_pinning(context):
     launch-wide launch-prefix that a node's own prefix overrides."""
     if not flag(context, 'cpu_pinning'):
         return []
-    return [SetLaunchConfiguration('launch-prefix',
-                                   f"taskset -c {LaunchConfiguration('app_cpus').perform(context)}")]
+    actions = [SetLaunchConfiguration('launch-prefix',
+                                      f"taskset -c {LaunchConfiguration('app_cpus').perform(context)}")]
+    if not flag(context, 'realtime'):
+        # Jetson round 10: pinned without real-time scheduling, the lightly loaded
+        # control cluster clocked down to ~800 MHz and one 300 s run lost
+        # /joint_states for >150 ms (CAN command timeout, motors disabled).
+        actions.append(LogInfo(msg='WARNING: cpu_pinning without realtime:=true is not recommended '
+                                   '(control CPUs clock down; see evaluation/bt_jetson/README.md round 10)'))
+    return actions
 
 
 def dds_profile(context):
@@ -434,10 +441,10 @@ def simulation_and_stack(context):
             'start_joint_state_monitor': arg('start_joint_state_monitor'),
             'start_display': arg('use_rviz'),
             'use_rviz': arg('use_rviz'),
+            # The supervisor with the control chain; its diagnostics and web views
+            # (Python, ~20% of a core) stay on the app CPUs.
+            'supervisor_prefix': control_prefix(context) or '',
         })
-    if control_prefix(context):   # the safety supervisor with the control chain
-        safety_launch = GroupAction(scoped=True, actions=[
-            SetLaunchConfiguration('launch-prefix', control_prefix(context)), safety_launch])
     stack += [TimerAction(period=3.0, actions=[safety_launch]) if enable_wbc else safety_launch,
         include('humanoid_vision', 'head_tracking.launch.py', {
             'log_level': arg('log_level'),
@@ -635,8 +642,8 @@ def generate_launch_description():
         ('policy_joint_phase_lock', 'auto', 'Lock the policy 50 Hz clock to /joint_states arrivals: '
                                             'true, false or auto (on unless sim_time)'),
         ('policy_rt_priority', '15', 'With realtime: tracking policy executor/inference SCHED_FIFO priority'),
-        ('cpu_pinning', 'false', 'Pin the control chain (cpp_control_node, tracking_policy_node, safety '
-                                 'launch) to control_cpus and every other node to app_cpus (taskset); '
+        ('cpu_pinning', 'false', 'Pin the control chain (cpp_control_node, tracking_policy_node, safety_node) '
+                                 'to control_cpus and every other node to app_cpus (taskset); '
                                  'meant for the robot role. A separately launched CAN backend is pinned by its launcher'),
         ('control_cpus', '4,5', 'With cpu_pinning: CPUs of the control chain'),
         ('app_cpus', '0-3', 'With cpu_pinning: CPUs of every other node'),

@@ -74,7 +74,7 @@ def main():
           ' JointState timeouts | policy running at end |')
     print('|---|---|---|---|---|---|---|')
     for cfg, label in CONFIGS:
-        dirs = sorted(glob.glob(os.path.join(args.root, f'{args.prefix}_{cfg}_[0-9][0-9]')))
+        dirs = sorted(glob.glob(os.path.join(args.root, f'{args.prefix}_{cfg}_[0-9]*')))
         if not dirs:
             continue
         first = interrupted = can = js = running = 0

@@ -1,0 +1,41 @@
+0-3 /home/rcli/bt-verify/sim/install/humanoid_task_bt/lib/humanoid_task_bt/task_bt_node --ros-args -r __node:=task
+0-3 /home/rcli/bt-verify/sim/install/humanoid_vision/lib/humanoid_vision/track_node --ros-args --log-level warn --
+0-3 /home/rcli/bt-verify/sim/install/humanoid_vision/lib/humanoid_vision/track_node --ros-args -r __node:=pitch_tr
+0-3 python3 /home/rcli/bt-verify/sim/evaluation/bt_jetson/tools/camera_replay.py --ros-args -p bag:=/home/rcli/bt-
+0-3 python3 /home/rcli/bt-verify/sim/evaluation/bt_jetson/tools/fake_imu.py 
+0-3 python3 /home/rcli/bt-verify/sim/evaluation/bt_jetson/tools/system_monitor.py --ros-args -p duration_s:=75 -p 
+0-3 python3 /home/rcli/bt-verify/sim/evaluation/bt_jetson/tools/test_operator.py 
+0-3 python3 /home/rcli/bt-verify/sim/install/humanoid_task_bt/lib/humanoid_task_bt/bt_web_monitor --ros-args -r __
+0-3 /usr/bin/python3 /home/rcli/bt-verify/sim/evaluation/bt_jetson/tools/fake_motors_runner.py /home/rcli/bt-verif
+0-3 /usr/bin/python3 /home/rcli/bt-verify/sim/install/humanoid_ball_chase/lib/humanoid_ball_chase/ball_chase_visio
+0-3 /usr/bin/python3 /home/rcli/bt-verify/sim/install/humanoid_mode_manager/lib/humanoid_mode_manager/mode_manager
+0-3 /usr/bin/python3 /home/rcli/bt-verify/sim/install/humanoid_safety/lib/humanoid_safety/motor_web_node --ros-arg
+0-3 /usr/bin/python3 /home/rcli/bt-verify/sim/install/humanoid_safety/lib/humanoid_safety/safety_diagnostics_node 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 python3 /usr/share/nvpmodel_indicator/nvpmodel_indicator.py 
+0-5 /usr/bin/python3 /opt/ros/jazzy/bin/ros2 launch humanoid_ball_chase ball_chase.launch.py role:=robot sim_time:
+0-5 /usr/bin/python3 /usr/bin/update-manager --no-update --no-focus-on-map 
+4,5 /home/rcli/bt-verify/realport_poll/install/motor_control_hybrid/lib/motor_control_hybrid/robstride_can_node --
+4,5 /home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/cpp_control_node --ros-args --l
+4,5 python3 /home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/tracking_policy_node --
+4,5 /usr/bin/python3 /home/rcli/bt-verify/sim/install/humanoid_safety/lib/humanoid_safety/safety_node --ros-args -
+4,5 /usr/bin/python3 /opt/ros/jazzy/bin/ros2 run motor_control_hybrid robstride_can_node --ros-args -p motor_confi

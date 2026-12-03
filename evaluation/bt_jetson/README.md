@@ -3,7 +3,7 @@
 被测对象：`sim-experimental-cyclonedds` 分支 `08a62e57` 上的 `humanoid_task_bt`（BehaviorTree.CPP v4 足球行为树），以及它所在的整套系统。
 测试机：Jetson Orin Nano Super 开发套件（`rcli@192.168.1.44`），JetPack 7（L4T R39.2.1），ROS 2 Jazzy，CycloneDDS，功耗模式 MAXN_SUPER，6 核 / 7.3 GB。
 
-报告分五轮：第一轮是原始代码的测试（"结论"到"发现的问题"）；第二轮修了行为树并复测，同时排查实时栈的故障（见[第二轮：修复与复测](#第二轮修复与复测)）；第三轮在装好 `xacro` 和 `python3-can` 后用正式构建复测，并修了策略指令的有效期（见[第三轮：正式构建、指令有效期修复与复测](#第三轮正式构建指令有效期修复与复测)）；第四轮给 real-port 的 CAN 后端加了空闲反馈探测（见[第四轮](#第四轮can-后端空闲反馈探测)）；第五轮加了策略锁相，并查清了启动锁死的根因（见[第五轮](#第五轮锁相实时调度与启动锁死的根因)）。改动都在本地分支上（本仓库 `bt-jetson-verify`，real-port `robstride-idle-poll`），没有推送。
+报告分五轮：第一轮是原始代码的测试（"结论"到"发现的问题"）；第二轮修了行为树并复测，同时排查实时栈的故障（见[第二轮：修复与复测](#第二轮修复与复测)）；第三轮在装好 `xacro` 和 `python3-can` 后用正式构建复测，并修了策略指令的有效期（见[第三轮：正式构建、指令有效期修复与复测](#第三轮正式构建指令有效期修复与复测)）；第四轮给 real-port 的 CAN 后端加了空闲反馈探测（见[第四轮](#第四轮can-后端空闲反馈探测)）；第五轮加了策略锁相，并查清了启动锁死的根因（见[第五轮](#第五轮锁相实时调度与启动锁死的根因)）。第六轮让 CAN 后端在电机关闭时也轮询反馈；第七到九轮做 CPU 剖析并修了热点（EventsExecutor、CUDA graph、`OPENBLAS_NUM_THREADS=1`）；第十轮测绑核和实时调度的组合（见[第十轮](#第十轮绑核与实时调度)）。最后是[总结：模块、运行方式、占用、和真机的差距](#总结模块运行方式占用和真机的差距)。改动都在本地分支上（本仓库 `bt-jetson-verify`，real-port `robstride-idle-poll`），没有推送。
 
 ## 结论
 
@@ -423,6 +423,84 @@
 - 推理线程每帧 CPU 从 12.6 ms 升到 14.3 ms（原来 BLAS 线程分担了一点），每帧墙钟时间基本不变，检测帧率不变。
 - 策略、mode_manager、safety_node 的占比各高了 2–4 个百分点；整板负载降低后 CPU 降频（功耗 7.5 → 6.8 W），同样的工作量折算成的百分比会变高，应该是这个原因，而不是代码变慢。
 
+## 第十轮：绑核与实时调度
+
+### 改动
+- `sim.launch.py` / `ball_chase.launch.py` 新增 `cpu_pinning`（默认 false）、`control_cpus`（默认 `4,5`）、`app_cpus`（默认 `0-3`）。打开后控制链（`cpp_control_node`、`tracking_policy_node`、`safety_node`）用 `taskset -c 4,5` 启动，其余节点经全局 `launch-prefix` 用 `taskset -c 0-3`。`run_real.sh CPU_PIN=1` 同时把单独启动的 `robstride_can_node` 绑到 4,5，30 s 后把每个进程的亲和性写到 `affinity.txt`。
+- 第一版把整个 safety launch 都放到了控制核（`motor_web_node`、`safety_diagnostics` 也在 4,5 上）。改为 `safety.launch.py` 新增 `supervisor_prefix`，只作用于 `safety_node`；诊断和网页留在应用核。
+- `cpu_pinning:=true` 但没开 `realtime:=true` 时，launch 打印警告（原因见下；r20 验证：警告只出现在只绑核的运行里，绑核 + 实时时控制核上正好是 CAN 后端、cpp_control、策略和 safety_node）。
+- `run_round3.sh matrix`：每种配置一个 300 s 长跑 + N 次 75 s 启动试验（`MATRIX_CFGS`、`MATRIX_PREFIX`、`MATRIX_TRIALS`）；`tools/matrix_report.py` 汇总成表。模拟电机全程 SCHED_FIFO 35（真电机有自己的 MCU，不该和被测栈抢 CPU）。
+
+### 结果
+
+r17：第一版绑核，每种配置 300 s 长跑 + 10 次启动试验。r18 / r19：只绑 `safety_node` 之后，各 300 s 长跑（r18 另有 3 次启动试验）。CPU 为单核百分比。
+
+| 运行 | 配置 | 整板 CPU 平均 | 策略节拍间隔 p99 / 最大 (ms) | 跳过节拍 /s | cpp 下发指令年龄最大 (ms) | cpp 循环间隔最大 (ms) | 结果 |
+|---|---|---|---|---|---|---|---|
+| r17 | 默认 | 50.4% | 23.6 / 41.2 | 0.38 | 49.8 | 9.4 | 正常 |
+| r17 | 绑核（第一版） | 41.8% | 22.0 / 40.4 | 0.19 | 64.2 | 9.3 | 正常 |
+| r18 | 绑核 | 44.6% | 21.9 / 40.3 | 0.06 | **158.5** | 10.1 | **163 s 处锁死** |
+| r19 | 绑核 | 40.2% | 22.5 / **61.3** | 0.38 | 69.2 | 12.0 | 正常 |
+| r17 | 实时 | 47.6% | 21.3 / 21.9 | 0.04 | 49.5 | 7.7 | 正常 |
+| r18 | 实时 | 46.5% | 21.8 / 40.4 | 0.19 | 50.9 | 6.5 | 正常 |
+| r19 | 实时 | 46.0% | 21.7 / 39.9 | 0.13 | 49.4 | 6.5 | 正常 |
+| r17 | 绑核（第一版）+ 实时 | 45.0% | 21.6 / 40.8 | 0.32 | 64.2 | 8.1 | 正常 |
+| r18 | 绑核 + 实时 | 46.1% | 21.4 / 40.1 | 0.06 | 46.8 | 9.7 | 正常 |
+| r19 | 绑核 + 实时 | 44.0% | 21.5 / 39.1 | 0.05 | 49.5 | 10.2 | 正常 |
+
+启动试验：r17 四种配置各 10 次、r18 三种各 3 次，**共 49 次全部一次使能成功**，没有中断的使能、CAN 指令超时或 JointState 超时。
+
+- **只绑核、不开实时，不能用。** r18 长跑在 163 s 时 `/joint_states` 断了 150 ms 以上（策略和 mode_manager 同时报 stale），策略 fault，0.1 s 后 CAN 后端指令超时、电机全部关闭。r19 没锁死，但节拍间隔最大 61 ms、指令年龄最大 69 ms，都是全矩阵最差。
+- **原因之一是降频。** Orin Nano 的 6 个核分两组调频（`policy0` = 0–3，`policy1` = 4–5），调速器是 `schedutil`。绑核后控制组只有约 40% 负载，频率平均只有约 800 MHz（最低 729 MHz）；应用组平均 1150–1250 MHz。不绑核时 4–5 平均 950–1030 MHz。同样的控制工作在慢核上更容易被一次长调度延迟拖过超时。
+- **实时调度才是关键。** 只开实时的三次长跑，指令年龄最大都在 50 ms 左右，循环间隔最大 6.5–7.7 ms，没有一次异常。绑核 + 实时（第二版）跳过节拍最少（0.05–0.06 /s），指令年龄同样约 50 ms，但循环间隔最大 10 ms，比只开实时差，应该也是控制组降频造成的。
+- 第一版把 Python 写的 `motor_web_node` 和 `safety_diagnostics` 也放在控制核上，r17 绑核 + 实时跳过节拍 0.32 /s；挪走之后降到 0.05–0.06 /s。
+
+### 建议
+- 部署时一定开 `realtime:=true`（以及 CAN 后端的 `can_rt_enabled`）。
+- 先跑 `sudo jetson_clocks`（或至少把控制组 4–5 的最低频率提上去）再开 `cpu_pinning:=true`；锁频之后绑核才有隔离的好处而没有降频的代价。本机测试不能 sudo，没有验证锁频后的效果。
+- 不要只绑核不开实时。
+
+## 总结：模块、运行方式、占用、和真机的差距
+
+数据来自第十轮 `r17_rt_long`（`realtime:=true`，不绑核，300 s，模拟电机 FIFO 35），这是矩阵里抖动最小的一组。CPU 是单核百分比（100% = 一个核），整板 6 核共 600%。
+
+### 机器人上跑的模块
+
+| 模块 | 语言 / 运行方式 | 频率 | CPU | 内存（RSS 最大） |
+|---|---|---|---|---|
+| `ball_chase_vision`（球检测 + 世界模型 + 追球控制） | Python；TensorRT FP16 YOLO（nubot-yolo）在 **GPU** 上，CUDA graph、阻塞式同步；MultiThreadedExecutor(4) + 单独推理线程；卡尔曼世界模型；20 Hz 控制定时器 | 相机 30 Hz，检测约 27 帧/s | 57.6% | 868 MB |
+| `tracking_policy_node`（行走策略，占位） | Python + ONNX Runtime（CPU）；EventsExecutor + 推理线程；与 `/joint_states` 锁相；`realtime:=true` 时 SCHED_FIFO 15 | 50 Hz | 26.8% | 105 MB |
+| `robstride_can_node`（CAN 后端，real-port 仓库） | C++；SocketCAN，收发各一线程（`can_rt_enabled` 时 SCHED_RR 21/20）；空闲、关闭时也轮询反馈（real-port 本地分支 `robstride-idle-poll`） | 50 Hz（10 个电机） | 18.8% | 19 MB |
+| `mode_manager` | Python，EventsExecutor | 50 Hz 定时器 + 200 Hz IMU 订阅 | 14.3% | 64 MB |
+| `safety_node`（安全监督） | Python，EventsExecutor；诊断渲染在单独进程 `safety_diagnostics` | IMU 200 Hz、反馈 50 Hz | 13.6% | 62 MB |
+| `cpp_control_node`（控制核心：指令转发、看门狗、使能状态机） | C++；`realtime:=true` 时执行器 SCHED_RR 10 | 200 Hz | 7.6% | 19 MB |
+| `task_bt_node`（足球行为树） | C++，BehaviorTree.CPP v4 | 20 Hz | 6.6% | 24 MB |
+| `motor_web_node`（电机网页） | Python，EventsExecutor | — | 4.3% | 64 MB |
+| `bt_web_monitor`（行为树网页） | Python，EventsExecutor | — | 2.8% | 65 MB |
+| `track_node` ×2（头部偏航 / 俯仰跟踪） | C++（humanoid_vision） | — | 各约 2% | 各 18 MB |
+| `safety_diagnostics` | Python | 1 Hz | 0.7% | 59 MB |
+| **合计（机器人栈）** | | | **约 157%** | **约 1.4 GB** |
+
+整板（含测试工具）：CPU 平均 47.6%（≈286% 单核），p95 50.2%，最忙核 p95 55%；GPU 平均 29%、p95 80%；内存 4.66 GB / 7.3 GB（空闲时 3.3 GB、CPU 3.4%、3.6 W，见 `real2_shoot` 的基线）；功耗 6.6 W；最高温度 52 °C。
+
+**余量**：机器人栈本身约 1.6 个核，加上真机要换进来的 IMU agent 和 RealSense 驱动（估计各 10–30%，未测），6 核还剩 3 个核以上；GPU 只有视觉在用，平均 29%。瓶颈不在总量，而在控制链的调度抖动：策略节拍预算 20 ms，实测 p99 约 21–22 ms、偶尔跳一拍（最大约 40 ms），策略指令有效期 150 ms。
+
+测试工具本身占约 79%：`fake_imu` 30%、`fake_motors` 21%、`system_monitor` 17%、`camera_replay` 10%（内存 403 MB）。真机上没有这些，但会换成 IMU 的 micro-ROS agent 和 RealSense 驱动（见下）。
+
+### 和真机的差距
+
+| 方面 | 本测试 | 真机 | 影响 |
+|---|---|---|---|
+| 电机 | `vcan` + Python 模拟的 10 个 RobStride（固定时延、不会丢帧、没有总线负载和仲裁） | 真实 CAN 总线 + 电机固件 | CAN 时序、丢帧、总线占用率、电机故障码都没测到；模拟器自身的伪影（如第二轮的反馈不同步）可能在真机上不存在，也可能有别的问题 |
+| IMU | `fake_imu.py` 200 Hz 静止 | micro-ROS agent（Docker，串口） | agent 的 CPU 和时延未知；真机 IMU 有运动、有掉线 |
+| 相机 | 回放 555 帧录制（424×240，30 Hz，深度已对齐） | `realsense2_camera` 驱动，硬件深度对齐 | 驱动 CPU 和 USB 带宽未计入；画面是仿真渲染，真实光照下检测率未知 |
+| 物理闭环 | 无：机器人"站着不动"，`/walk/status` 没有，策略输出不会改变状态 | 有 | 行走、踢球、摔倒保护都没在实时栈里真正执行（踢球只在 MuJoCo 仿真里测过） |
+| 策略 | 占位 ONNX 策略，CPU 推理 | 最终策略可能更大 | 推理 p99 现在 1.5 ms（预算 20 ms），余量大 |
+| CAN 启动方式 | 本仓库 `run_real.sh` 单独启动 real-port 的 `robstride_can_node` 并用 `taskset` 绑核 | real-port 仓库自己的 launch | 那边的 launch 需要加同样的绑核 / 实时参数 |
+| 时钟 | 默认 DVFS（`schedutil`） | 建议 `sudo jetson_clocks` | 负载变化时降频会让同样的工作占更多 CPU；本测试没跑 `jetson_clocks`（不能 sudo） |
+| 头部舵机 | 只有 `track_node` 发指令，没有舵机 | 头部舵机 | 未测 |
+| `leg_odometry` | 用 `prefix='python3'` 启动，绑核不生效 | 同 | 很轻，影响小 |
+
 ## 复现
 
 Jetson 上的工作区是 `~/bt-verify/sim`（本分支源码）和 `~/bt-verify/realport`（`real-port-from-sim` 的 `motor_control_hybrid`，关闭了 ENCOS 后端），相机录制在 `~/bt-verify/camera_bag`。
@@ -448,6 +526,9 @@ REALPORT_WS=~/bt-verify/realport_poll evaluation/bt_jetson/run_round3.sh probe p
 evaluation/bt_jetson/run_round3.sh lock
 REALPORT_WS=~/bt-verify/realport_poll evaluation/bt_jetson/run_round3.sh dpoll   # 第六轮
 ROS_DOMAIN_ID=188 BASELINE_S=0 TRACE=1 evaluation/bt_jetson/run_real.sh r9_op_01 75 ~/bt-verify/camera_bag kick:=true
+# 第十轮：绑核 / 实时矩阵，然后汇总
+MATRIX_PREFIX=r19 MATRIX_CFGS="pin pinrt rt" MATRIX_TRIALS=0 evaluation/bt_jetson/run_round3.sh matrix
+python3 evaluation/bt_jetson/tools/matrix_report.py evaluation/bt_jetson/results/real --prefix r19
 ```
 
 只测行为树（不需要其他节点）：
