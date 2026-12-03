@@ -13,6 +13,8 @@ set -o pipefail   # no -u: ROS setup scripts read unset variables
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 name="$1"; wall="$2"; bag="$3"; shift 3
 realport="${REALPORT_WS:-$HOME/bt-verify/realport}"
+# The CAN package: control/ in this repository's layout, humanoid_control/ on the old hardware branch.
+mch="$realport/control/motor_control_hybrid"; [[ -d "$mch" ]] || mch="$realport/humanoid_control/motor_control_hybrid"
 vcan="${VCAN:-vcandiff}"
 web_port="${WEB_PORT:-8091}"
 out="$repo/evaluation/bt_jetson/results/real/$name"
@@ -30,7 +32,7 @@ export CYCLONEDDS_URI="file://$(ros2 pkg prefix humanoid_sim)/share/humanoid_sim
 pidstat_bin="$(command -v pidstat || echo "$HOME/bin/pidstat")"
 
 # Temporary registry for the CAN backend: the tracked file stays hardware_verified: false.
-python3 - "$realport/humanoid_control/motor_control_hybrid/config/motors.yaml" "$out/motors_vcan.yaml" "$vcan" <<'EOF'
+python3 - "$mch/config/motors.yaml" "$out/motors_vcan.yaml" "$vcan" <<'EOF'
 import sys, yaml
 src, dst, link = sys.argv[1:4]
 raw = yaml.safe_load(open(src))
@@ -71,7 +73,7 @@ fi
 # System python3-can (apt); the simulation rosenv does not see system site-packages.
 can_python="${CAN_PYTHON:-/usr/bin/python3}"
 start fake_motors "${tool_pin[@]}" "$can_python" "$tools/fake_motors_runner.py" \
-  "$realport/humanoid_control/motor_control_hybrid/test" "$vcan" "$out/motors_vcan.yaml"
+  "$mch/test" "$vcan" "$out/motors_vcan.yaml"
 # RT=1: its CycloneDDS data threads at SCHED_FIFO 20 (its CAN TX priority), as
 # sim.launch.py's dds_realtime does for cpp_control_node and the policy.
 can_dds_uri="$CYCLONEDDS_URI"
@@ -82,13 +84,21 @@ if [[ "${RT:-0}" == 1 && "${DDS_RT:-1}" == 1 ]]; then
   done
   can_dds_uri+=",<CycloneDDS><Domain Id=\"any\"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads></Internal><Threads>$dds_threads</Threads></Domain></CycloneDDS>"
 fi
+# CAN_IN_LAUNCH=1: the launch starts robstride_can_node itself (sim.launch.py
+# role:=robot can_backend:=cpp, from this workspace) with the same registry.
+can_args=()
+if [[ "${CAN_IN_LAUNCH:-0}" == 1 ]]; then
+  can_args=(can_backend:=cpp motor_config_file:="$out/motors_vcan.yaml" can_feedback_timeout_s:=0.3)
+else
 start robstride_can_node "${ctl_pin[@]}" env -i HOME="$HOME" PATH=/usr/bin:/bin ROS_DOMAIN_ID="$ROS_DOMAIN_ID" \
   ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" CYCLONEDDS_URI="$can_dds_uri" \
   bash -c "source /opt/ros/jazzy/setup.bash && source '$realport/install/setup.bash' && \
     exec ros2 run motor_control_hybrid robstride_can_node --ros-args \
       -p motor_config_file:='$out/motors_vcan.yaml' -p command_timeout_s:=0.5 -p feedback_timeout_s:=0.3 \
       $([[ "${RT:-0}" == 1 ]] && echo '-p can_rt_enabled:=true') ${ROBSTRIDE_ARGS:-}"
+fi
 start fake_imu "${tool_pin[@]}" python3 "$tools/fake_imu.py"
+imu_pid=$!
 # ROBSTRIDE_ARGS='-p publish_rate_hz:=100.0': extra robstride_can_node parameters.
 # NO_CAMERA=1: no camera input (vision idle), to separate its CPU load from the control chain.
 [[ "${NO_CAMERA:-0}" == 1 ]] || start camera_replay "${tool_pin[@]}" python3 "$tools/camera_replay.py" --ros-args -p bag:="$bag" -p rate_hz:=30.0
@@ -103,7 +113,7 @@ rt_args=()
 start launch ros2 launch humanoid_ball_chase ball_chase.launch.py role:=robot sim_time:=false \
   controller:=policy auto_start:=false use_viewer:=false "${rt_args[@]}" \
   use_bt:=true bt_web:=true mode_manager:=true ros_domain_id:="$ROS_DOMAIN_ID" \
-  web_port:="$web_port" bt_web_port:=8092 "${pin_args[@]}" "$@"
+  web_port:="$web_port" bt_web_port:=8092 "${pin_args[@]}" "${can_args[@]}" "$@"
 
 # PIN=1: control chain (policy, C++ scheduler, CAN backend, emulated motors) on cores 4-5,
 # every other process of this run on cores 0-3 (all threads, applied as the PIDs appear).
@@ -174,10 +184,33 @@ if [[ "${CPU_PIN:-0}" == 1 ]]; then  # record where every process of the run may
       echo "$(taskset -cp "$p" 2>/dev/null | sed 's/.*: //') $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-110)"
     done | sort > "$out/affinity.txt" ) &
 fi
+# IMU_DROP_AT=<s> [IMU_DROP_S=<s>]: estop recovery check. At IMU_DROP_AT s the fake
+# IMU stops (the supervisor trips on the IMU timeout), restarts IMU_DROP_S s later,
+# and /safety/reset is called every 2 s until it succeeds or 20 s pass; each answer
+# goes to reset.log. A reset blocked by a check that cannot recover while the
+# motors are disabled (e.g. motor_feedback) shows up there.
+if [[ -n "${IMU_DROP_AT:-}" ]]; then
+  ( sleep "$IMU_DROP_AT"
+    kill -INT -- -"$imu_pid" 2>/dev/null
+    echo "imu stopped $(date +%s.%N)" > "$out/reset.log"
+    sleep "${IMU_DROP_S:-5}"
+    setsid "${tool_pin[@]}" python3 "$tools/fake_imu.py" > "$out/fake_imu2.log" 2>&1 &
+    echo $! > "$out/fake_imu2.pid"
+    echo "imu restarted $(date +%s.%N)" >> "$out/reset.log"
+    sleep 3
+    for _ in $(seq 10); do
+      answer=$(timeout 10 ros2 service call /safety/reset std_srvs/srv/Trigger 2>&1 \
+        | grep -o "success=[A-Za-z]*, message='[^']*'" | tail -1)
+      echo "$(date +%s.%N) $answer" >> "$out/reset.log"
+      [[ "$answer" == *"success=True"* ]] && break
+      sleep 2
+    done ) &
+fi
 "${tool_pin[@]}" python3 "$tools/system_monitor.py" --ros-args -p duration_s:="$wall" -p out:="$out/summary.json" \
   > "$out/monitor.log" 2>&1
 curl -s "http://127.0.0.1:$web_port/api/status" > "$out/web_status_end.json" 2>/dev/null
 
+[[ -f "$out/fake_imu2.pid" ]] && pids+=("$(cat "$out/fake_imu2.pid")")
 for p in "${pids[@]}"; do kill -INT -- -"$p" 2>/dev/null; done
 for _ in $(seq 30); do
   alive=0; for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
