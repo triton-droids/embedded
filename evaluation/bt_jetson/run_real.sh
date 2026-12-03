@@ -49,6 +49,13 @@ EOF
 # CPP_DIAG=1: cpp_control_node prints per-second command-age / control-loop-gap maxima (CPPDIAG lines).
 [[ "${CPP_DIAG:-0}" == 1 ]] && export HUMANOID_CPP_DIAG=1
 
+# PROFILE=1: CPU-weighted Python stack sampling (tools/pyprof) in the nodes named by
+# PROFILE_MATCH; output in $out/profile, summary: tools/pyprof_report.py $out/profile.
+if [[ "${PROFILE:-0}" == 1 ]]; then
+  export PYTHONPATH="$tools/pyprof${PYTHONPATH:+:$PYTHONPATH}" BT_PROFILE_DIR="$out/profile"
+  export BT_PROFILE_MATCH="${PROFILE_MATCH:-ball_chase_vision,mode_manager,safety_node,tracking_policy_node,task_bt_web_monitor}"
+fi
+
 pids=()
 start() {  # start <log name> <command...>  (own process group)
   local log="$1"; shift
@@ -135,6 +142,9 @@ pid_pid=$!
 # TRACE=1: per-message timing of joint_states / IMU / motor commands for the first 25 s.
 [[ "${TRACE:-0}" == 1 ]] && start trace python3 "$tools/startup_trace.py" --ros-args \
   -p duration_s:=25.0 -p out:="$out/startup_trace.csv"
+# OVERHEAD=1: from 25 s on, measure rclpy executor cost with empty callbacks (tools/executor_overhead.py).
+[[ "${OVERHEAD:-0}" == 1 ]] && start overhead bash -c \
+  "sleep 25; exec python3 '$tools/executor_overhead.py' --seconds 30 --out '$out/executor_overhead.json'"
 # Operator: ENABLE all motors through the control service, then release the gantry.
 # OPERATOR_ARGS: e.g. "-p wait_for_ready:=false -p verify_enable:=false" (the first rounds' operator).
 # shellcheck disable=SC2086

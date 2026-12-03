@@ -11,3 +11,5 @@
 !real/r7_fakert_05/startup_trace.csv
 !real/r8_info_03/startup_trace.csv
 !real/r8_info_10/startup_trace.csv
+# Round 7 CPU profile (executor overhead table in the report).
+!real/r11_prof_03/executor_overhead.json

@@ -338,6 +338,33 @@
 - r10_dpoll_old_01 的锁死发生在走了 13 s 之后：CAN 后端报"0.79 ms 内位置跳了 0.078 rad"，是第三种机制（Python 模拟电机应答扎堆），与使能和本改动无关。
 - 结论：第一种机制（使能撞上 0.2 s 状态超时）在 30 次试验里没有再出现。
 
+## 第七轮：CPU 剖析
+
+### 工具
+- `tools/pyprof/sitecustomize.py`（`run_real.sh PROFILE=1`）：进程内采样器，不需要 ptrace 权限（这台 Jetson `ptrace_scope=1`，py-spy 无法附加）。只统计采样时正在 CPU 上运行（`/proc` 状态 R）的 Python 线程，并按 OS 线程列出各线程的 CPU。局限：采样线程本身要拿 GIL，持有 GIL 的纯 Python 运算会被低估（自测：一个占 23% 的忙循环只采到 0.7%）；采样线程本身占 5–9% 单核。
+- `tools/executor_overhead.py`（`run_real.sh OVERHEAD=1`）：在全栈运行时，起一个和 mode_manager 订阅、QoS、定时器完全相同但回调为空的节点，测 rclpy 执行器本身的开销。
+- 汇总：`tools/pyprof_report.py <run>/profile`。
+
+### 结果（r11_prof_03，220 s，默认调度）
+**rclpy 执行器本身的开销**（回调什么都不做）：
+
+| 变体 | 每秒回调 | CPU（单核%） | 每个回调 |
+|---|---|---|---|
+| mode_manager 的全部订阅，SingleThreadedExecutor（`rclpy.spin` 默认） | 309 | **38.7%** | 1.25 ms |
+| 同上，`rclpy.experimental.EventsExecutor` | 309 | **10.3%** | 0.33 ms |
+| 只订阅 200 Hz IMU，SingleThreaded | 200 | 20.5% | 1.02 ms |
+| 只订阅 200 Hz IMU，EventsExecutor | 200 | 8.5% | 0.42 ms |
+| 不订阅 IMU，SingleThreaded | 109 | 15.8% | 1.45 ms |
+
+- mode_manager 实际占约 50% 单核，其中约 39% 是空回调也要付的执行器开销；回调本身几乎不花时间。safety_node（约 29%）和策略节点的主线程（约 41%）情况相同。
+- 换成 EventsExecutor，同样的订阅开销降到约 1/4。三个节点合计大约能省 0.7–0.8 个核。EventsExecutor 在 Jazzy 里还标为 experimental，需要逐个节点验证（定时器、服务、多回调组）。
+- 策略节点里执行器的主线程和推理线程抢同一把 GIL，这也是第二轮只绑核（不开实时调度）几乎没效果（4/10 vs 5/12）的原因：绑核不减少进程内部的 GIL 争抢。
+
+**视觉节点**（约 150% 单核）：
+- 推理线程约 54%：其中 `cudaStreamSynchronize` 约 10%。CUDA 默认的调度方式在只有一个上下文、6 个核时会忙等，推理线程在 GPU 计算期间一直占着一个核轮询。在建上下文前调用 `cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync)` 可以改成阻塞等待。
+- 预处理约 10–15%：640×640 图像经过 uint8 → 转置 → float32 → 除以 255 → 拷进页锁定内存，每帧生成多个 4.9 MB 的临时数组。可以一次写进页锁定内存，或者上传 uint8 后在 GPU 上归一化。
+- 主线程（执行器，接收 30 Hz 彩色 + 深度图）约 14–17%。
+
 ## 复现
 
 Jetson 上的工作区是 `~/bt-verify/sim`（本分支源码）和 `~/bt-verify/realport`（`real-port-from-sim` 的 `motor_control_hybrid`，关闭了 ENCOS 后端），相机录制在 `~/bt-verify/camera_bag`。
