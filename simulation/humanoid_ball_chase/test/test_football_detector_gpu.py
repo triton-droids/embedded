@@ -63,3 +63,17 @@ def test_gpu_without_engine_names_the_build_script(tmp_path):
     copy.write_bytes(MODELS[0].read_bytes())
     with pytest.raises(FileNotFoundError, match='build_ball_chase_engines.sh'):
         FootballDetector(str(copy), device='gpu')
+
+
+def test_gpu_image_path_matches_tensor_path():
+    """run_image (one pass into the pinned buffer) == the float32 tensor path."""
+    onnx = next((p for p in MODELS if engine_path(p).exists()), None)
+    if onnx is None:
+        pytest.skip('no engine built')
+    gpu = FootballDetector(str(onnx), device='gpu')
+    image = np.random.default_rng(1).integers(0, 256, (640, 640, 3)).astype(np.uint8)
+    tensor = np.ascontiguousarray(image.transpose(2, 0, 1)[None], dtype=np.float32) / 255
+    expected = gpu._runner.run(tensor).copy()
+    got = gpu._runner.run_image(image)
+    assert np.array_equal(gpu._runner.h_in, tensor)
+    assert np.array_equal(got, expected)

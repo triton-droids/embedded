@@ -14,6 +14,7 @@ import ctypes
 import hashlib
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class _CudaRuntime:
     """The few CUDA runtime calls needed, via ctypes (no pycuda/cuda-python on JetPack)."""
 
     H2D, D2H = 1, 2
+    SCHEDULE_BLOCKING_SYNC = 0x04   # cudaDeviceScheduleBlockingSync
 
     def __init__(self):
         for name in ('libcudart.so', 'libcudart.so.12', '/usr/local/cuda/lib64/libcudart.so'):
@@ -67,7 +69,22 @@ class _CudaRuntime:
                                              ctypes.c_int, ctypes.c_void_p]
         self.lib.cudaStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
         self.lib.cudaStreamSynchronize.argtypes = [ctypes.c_void_p]
+        self.lib.cudaSetDeviceFlags.argtypes = [ctypes.c_uint]
         self.lib.cudaGetErrorString.restype = ctypes.c_char_p
+        self.blocking_sync = self._request_blocking_sync()
+
+    def _request_blocking_sync(self):
+        """Make cudaStreamSynchronize sleep instead of spinning on a CPU core.
+
+        With one CUDA context and six cores the default (auto) scheduling spins,
+        so the inference thread held a core for the whole GPU run (about 10% of
+        a core at 30 Hz on the Jetson, evaluation/bt_jetson round 7). Only takes
+        effect before this process creates its CUDA context; otherwise the
+        default stays. HUMANOID_CUDA_BLOCKING_SYNC=0 keeps the default.
+        """
+        if os.environ.get('HUMANOID_CUDA_BLOCKING_SYNC', '1') == '0':
+            return False
+        return self.lib.cudaSetDeviceFlags(self.SCHEDULE_BLOCKING_SYNC) == 0
 
     def check(self, code, what):
         if code != 0:
@@ -111,7 +128,7 @@ class _TensorRTRunner:
             raise ValueError(f'{engine_file} was built from a different ONNX; rebuild it with '
                              f'scripts/build_ball_chase_engines.sh {Path(onnx_file).stem}')
         trt = _import_tensorrt()
-        self.cuda = _CudaRuntime()
+        self.cuda = _CudaRuntime()   # before TensorRT creates the CUDA context (blocking sync)
         self.logger = trt.Logger(trt.Logger.WARNING)
         self.runtime = trt.Runtime(self.logger)
         self.engine = self.runtime.deserialize_cuda_engine(Path(engine_file).read_bytes())
@@ -140,6 +157,16 @@ class _TensorRTRunner:
 
     def run(self, tensor):
         np.copyto(self.h_in, tensor)
+        return self._execute()
+
+    def run_image(self, image):
+        """Run on one HxWx3 uint8 image of the input size: x / 255 in float32,
+        written in NCHW order straight into the pinned input buffer (one pass,
+        no full-size temporaries; same values as the float32 tensor path)."""
+        np.divide(image.transpose(2, 0, 1), np.float32(255), out=self.h_in[0], dtype=np.float32)
+        return self._execute()
+
+    def _execute(self):
         self.cuda.copy(self.d_in, self.h_in_ptr, self.in_bytes, _CudaRuntime.H2D, self.stream)
         if not self.context.execute_async_v3(self.stream.value):
             raise RuntimeError('TensorRT execution failed')
@@ -177,6 +204,13 @@ class FootballDetector:
             return self._runner.run(tensor)
         return self.session.run(None,{self.input_name:tensor})[0]
 
+    def _infer_image(self, image):
+        """Inference on the letterboxed 640x640x3 uint8 image."""
+        if self.device == 'gpu':
+            return self._runner.run_image(image)
+        tensor=np.ascontiguousarray(image.transpose(2,0,1)[None],dtype=np.float32)/255
+        return self._infer(tensor)
+
     def detect(self, rgb, depth_m, k):
         self.last_confidence=0.0
         h,w=rgb.shape[:2]
@@ -186,8 +220,7 @@ class FootballDetector:
         left,top=(640-nw)//2,(640-nh)//2
         image=np.full((640,640,3),114,np.uint8)
         image[top:top+nh,left:left+nw]=cv2.resize(rgb,(nw,nh))
-        tensor=np.ascontiguousarray(image.transpose(2,0,1)[None],dtype=np.float32)/255
-        prediction=self._infer(tensor)[0].T
+        prediction=self._infer_image(image)[0].T
         scores=prediction[:,4:]
         keep=(scores.argmax(axis=1)==0)&(scores[:,0]>=self.confidence)
         rows=prediction[keep];conf=scores[keep,0]

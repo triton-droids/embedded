@@ -365,6 +365,33 @@
 - 预处理约 10–15%：640×640 图像经过 uint8 → 转置 → float32 → 除以 255 → 拷进页锁定内存，每帧生成多个 4.9 MB 的临时数组。可以一次写进页锁定内存，或者上传 uint8 后在 GPU 上归一化。
 - 主线程（执行器，接收 30 Hz 彩色 + 深度图）约 14–17%。
 
+## 第八轮：修热点
+
+### 改动
+| 文件 | 改动 |
+|---|---|
+| `control/humanoid_mode_manager/.../ros/node.py`、`safety/humanoid_safety/.../safety_node.py`、`control/motor_control_hybrid/.../tracking_policy_node.py` | 主循环改用 `rclpy.experimental.EventsExecutor`（`make_executor()`）；`HUMANOID_ROS_EXECUTOR=single` 换回 SingleThreadedExecutor，导入失败时自动换回。策略节点的 SCHED_FIFO 不受影响：EventsExecutor 在调用 `spin()` 的线程里执行回调 |
+| `simulation/humanoid_ball_chase/.../football_detector.py` | CUDA 改为阻塞等待（`cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync)`，在 TensorRT 建上下文之前设置；`HUMANOID_CUDA_BLOCKING_SYNC=0` 关闭）；GPU 路径的预处理一次写进页锁定内存（`run_image`），数值和原来完全相同（新测试 `test_gpu_image_path_matches_tensor_path`） |
+
+注意：`motor_control_hybrid` 的策略节点是 `install(PROGRAMS)` 复制安装的，改了源码必须重新 `colcon build`（symlink-install 也不例外）。
+
+### 结果（180 s，默认调度，同一套配置）
+| | 改动前（r12_base_01：`HUMANOID_ROS_EXECUTOR=single HUMANOID_CUDA_BLOCKING_SYNC=0`） | 改动后（r13_hot_02） |
+|---|---|---|
+| 整板 CPU 平均 | 69.5% | **56.4%** |
+| 最忙核 p95 | 100% | 100%（视觉节点） |
+| mode_manager | 50.3% | **11.9%** |
+| safety_node | 29.0% | **11.5%** |
+| tracking_policy_node | 46.3% | **23.9%** |
+| ball_chase_vision | 140.9% | 142.5% |
+| 策略单次推理 p99 / 最大 | 2.72 / 7.2 ms | **0.76 / 2.47 ms** |
+| 策略节拍间隔 p99 / 最大 | 40.1 / 63.4 ms | **21.8 / 59.1 ms** |
+| 跳过的节拍（180 s） | 255 | **70** |
+
+- 策略推理变快不是推理本身变了，而是执行器主线程占 GIL 的时间少了，推理线程等 GIL 的时间随之减少。
+- 10 次启动试验（r13_ev，确认使能的操作员）：10/10 第一次使能就确认成功，无 CAN 指令超时、无 JointState 超时。关机时 safety_node 和策略节点不再以 exit code 1 退出（之前会）；`safety_diagnostics_node` 和 `motor_web_node` 关机时仍以 exit code 1 退出，和改动前一样。
+- 视觉节点几乎没变。单独测（`/tmp/trt_bench.py` 同样的方法，300 次）：阻塞等待让每次推理的 CPU 从 6.59 ms 降到 5.95 ms，预处理从 2.56 ms 降到 1.98 ms，合计约 1.2 ms/帧，30 Hz 下约 4% 单核。剩下约 4 ms 是 TensorRT 的 Python 入队和拷贝。整个推理每帧约 6 ms，只占约 18% 单核，而视觉节点总共约 140%，大头在别处，需要单独剖析（深度图解码、世界模型、4 线程执行器收图像）。
+
 ## 复现
 
 Jetson 上的工作区是 `~/bt-verify/sim`（本分支源码）和 `~/bt-verify/realport`（`real-port-from-sim` 的 `motor_control_hybrid`，关闭了 ENCOS 后端），相机录制在 `~/bt-verify/camera_bag`。

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import os
 import math
 import uuid
 
@@ -408,15 +409,37 @@ class ModeManagerNode(Node):
         self.state_pub.publish(String(data=json.dumps(state, default=str)))
 
 
+def make_executor():
+    """rclpy executor for this node's main loop.
+
+    The default SingleThreadedExecutor rebuilds its wait set in Python on every
+    wake-up; on the Jetson that costs about 1 ms per callback, with empty
+    callbacks (evaluation/bt_jetson, round 7). rclpy.experimental.EventsExecutor
+    dispatches from a native event queue at about a quarter of that.
+    HUMANOID_ROS_EXECUTOR=single selects the SingleThreadedExecutor.
+    """
+    if os.environ.get('HUMANOID_ROS_EXECUTOR', 'events') != 'single':
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
+
+
 def main(args=None):
     rclpy.init(args=args)
     node = ModeManagerNode()
+    executor = make_executor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         try:
+            executor.shutdown()
             node.destroy_node()
         except KeyboardInterrupt:  # A second SIGINT from launch during teardown.
             pass

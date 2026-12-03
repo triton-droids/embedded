@@ -14,6 +14,7 @@ from builtin_interfaces.msg import Time
 import numpy as np
 import yaml
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy._rclpy_pybind11 import RCLError
 from ament_index_python.packages import get_package_share_directory
 from rclpy.clock import Clock, ClockType
@@ -589,15 +590,39 @@ class TrackingPolicyNode(Node):
             self.get_logger().error(f'Policy diagnostics publication failed: {error}', throttle_duration_sec=5.0)
 
 
+def make_executor():
+    """rclpy executor for this node's main loop.
+
+    The default SingleThreadedExecutor rebuilds its wait set in Python on every
+    wake-up; on the Jetson that costs about 1 ms per callback, with empty
+    callbacks (evaluation/bt_jetson, round 7). rclpy.experimental.EventsExecutor
+    dispatches from a native event queue at about a quarter of that.
+    HUMANOID_ROS_EXECUTOR=single selects the SingleThreadedExecutor.
+    """
+    if os.environ.get('HUMANOID_ROS_EXECUTOR', 'events') != 'single':
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
+
+
 def main(args=None):
     rclpy.init(args=args)
     node = None
+    executor = None
     try:
         node = TrackingPolicyNode()
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        executor = make_executor()
+        executor.add_node(node)
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         if node is not None:
             node.destroy_node()
         if rclpy.ok():

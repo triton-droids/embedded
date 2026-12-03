@@ -13,6 +13,7 @@ from pathlib import Path
 
 from diagnostic_msgs.msg import DiagnosticArray
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy._rclpy_pybind11 import RCLError
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
@@ -530,6 +531,25 @@ class SafetyNode(Node):
         return response
 
 
+def make_executor():
+    """rclpy executor for this node's main loop.
+
+    The default SingleThreadedExecutor rebuilds its wait set in Python on every
+    wake-up; on the Jetson that costs about 1 ms per callback, with empty
+    callbacks (evaluation/bt_jetson, round 7). rclpy.experimental.EventsExecutor
+    dispatches from a native event queue at about a quarter of that.
+    HUMANOID_ROS_EXECUTOR=single selects the SingleThreadedExecutor.
+    """
+    if os.environ.get('HUMANOID_ROS_EXECUTOR', 'events') != 'single':
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
+
+
 def main(args=None) -> None:
     rclpy.init(args=args)
     scheduler = os.environ.get('HUMANOID_THREAD_SCHEDULER', '')
@@ -542,23 +562,24 @@ def main(args=None) -> None:
     diagnostics = Node('safety_status_worker', start_parameter_services=False,
                        enable_rosout=False, use_global_arguments=False)
     node = SafetyNode(diagnostics_node=diagnostics)
-    from rclpy.executors import SingleThreadedExecutor
-    executor = SingleThreadedExecutor()
+    executor = make_executor()
     executor.add_node(diagnostics)
+    main_executor = make_executor()
+    main_executor.add_node(node)
 
     def spin_diagnostics():
         if scheduler:
             importlib.import_module(scheduler).configure_current_thread('other')
         try:
             executor.spin()
-        except rclpy.executors.ExternalShutdownException:
+        except ExternalShutdownException:
             pass
 
     worker = threading.Thread(target=spin_diagnostics, name='safety_status_worker', daemon=True)
     worker.start()
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        main_executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         try:
@@ -569,6 +590,7 @@ def main(args=None) -> None:
                     node.supervisor.reason = "safety node shutting down"
                 node._publish_estop()
             executor.shutdown(timeout_sec=2.0)
+            main_executor.shutdown(timeout_sec=2.0)
             worker.join(timeout=2.0)
             node.destroy_node()
             diagnostics.destroy_node()
