@@ -5,11 +5,14 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+from motor_control_hybrid.realtime_launch import (
+    app_pinning, blas_threads, control_prefix, dds_rt_env, flag, pinning_arguments)
 
 
 def generate_launch_description():
@@ -26,6 +29,17 @@ def generate_launch_description():
         'orientation_source': 'complementary',
         'max_input_skew_s': '0.02', 'max_inference_s': '0.02',
         'use_fake_joint_states': 'false', 'run_cpp_control': 'false',
+        # Command lifetime counted from publication; 0.1 s left no room for 4-5
+        # skipped 50 Hz ticks on a Jetson (the CAN deadline expired).
+        'output_lifetime_s': '0.15',
+        # Policy executor and inference threads at SCHED_FIFO policy_rt_priority
+        # (below cpp_control_node 18 and the CAN threads 20/21); needs rtprio.
+        'realtime': 'false', 'policy_rt_priority': '15',
+        # With realtime: its CycloneDDS receive/delivery/timed-event threads too.
+        'dds_realtime': 'true',
+        # Lock the 50 Hz clock to /joint_states arrivals; auto = on with
+        # joint_feedback_mode:=joint_states (a CAN backend's 50 Hz timer).
+        'joint_phase_lock': 'auto',
     }
     args = [DeclareLaunchArgument(name, default_value=value)
             for name, value in defaults.items()]
@@ -41,18 +55,33 @@ def generate_launch_description():
             'use_rk4_orientation': False, 'use_sensor_orientation': False,
             'publish_odom': False,
         }], remappings=[('/imu/data_raw', cfg('imu_topic'))])
-    policy = Node(
-        package='motor_control_hybrid', executable='tracking_policy_node', output='screen',
-        parameters=[{
-            'model_path': cfg('model_path'), 'control_rate_hz': contract['control_hz'],
-            'motor_config_file': str(registry_path),
-            'imu_topic': cfg('imu_topic'), 'joint_states_topic': cfg('joint_states_topic'),
-            'joint_feedback_mode': cfg('joint_feedback_mode'),
-            'orientation_source': cfg('orientation_source'),
-            'calibration_seconds': ParameterValue(cfg('calibration_seconds'), value_type=float),
-            'max_input_skew_s': ParameterValue(cfg('max_input_skew_s'), value_type=float),
-            'max_inference_s': ParameterValue(cfg('max_inference_s'), value_type=float),
-        }])
+
+    def make_policy(context):
+        realtime = flag(context, 'realtime')
+        priority = int(cfg('policy_rt_priority').perform(context))
+        dds_env, warnings = dds_rt_env(context, realtime, priority)
+        phase_lock = cfg('joint_phase_lock').perform(context)
+        phase_lock = (cfg('joint_feedback_mode').perform(context) == 'joint_states' if phase_lock == 'auto'
+                      else phase_lock.lower() == 'true')
+        return warnings + [policy_node(context, dds_env, priority if realtime else 0, phase_lock)]
+
+    def policy_node(context, dds_env, rt_priority, phase_lock):
+        return Node(
+            package='motor_control_hybrid', executable='tracking_policy_node', output='screen',
+            prefix=control_prefix(context), additional_env=dds_env,
+            parameters=[{
+                'output_lifetime_s': ParameterValue(cfg('output_lifetime_s'), value_type=float),
+                'rt_priority': rt_priority, 'joint_phase_lock': phase_lock,
+                'model_path': cfg('model_path'), 'control_rate_hz': contract['control_hz'],
+                'motor_config_file': str(registry_path),
+                'imu_topic': cfg('imu_topic'), 'joint_states_topic': cfg('joint_states_topic'),
+                'joint_feedback_mode': cfg('joint_feedback_mode'),
+                'orientation_source': cfg('orientation_source'),
+                'calibration_seconds': ParameterValue(cfg('calibration_seconds'), value_type=float),
+                'max_input_skew_s': ParameterValue(cfg('max_input_skew_s'), value_type=float),
+                'max_inference_s': ParameterValue(cfg('max_inference_s'), value_type=float),
+            }])
+    policy = OpaqueFunction(function=make_policy)
     fake = Node(
         package='motor_control_hybrid', executable='fake_motor_node', namespace='policy',
         output='screen', condition=IfCondition(cfg('use_fake_joint_states')),
@@ -67,4 +96,9 @@ def generate_launch_description():
                     ('/desired_velocity_subset', '/policy/desired_velocity_subset'),
                     ('/motor_commands', '/policy/motor_commands')])
     # No CAN, SDK gateway, websocket or automatic MODE_ENABLE is launched here.
-    return LaunchDescription(args + [reader, policy, fake, control])
+    pinning = [DeclareLaunchArgument(name, default_value=value, description=description)
+               for name, value, description in pinning_arguments()]
+    return LaunchDescription(args + pinning + [
+        blas_threads(),
+        OpaqueFunction(function=lambda context: app_pinning(context, flag(context, 'realtime'))),
+        reader, policy, fake, control])

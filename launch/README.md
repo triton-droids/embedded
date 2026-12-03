@@ -98,5 +98,25 @@ at the CAN TX and control priorities, through a fragment appended to
 `CYCLONEDDS_URI` (single receive thread; CycloneDDS 0.10 cannot configure
 `recvUC`). Without an rtprio limit that allows it, the launch logs a warning and
 leaves them on normal scheduling, since CycloneDDS would otherwise fail to create
-the domain. Rebuild all affected packages and
+the domain.
+
+`cpu_pinning:=true` (with `control_cpus`, default `4,5`, and `app_cpus`, default
+`0-3`) starts the CAN backend, `cpp_control_node` and `safety_node` with
+`taskset -c <control_cpus>` and every other node on the app CPUs; the tracking
+policy launch takes the same arguments and puts the policy on the control CPUs.
+Use it only with real-time scheduling and fixed clocks (`sudo jetson_clocks`):
+on a Jetson Orin Nano the lightly loaded control cluster otherwise clocks down
+to ~800 MHz, and pinning without real-time scheduling lost `/joint_states` for
+>150 ms in one 300 s run (the launch warns). All launches set
+`OPENBLAS_NUM_THREADS=1` unless the caller set it; numpy's OpenBLAS pool
+otherwise busy-waits and kept a core near 100%.
+
+`tracking_policy.launch.py`: `realtime:=true` runs the policy's executor and
+inference threads at SCHED_FIFO `policy_rt_priority` (15) and, with
+`dds_realtime`, its CycloneDDS threads too; `output_lifetime_s` (0.15) counts the
+command lifetime from publication; `joint_phase_lock:=auto` locks the 50 Hz clock
+to `/joint_states` arrivals when `joint_feedback_mode:=joint_states`. The Python
+nodes (policy, safety_node, motor_web_node) spin an `rclpy.experimental.EventsExecutor`
+(`HUMANOID_ROS_EXECUTOR=single` restores the SingleThreadedExecutor), which cost
+about a quarter of the CPU per callback on the Jetson. Rebuild all affected packages and
 source the new setup after this update; the motor command interface has changed.

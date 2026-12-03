@@ -3,6 +3,7 @@
 from collections import deque
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 import threading
@@ -13,6 +14,7 @@ from builtin_interfaces.msg import Time
 import numpy as np
 import yaml
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from ament_index_python.packages import get_package_share_directory
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
@@ -44,6 +46,22 @@ class TrackingPolicyNode(Node):
             'motor_config_file': '',
             'imu_topic': '/imu/data_raw', 'joint_states_topic': '/joint_states',
             'joint_feedback_mode': 'zero', 'input_timeout_s': 0.1,
+            # Command lifetime from publication (as walking_controller's output_lifetime_s).
+            # The header keeps the source stamp, so downstream source-age checks still apply.
+            # source_stamp + input_timeout_s left commands 50-85 ms old at the CAN
+            # backend, and a few skipped ticks then disabled every motor.
+            'output_lifetime_s': 0.15,
+            # >0: SCHED_FIFO for the executor and inference threads (1-99); 0 keeps the default.
+            'rt_priority': 0,
+            # Phase-lock the 50 Hz inference clock to /joint_states arrivals: a
+            # backend publishing joint_states on its own 50 Hz timer otherwise
+            # drifts against this clock, and the max_input_skew_s check then
+            # skips tick after tick. Ticks are moved by at most
+            # joint_phase_max_step_s per period toward
+            # (joint_states receipt + joint_phase_offset_s).
+            'joint_phase_lock': False,
+            'joint_phase_offset_s': 0.002,
+            'joint_phase_max_step_s': 0.002,
             'calibration_seconds': 2.0, 'imu_frame': 'imu_link',
             'max_input_skew_s': 0.02, 'max_inference_s': 0.02,
             'orientation_source': 'complementary',
@@ -61,10 +79,22 @@ class TrackingPolicyNode(Node):
         param = lambda name: self.get_parameter(name).value
         self.rate = float(param('control_rate_hz'))
         self.timeout = float(param('input_timeout_s'))
+        self.output_lifetime = float(param('output_lifetime_s'))
+        if not (np.isfinite(self.output_lifetime) and 0 < self.output_lifetime <= 1.0):
+            raise ValueError('output_lifetime_s must be in (0, 1] s')
+        self.rt_priority = int(param('rt_priority'))
+        if not 0 <= self.rt_priority <= 99:
+            raise ValueError('rt_priority must be 0 (off) or 1-99')
+        self.phase_lock = bool(param('joint_phase_lock'))
+        self.phase_offset = float(param('joint_phase_offset_s'))
+        self.phase_max_step = float(param('joint_phase_max_step_s'))
         self.max_input_skew = float(param('max_input_skew_s'))
         self.max_inference = float(param('max_inference_s'))
         if not (0 < self.max_input_skew <= self.timeout and 0 < self.max_inference <= 1 / self.rate):
             raise ValueError('Input skew must fit input timeout; inference budget must fit one policy period')
+        if not (0 <= self.phase_offset < 1 / self.rate and 0 < self.phase_max_step <= 0.25 / self.rate):
+            raise ValueError('joint_phase_offset_s must be in [0, period); '
+                             'joint_phase_max_step_s in (0, period / 4]')
         self.state_lock = threading.RLock()
         self.stopping = threading.Event()
         self.calibration_seconds = float(param('calibration_seconds'))
@@ -118,6 +148,8 @@ class TrackingPolicyNode(Node):
         self.started = None
         self.state = 'waiting_for_imu'
         self.count = self.overruns = 0
+        self.skew_skips = 0  # ticks skipped by the max_input_skew_s check
+        self.phase_error_ms = None
         self.rejected_imu_timestamps = 0
         self.last_tick = None
         self.intervals = deque(maxlen=3000)
@@ -139,6 +171,15 @@ class TrackingPolicyNode(Node):
                               reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(Bool, '/safety/estop', self.on_estop, estop_qos)
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        if self.rt_priority:
+            # This thread runs the executor; the worker created below inherits the policy.
+            # ROS/DDS threads started earlier keep theirs.
+            try:
+                os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(self.rt_priority))
+                self.get_logger().info(f'Executor and inference threads: SCHED_FIFO priority={self.rt_priority}')
+            except OSError as exc:
+                self.get_logger().warning(
+                    f'Cannot set SCHED_FIFO priority {self.rt_priority}: {exc}; continuing with existing scheduling')
         # Single inference worker, no pending FIFO: every iteration snapshots latest inputs.
         self.worker = threading.Thread(target=self.run_worker, name='tracking-inference', daemon=True)
         self.worker.start()
@@ -250,11 +291,31 @@ class TrackingPolicyNode(Node):
             self.imu = None
             self.latch_fault(str(exc))
 
+    @staticmethod
+    def phase_correction(next_tick, receipt, period, offset, max_step):
+        """Shift of next_tick toward receipt + offset modulo period, bounded by max_step.
+
+        Returns (shift, error): next_tick - shift is the corrected tick; error is
+        the wrapped phase error in (-period / 2, period / 2].
+        """
+        error = (next_tick - (receipt + offset)) % period
+        if error > period / 2:
+            error -= period
+        return max(-max_step, min(max_step, error)), error
+
     def run_worker(self):
         next_tick = time.monotonic()
+        period = 1 / self.rate
         while not self.stopping.is_set():
             self.tick()
-            next_tick += 1 / self.rate
+            next_tick += period
+            if self.phase_lock:
+                joints = self.joints  # an immutable tuple, replaced by on_joints
+                if joints is not None:
+                    shift, error = self.phase_correction(
+                        next_tick, joints[0], period, self.phase_offset, self.phase_max_step)
+                    next_tick -= shift
+                    self.phase_error_ms = error * 1000
             now = time.monotonic()
             # Missed periods are skipped, never replayed in a catch-up burst.
             if next_tick < now:
@@ -297,6 +358,7 @@ class TrackingPolicyNode(Node):
                     return
                 if abs(imu[1] - joints[1]) > self.max_input_skew:
                     self.state = 'waiting_for_aligned_inputs'
+                    self.skew_skips += 1
                     return
                 q, dq = joints[2:]
             else:
@@ -305,7 +367,6 @@ class TrackingPolicyNode(Node):
                 self.started = begin
             frame = min(int((begin - self.started) * 50), self.policy.frames - 1)
             source_stamp = min(imu[1], joints[1]) if joints else imu[1]
-            valid_until = source_stamp + self.timeout
             previous = self.previous.copy()
         try:
             obs = self.policy.observation(frame, *imu[2:], q, dq, previous)
@@ -318,10 +379,11 @@ class TrackingPolicyNode(Node):
                     return
                 # Validate the immutable inputs used by this result, not newer callbacks.
                 checked_at = time.monotonic()
+                checked_ros = self.ros_seconds()
                 if (checked_at - begin > self.max_inference
-                        or not fresh(*imu[:2], checked_at, self.ros_seconds(), self.timeout)
+                        or not fresh(*imu[:2], checked_at, checked_ros, self.timeout)
                         or (joints is not None and not fresh(
-                            *joints[:2], checked_at, self.ros_seconds(), self.timeout))):
+                            *joints[:2], checked_at, checked_ros, self.timeout))):
                     self.latch_fault('Inference result expired')
                     return
                 if not np.isfinite(actions).all() or not np.isfinite(targets).all():
@@ -344,7 +406,7 @@ class TrackingPolicyNode(Node):
                 angles.position = targets.astype(float).tolist()
                 command = MotorCommand()
                 command.header = angles.header
-                command.valid_until = self.time_message(valid_until)
+                command.valid_until = self.time_message(checked_ros + self.output_lifetime)
                 command.joint_name = self.policy.names
                 command.mode = [MotorCommand.MODE_MOTION] * 10
                 command.position = angles.position
@@ -397,19 +459,46 @@ class TrackingPolicyNode(Node):
             'control_callback_ms': self.statistics(self.work_ms),
             'tick_interval_ms': self.statistics(self.intervals),
             'callback_overruns_20ms': self.overruns,
+            'skew_skips': self.skew_skips,
+            'joint_phase_lock': self.phase_lock,
+            'joint_phase_error_ms': self.phase_error_ms,
         }
         self.status_pub.publish(String(data=json.dumps(status, allow_nan=False)))
+
+
+def make_executor():
+    """rclpy executor for this node's main loop.
+
+    The default SingleThreadedExecutor rebuilds its wait set in Python on every
+    wake-up; on a Jetson Orin Nano that cost about 1 ms of CPU per callback, with
+    empty callbacks. rclpy.experimental.EventsExecutor dispatches from a native
+    event queue at about a quarter of that. HUMANOID_ROS_EXECUTOR=single selects
+    the SingleThreadedExecutor.
+    """
+    if os.environ.get('HUMANOID_ROS_EXECUTOR', 'events') != 'single':
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = None
+    executor = None
     try:
         node = TrackingPolicyNode()
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        executor = make_executor()
+        executor.add_node(node)
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         if node is not None:
             node.destroy_node()
         if rclpy.ok():

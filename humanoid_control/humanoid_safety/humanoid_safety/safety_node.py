@@ -457,11 +457,16 @@ class SafetyNode(Node):
 
 
 def main(args=None) -> None:
+    from rclpy.executors import ExternalShutdownException
+
+    from humanoid_safety.executors import make_executor
     rclpy.init(args=args)
     node = SafetyNode()
+    executor = make_executor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         try:
@@ -471,6 +476,7 @@ def main(args=None) -> None:
                 if not node.supervisor.reason:
                     node.supervisor.reason = "safety node shutting down"
                 node._publish_estop()
+            executor.shutdown(timeout_sec=2.0)
             node.destroy_node()
             if rclpy.ok():
                 rclpy.shutdown()

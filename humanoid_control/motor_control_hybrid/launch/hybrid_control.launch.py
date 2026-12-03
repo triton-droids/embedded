@@ -5,42 +5,10 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
-import os
 import yaml
 
-# CycloneDDS 0.10 threads that carry a node's incoming data: the receive thread
-# (one for all sockets once MultipleReceiveThreads is off; recvUC itself cannot
-# be configured, and naming it fails the domain), the user-data delivery queue
-# and the timed-event thread (heartbeats, acknowledgements, retransmits).
-DDS_RT_THREADS = ('recv', 'dq.user', 'tev')
-
-
-def dds_rt_env(context, enabled_arg, priority_arg):
-    """dds_realtime:=true and the node's own RT switch on: its CycloneDDS data
-    threads at SCHED_FIFO at the node's priority, through a fragment appended to
-    CYCLONEDDS_URI. Returns (additional_env, [LogInfo warning]).
-
-    CycloneDDS refuses to create the domain (the node exits) when it cannot set
-    the scheduling class, so without an RLIMIT_RTPRIO that allows the priority
-    the threads stay on normal scheduling and a warning is logged instead.
-    """
-    def on(name):
-        return LaunchConfiguration(name).perform(context).lower() == 'true'
-    if not (on('dds_realtime') and on(enabled_arg)):
-        return {}, []
-    priority = int(LaunchConfiguration(priority_arg).perform(context))
-    import resource
-    soft, _hard = resource.getrlimit(resource.RLIMIT_RTPRIO)
-    if os.geteuid() != 0 and soft != resource.RLIM_INFINITY and soft < priority:
-        return {}, [LogInfo(msg=f'WARNING: dds_realtime: RLIMIT_RTPRIO {soft} < {priority}; '
-                                'CycloneDDS threads stay on normal scheduling')]
-    threads = ''.join(f'<Thread Name="{name}"><Scheduling><Class>realtime</Class>'
-                      f'<Priority>{priority}</Priority></Scheduling></Thread>' for name in DDS_RT_THREADS)
-    fragment = ('<CycloneDDS><Domain Id="any"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads>'
-                f'</Internal><Threads>{threads}</Threads></Domain></CycloneDDS>')
-    environment = getattr(context, 'environment', None) or os.environ
-    base = environment.get('CYCLONEDDS_URI', '')
-    return {'CYCLONEDDS_URI': f'{base},{fragment}' if base else fragment}, []
+from motor_control_hybrid.realtime_launch import (
+    app_pinning, blas_threads, control_prefix, dds_rt_env, flag, pinning_arguments)
 
 
 def registry_joint_names(context):
@@ -57,10 +25,11 @@ def make_cpp_control(context):
         registry = yaml.safe_load(stream)
     params = registry.get('motor_control_node', {}).get('ros__parameters', registry)
     motors = params['motors']
-    dds_env, warnings = dds_rt_env(context, 'control_rt_enabled', 'control_rt_priority')
+    dds_env, warnings = dds_rt_env(context, flag(context, 'control_rt_enabled'),
+                                   int(LaunchConfiguration('control_rt_priority').perform(context)))
     return warnings + [Node(
         package='motor_control_hybrid', executable='cpp_control_node',
-        name='cpp_control_node', output='screen', additional_env=dds_env,
+        name='cpp_control_node', output='screen', additional_env=dds_env, prefix=control_prefix(context),
         condition=IfCondition(LaunchConfiguration('enable_cpp_control')),
         parameters=[{
             'joint_names': registry_joint_names(context),
@@ -228,17 +197,18 @@ def generate_launch_description():
     )
 
     # -------------------- Safety supervisor --------------------
-    safety_node = Node(
+    # With cpu_pinning on the control CPUs, as part of the control chain.
+    safety_node = OpaqueFunction(function=lambda context: [Node(
         package='humanoid_safety',
         executable='safety_node',
         name='safety_node',
         condition=IfCondition(LaunchConfiguration('enable_safety')),
-        output='screen',
+        output='screen', prefix=control_prefix(context),
         # The supervisor's joint lists, limits and torque limits must come from
         # the same registry the CAN node drives, not the package default.
         parameters=[LaunchConfiguration('safety_config_file'),
                     {'motor_config_file': LaunchConfiguration('motor_config_file')}],
-    )
+    )])
 
     # -------------------- Fake motor node --------------------
     fake_motor_node = OpaqueFunction(function=make_fake_motor)
@@ -250,12 +220,13 @@ def generate_launch_description():
         if LaunchConfiguration('enable_fake_motor').perform(context).lower() == 'true':
             return []
         # Its DDS threads at the CAN TX priority (commands arrive through them).
-        dds_env, warnings = dds_rt_env(context, 'can_rt_enabled', 'can_tx_rt_priority')
+        dds_env, warnings = dds_rt_env(context, flag(context, 'can_rt_enabled'),
+                                       int(LaunchConfiguration('can_tx_rt_priority').perform(context)))
         return warnings + [can_node(context, dds_env)]
 
     def can_node(context, dds_env):
         return Node(
-            package='motor_control_hybrid', additional_env=dds_env,
+            package='motor_control_hybrid', additional_env=dds_env, prefix=control_prefix(context),
             executable={'python': 'python_can_node', 'cpp': 'robstride_can_node'}[
                 LaunchConfiguration('can_backend').perform(context)],
             name={'python': 'python_can_node', 'cpp': 'robstride_can_node'}[
@@ -360,6 +331,13 @@ def generate_launch_description():
         websocket_host_arg,
         websocket_port_arg,
         imu_topic_arg,
+        *[DeclareLaunchArgument(name, default_value=value, description=description)
+          for name, value, description in pinning_arguments()],
+        blas_threads(),
+        # Before every node: the app CPUs as the launch-wide prefix (control
+        # nodes override it with their own prefix).
+        OpaqueFunction(function=lambda context: app_pinning(
+            context, flag(context, 'can_rt_enabled') and flag(context, 'control_rt_enabled'))),
         safety_node,
         fake_motor_node,
         real_python_can_node,

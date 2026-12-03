@@ -590,14 +590,22 @@ class MotorWebNode(Node):
 
 
 def main(args=None):
+    from rclpy.executors import ExternalShutdownException
+
+    from humanoid_safety.executors import make_executor
     rclpy.init(args=args)
     node = None
+    executor = None
     try:
         node = MotorWebNode()
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        executor = make_executor()
+        executor.add_node(node)
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         if node is not None:
             node.destroy_node()
         if rclpy.ok():
