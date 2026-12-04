@@ -1,0 +1,56 @@
+== /usr/bin/python3 /home/rcli/bt-verify/sim/evaluation/bt_jetson/tools/fake_motors_runner.py
+  python3: pid 2098478's current scheduling policy: SCHED_FIFO pid 2098478's current scheduling priority: 35 
+  python3: pid 2098501's current scheduling policy: SCHED_FIFO pid 2098501's current scheduling priority: 35 
+== /usr/bin/python3 /opt/ros/jazzy/bin/ros2 run motor_control_hybrid robstride_can_node --ros
+  ros2: pid 2098480's current scheduling policy: SCHED_OTHER pid 2098480's current scheduling priority: 0 
+  ros2-ust: pid 2098534's current scheduling policy: SCHED_OTHER pid 2098534's current scheduling priority: 0 
+  ros2-ust: pid 2098535's current scheduling policy: SCHED_OTHER pid 2098535's current scheduling priority: 0 
+== /home/rcli/bt-verify/realport/install/motor_control_hybrid/lib/motor_control_hybrid/robstr
+  robstride_can_n: pid 2098536's current scheduling policy: SCHED_OTHER pid 2098536's current scheduling priority: 0 
+  robstride_c-ust: pid 2098537's current scheduling policy: SCHED_OTHER pid 2098537's current scheduling priority: 0 
+  robstride_c-ust: pid 2098538's current scheduling policy: SCHED_OTHER pid 2098538's current scheduling priority: 0 
+  robstride_can_n: pid 2098539's current scheduling policy: SCHED_OTHER pid 2098539's current scheduling priority: 0 
+  robstride_can_n: pid 2098540's current scheduling policy: SCHED_OTHER pid 2098540's current scheduling priority: 0 
+  gc: pid 2098541's current scheduling policy: SCHED_OTHER pid 2098541's current scheduling priority: 0 
+  dq.builtins: pid 2098542's current scheduling policy: SCHED_OTHER pid 2098542's current scheduling priority: 0 
+  dq.user: pid 2098543's current scheduling policy: SCHED_OTHER pid 2098543's current scheduling priority: 0 
+  tev: pid 2098544's current scheduling policy: SCHED_OTHER pid 2098544's current scheduling priority: 0 
+  recv: pid 2098545's current scheduling policy: SCHED_OTHER pid 2098545's current scheduling priority: 0 
+  recvUC: pid 2098546's current scheduling policy: SCHED_OTHER pid 2098546's current scheduling priority: 0 
+  robstride_can_n: pid 2098547's current scheduling policy: SCHED_OTHER pid 2098547's current scheduling priority: 0 
+  robstride_can_n: pid 2098548's current scheduling policy: SCHED_OTHER pid 2098548's current scheduling priority: 0 
+  robstride_can_n: pid 2098549's current scheduling policy: SCHED_OTHER pid 2098549's current scheduling priority: 0 
+  robstride_can_n: pid 2098550's current scheduling policy: SCHED_OTHER pid 2098550's current scheduling priority: 0 
+== /home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/cpp_control
+  cpp_control_nod: pid 2098625's current scheduling policy: SCHED_OTHER pid 2098625's current scheduling priority: 0 
+  cpp_control-ust: pid 2098634's current scheduling policy: SCHED_OTHER pid 2098634's current scheduling priority: 0 
+  cpp_control-ust: pid 2098635's current scheduling policy: SCHED_OTHER pid 2098635's current scheduling priority: 0 
+  cpp_control_nod: pid 2098638's current scheduling policy: SCHED_OTHER pid 2098638's current scheduling priority: 0 
+  cpp_control_nod: pid 2098639's current scheduling policy: SCHED_OTHER pid 2098639's current scheduling priority: 0 
+  gc: pid 2098640's current scheduling policy: SCHED_OTHER pid 2098640's current scheduling priority: 0 
+  dq.builtins: pid 2098641's current scheduling policy: SCHED_OTHER pid 2098641's current scheduling priority: 0 
+  dq.user: pid 2098642's current scheduling policy: SCHED_OTHER pid 2098642's current scheduling priority: 0 
+  tev: pid 2098643's current scheduling policy: SCHED_OTHER pid 2098643's current scheduling priority: 0 
+  recv: pid 2098644's current scheduling policy: SCHED_OTHER pid 2098644's current scheduling priority: 0 
+  recvUC: pid 2098645's current scheduling policy: SCHED_OTHER pid 2098645's current scheduling priority: 0 
+  cpp_control_nod: pid 2098646's current scheduling policy: SCHED_OTHER pid 2098646's current scheduling priority: 0 
+== python3 /home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/tra
+  python3: pid 2098626's current scheduling policy: SCHED_OTHER pid 2098626's current scheduling priority: 0 
+  python3: pid 2098689's current scheduling policy: SCHED_OTHER pid 2098689's current scheduling priority: 0 
+  python3: pid 2098690's current scheduling policy: SCHED_OTHER pid 2098690's current scheduling priority: 0 
+  python3: pid 2098691's current scheduling policy: SCHED_OTHER pid 2098691's current scheduling priority: 0 
+  python3: pid 2098692's current scheduling policy: SCHED_OTHER pid 2098692's current scheduling priority: 0 
+  python3: pid 2098693's current scheduling policy: SCHED_OTHER pid 2098693's current scheduling priority: 0 
+  python3-ust: pid 2098709's current scheduling policy: SCHED_OTHER pid 2098709's current scheduling priority: 0 
+  python3-ust: pid 2098710's current scheduling policy: SCHED_OTHER pid 2098710's current scheduling priority: 0 
+  python3: pid 2098774's current scheduling policy: SCHED_OTHER pid 2098774's current scheduling priority: 0 
+  python3: pid 2098775's current scheduling policy: SCHED_OTHER pid 2098775's current scheduling priority: 0 
+  gc: pid 2098776's current scheduling policy: SCHED_OTHER pid 2098776's current scheduling priority: 0 
+  dq.builtins: pid 2098777's current scheduling policy: SCHED_OTHER pid 2098777's current scheduling priority: 0 
+  dq.user: pid 2098778's current scheduling policy: SCHED_OTHER pid 2098778's current scheduling priority: 0 
+  tev: pid 2098779's current scheduling policy: SCHED_OTHER pid 2098779's current scheduling priority: 0 
+  recv: pid 2098780's current scheduling policy: SCHED_OTHER pid 2098780's current scheduling priority: 0 
+  recvUC: pid 2098781's current scheduling policy: SCHED_OTHER pid 2098781's current scheduling priority: 0 
+  python3: pid 2098782's current scheduling policy: SCHED_OTHER pid 2098782's current scheduling priority: 0 
+  python3: pid 2098826's current scheduling policy: SCHED_OTHER pid 2098826's current scheduling priority: 0 
+  python3: pid 2098839's current scheduling policy: SCHED_OTHER pid 2098839's current scheduling priority: 0 

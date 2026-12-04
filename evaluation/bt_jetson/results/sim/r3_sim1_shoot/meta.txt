@@ -1,0 +1,9 @@
+run=r3_sim1_shoot wall_s=600 start=2026-12-02T13:09:49-08:00 host=jetson
+args: kick:=true shoot:=true scene:=shoot
+domain=187 rmw=rmw_cyclonedds_cpp
+ 13:09:49 up 4 days, 12:15, 26 users,  load average: 4.16, 5.21, 5.36
+               total        used        free      shared  buff/cache   available
+Mem:            7485        3209        1831          51        2624        4275
+shutdown=2026-12-02T13:20:11-08:00
+end=2026-12-02T13:20:17-08:00
+process_died_lines=3

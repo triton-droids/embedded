@@ -1,4 +1,10 @@
-# Current Robot Architecture
+# Shared Control Architecture
+
+This repository now targets simulation only. Physical backends and device launch
+recipes shown in the retained diagrams are archived under `hardware/`; SDK/Torch
+adapters are under `legacy/`. Those branches are not installed by the active
+build. See [the simulation guide](../simulation/humanoid_sim/README.md) for the
+supported composition.
 
 These diagrams describe the current repository's node interfaces and launch
 options. They are **not a live `ros2 node list` / `rqt_graph` capture**, and do
@@ -80,15 +86,15 @@ measurement. Diagram frequencies/budgets are settings, not measured guarantees.
 
 ## Source references
 
-- `humanoid_control/motor_control_hybrid/launch/tracking_policy.launch.py`
-- `humanoid_control/motor_control_hybrid/launch/hybrid_control.launch.py`
-- `humanoid_control/motor_control_hybrid/motor_control_hybrid/tracking_policy_node.py`
-- `humanoid_control/motor_control_hybrid/src/cpp_control_node.cpp`
-- `humanoid_control/motor_control_hybrid/motor_control_hybrid/python_can_node.py`
-- `humanoid_control/humanoid_safety/launch/safety.launch.py`
-- `humanoid_control/humanoid_safety/humanoid_safety/`
-- `humanoid_leg_description/launch/display.launch.py`
-- `humanoid_vision/launch/head_tracking.launch.py`
+- `control/motor_control_hybrid/launch/tracking_policy.launch.py`
+- `hardware/motor_control_hybrid/launch/hybrid_control.launch.py`
+- `control/motor_control_hybrid/motor_control_hybrid/tracking_policy_node.py`
+- `control/motor_control_hybrid/src/cpp_control_node.cpp`
+- `hardware/motor_control_hybrid/motor_control_hybrid/python_can_node.py`
+- `safety/humanoid_safety/launch/safety.launch.py`
+- `safety/humanoid_safety/humanoid_safety/`
+- `description/humanoid_leg_description/launch/display.launch.py`
+- `perception/humanoid_vision/launch/head_tracking.launch.py`
 - `legacy/sdk_prototype/webui/` and `legacy/sdk_prototype/robstride_webui/`
 
 ## Regenerate the figures
@@ -101,3 +107,35 @@ for figure in node_topology control_data_flow; do
   dot -Tpng -Gdpi=105 "docs/architecture/$figure.dot" -o "docs/architecture/$figure.png"
 done
 ```
+
+
+## Goal-shot working-tree path and learned-motion boundary (2026-11-13)
+
+The recent simulation task follows this path:
+
+```text
+RGB-D + Isaac YOLO + robot TF
+  -> visual ball estimate / last reliable fixed-frame position
+  -> stage, align, approach, stand, request one kick, await completion
+  -> walking_controller: LIPM MPC + gait + TSID WBC
+  -> cpp_control_node -> simulated motor backend
+```
+
+The goal center is configured, not visually detected. The recorded trials use
+simulation robot ground-truth odometry through existing TF; ball truth is only
+used for evaluation. Final approach computes the current kicking-foot location
+from measured joints and the existing model, expressed with ball/goal positions
+in `base_footprint`. That read-only geometry does not command motors.
+
+For future ML, retain perception, target validity and task supervision. Replacing
+MPC alone keeps gait/WBC and requires their motion-reference interface. Replacing
+walking/turning/kicking as learned actions instead requires an adapter at the
+low-level controller boundary, with a specified joint action contract and task
+status feedback. Only one controller may produce active motor commands. Preserve
+source ages, finite bounds, command expiry, watchdogs and independent estop.
+A faster policy does not by itself repair delayed inputs or DDS/scheduling tails.
+
+The existing `controller:=policy` launch path is a separate reference policy;
+it is not evidence of a trained ball-shooting policy or a drop-in adapter for
+`/walk/kick`. See the [dated report](reports/2026-11-13-goal-shot.md) for test
+outcomes.

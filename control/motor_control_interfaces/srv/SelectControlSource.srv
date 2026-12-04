@@ -1,0 +1,6 @@
+string source   # 'policy', 'walk', 'getup', 'none', or 'default'
+---
+bool success
+string message
+string active_source
+string[] available_sources

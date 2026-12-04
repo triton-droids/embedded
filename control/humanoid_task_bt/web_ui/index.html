@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>humanoid_task_bt · BT Workbench</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">◆</span>
+    <span class="title">humanoid_task_bt</span>
+    <span class="subtitle">BT.CPP v4 Workbench</span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="monitor" role="tab">Live Monitor</button>
+    <button class="tab" data-tab="editor" role="tab">Tree Editor &amp; Node Generator</button>
+  </nav>
+  <div class="status-strip">
+    <span id="connBadge" class="badge bad" title="/task_bt/tree_snapshot link">offline</span>
+    <span id="hlBadge" class="badge state" title="high_level_state">—</span>
+    <span id="activeBadge" class="badge muted" title="active_node">—</span>
+  </div>
+</header>
+
+<main>
+  <!-- ============================ TAB 1: LIVE MONITOR ============================ -->
+  <section id="tab-monitor" class="tabpanel active">
+    <div class="monitor-cockpit">
+      <div class="monitor-main">
+        <div class="panel tree-panel">
+          <div class="panel-head">
+            <h2>Behavior Tree <span id="treeMeta" class="meta"></span></h2>
+            <div class="tools">
+              <div id="monLayoutToggle" class="segmented" aria-label="Live tree layout">
+                <button data-layout="LR" class="on" title="Left-to-right layout">LR</button>
+                <button data-layout="TD" title="Top-down layout">TD</button>
+              </div>
+              <label class="chk" title="Keep the RUNNING leaf centered"><input type="checkbox" id="followActive"> follow</label>
+              <button id="zoomOut" title="Zoom out">−</button>
+              <button id="zoomIn" title="Zoom in">+</button>
+              <button id="fitView" title="Fit visible tree">Fit</button>
+            </div>
+          </div>
+          <svg id="treeSvg" class="tree-svg" aria-label="behavior tree"></svg>
+          <div class="legend">
+            <span class="lg s-SUCCESS">SUCCESS</span>
+            <span class="lg s-RUNNING">RUNNING</span>
+            <span class="lg s-FAILURE">FAILURE</span>
+            <span class="lg s-IDLE">IDLE</span>
+            <span class="hint">drag pan · wheel zoom · click inspect · −/+ or double-click collapse</span>
+          </div>
+        </div>
+
+        <div id="telemetryDock" class="telemetry-dock">
+          <div class="panel timeline">
+            <div class="panel-head">
+              <h2>Timeline <span id="frameLabel" class="meta"></span></h2>
+              <div class="tools">
+                <button id="freezeBtn" class="primary" title="Space">❚❚ Freeze</button>
+                <button id="prevBtn" title="← previous frame">◀</button>
+                <button id="nextBtn" title="→ next frame">▶</button>
+                <button id="clearBufBtn" title="Clear ring buffer">Clear</button>
+                <button id="toggleTelemetry" title="Collapse or expand telemetry strip" aria-expanded="true">⌄</button>
+              </div>
+            </div>
+            <div class="telemetry-body">
+              <input id="scrubber" type="range" min="0" max="0" value="0" step="1">
+              <ol id="transitionLog" class="log"></ol>
+            </div>
+          </div>
+          <div class="panel perf">
+            <div class="panel-head"><h2>tick_us</h2></div>
+            <div class="perf-stats">
+              <div><span>current</span><b id="tuCur">—</b></div>
+              <div><span>p50</span><b id="tuP50">—</b></div>
+              <div><span>p99</span><b id="tuP99">—</b></div>
+              <div><span>max</span><b id="tuMax">—</b></div>
+            </div>
+            <svg id="sparkline" class="sparkline" viewBox="0 0 600 120" preserveAspectRatio="none"></svg>
+          </div>
+        </div>
+      </div>
+
+      <aside class="side-col" aria-label="Live monitor details">
+        <div class="panel map-panel">
+          <div class="panel-head">
+            <h2>Robot Frame <span class="meta">base_footprint, +X forward</span></h2>
+            <div class="tools" id="mapRange">
+              <button data-range="0.8">0.8 m</button>
+              <button data-range="2" class="on">2 m</button>
+              <button data-range="5">5 m</button>
+            </div>
+          </div>
+          <svg id="miniMap" class="minimap" viewBox="0 0 400 300" aria-label="robot frame mini-map"></svg>
+          <div id="mapLegend" class="map-legend"></div>
+          <div id="heartbeats" class="heartbeats" aria-label="Topic heartbeats"></div>
+        </div>
+
+        <div class="panel side-workspace">
+          <div class="side-tabs" role="tablist" aria-label="Monitor detail panels">
+            <button class="side-tab active" data-side-tab="inspector" role="tab" aria-selected="true">Inspector <span id="inspectorNotice" class="tab-notice hidden">•</span></button>
+            <button class="side-tab" data-side-tab="pub" role="tab" aria-selected="false">Pub &amp; Sandbox</button>
+            <button class="side-tab" data-side-tab="blackboard" role="tab" aria-selected="false">Blackboard</button>
+          </div>
+          <div class="side-tab-body">
+            <section class="side-pane active" data-side-pane="inspector" role="tabpanel">
+              <div class="pane-head"><h2>Node Inspector</h2><span id="inspStatus" class="chip off">—</span></div>
+              <div id="inspector" class="inspector muted">Click any node in the tree (no need to Freeze).</div>
+            </section>
+
+            <section class="side-pane" data-side-pane="pub" role="tabpanel" id="pubPanel">
+              <div class="pane-head">
+                <h2>ROS Pub &amp; Test Sandbox</h2>
+                <span id="overrideBadge" class="chip off">live bus</span>
+              </div>
+              <h3>Published Topics (pub)</h3>
+              <div id="pubTopics" class="pub-topics muted">Waiting for snapshot…</div>
+              <h3>Quick Test Pub (isolated sandbox)</h3>
+              <div id="pubPresets" class="pub-grid">
+                <button data-preset="search">Search</button>
+                <button data-preset="chase">Chase 1.5m</button>
+                <button data-preset="dribble">Dribble 0.6m</button>
+                <button data-preset="kick">Kick Win</button>
+                <button data-preset="kicking">Kicking</button>
+                <button data-preset="fall" class="danger">Fall</button>
+                <button data-preset="estop" class="danger">E-Stop</button>
+                <button data-preset="hold" class="danger">VIO Hold</button>
+                <button data-preset="clear" class="primary">Clear</button>
+              </div>
+              <div class="pub-custom">
+                <label>ball x <input id="pubBx" type="number" step="0.05" value="0.60"></label>
+                <label>ball y <input id="pubBy" type="number" step="0.05" value="0.05"></label>
+                <label class="chk"><input id="pubStand" type="checkbox" checked> standing</label>
+                <button id="pubCustomBtn">Pub Ball</button>
+              </div>
+              <div id="pubMsg" class="meta"></div>
+              <h3>CLI ros2 topic pub</h3>
+              <div class="pub-cli-row">
+                <select id="pubCliSelect">
+                  <option value="estop_on">/safety/estop = true (transient_local)</option>
+                  <option value="estop_off">/safety/estop = false (transient_local)</option>
+                  <option value="falling">/mode_manager/state = falling (transient_local)</option>
+                  <option value="chase">/ball_chase/status = tracking (1.5, 0.0)</option>
+                  <option value="dribble">/ball_chase/status = tracking (0.6, 0.05)</option>
+                </select>
+                <button id="copyPubCli">Copy</button>
+              </div>
+              <pre id="pubCliText" class="code cli-box"></pre>
+            </section>
+
+            <section class="side-pane" data-side-pane="blackboard" role="tabpanel">
+              <h3>intent</h3>
+              <table id="intentKv" class="kv"></table>
+              <h3>obs</h3>
+              <table id="obsKv" class="kv"></table>
+              <h3>memory</h3>
+              <table id="memKv" class="kv"></table>
+            </section>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 2: VISUAL EDITOR & GENERATOR ===================== -->
+  <section id="tab-editor" class="tabpanel">
+    <div id="banner" class="banner hidden"></div>
+
+    <details class="panel tutorial-panel" open>
+      <summary class="tutorial-summary">
+        <span>Tutorial · 编辑器与自定义节点使用指南</span>
+        <span class="meta">点击标题可折叠 / 展开</span>
+      </summary>
+      <div class="tutorial-grid">
+        <div class="tutorial-card">
+          <h3>1. 可视化搭树（Palette / Builder / Properties）</h3>
+          <ol>
+            <li>进入本页自动载入磁盘 XML；点 <code>Load file</code> 重读文件，<code>Load live</code> 从运行快照重建。</li>
+            <li>左侧 <b>Palette</b> 选中节点类型，中间 <b>Tree Builder</b> 点击锚点节点，再用 <code>＋ child</code>、<code>＋ sibling</code>、<code>Wrap</code>、<code>▲</code>/<code>▼</code>、<code>Delete</code> 调整树结构。</li>
+            <li>右侧 <b>Properties</b> 修改实例名与 <code>{port}</code> 绑定；注意工具栏需维持 <code>safety invariant OK</code>（勿删首位的 <code>SafetyBodyGuard</code>）。</li>
+          </ol>
+        </div>
+        <div class="tutorial-card">
+          <h3>2. XML 校验与运行时热重载</h3>
+          <ol>
+            <li>可视化改动实时同步下方 <b>XML</b>；手改文本后会出现 <code>raw edits not parsed</code>，点 <code>Parse text → builder</code> 同步回图形树。</li>
+            <li><code>Validate</code> 仅做服务端预检（不写文件）；<code>Download</code> 可导出本地 XML。</li>
+            <li><code>Save &amp; Hot-Reload</code> 会自动生成 <code>.bak</code> 备份并写盘，随后调用 <code>/task_bt/reload_tree</code> 热替换运行中的行为树（无需重启仿真）。</li>
+          </ol>
+        </div>
+        <div class="tutorial-card">
+          <h3>3. 自定义 C++ 节点生成器</h3>
+          <ol>
+            <li>在底部 <b>Custom Node C++ Generator</b> 填写 <code>Node ID</code>、基类（<code>ConditionNode</code> / <code>SyncActionNode</code> / <code>StatefulActionNode</code>）及 <code>Ports</code>。</li>
+            <li>右侧实时输出 <code>.hpp</code>、<code>.cpp</code>、<code>register</code> 与 <code>TreeNodesModel</code>，可直接 <code>Copy</code> / <code>Download</code>。</li>
+            <li><code>Add to palette</code> 可先将新节点加入左侧草稿区排布；新 C++ 节点需写入源码并 <code>colcon build</code> 后才能热重载（仅调整已有节点组合无需重编）。</li>
+          </ol>
+        </div>
+      </div>
+    </details>
+
+    <div class="editor-grid">
+      <div class="panel palette">
+        <div class="panel-head"><h2>Palette</h2></div>
+        <input id="paletteFilter" type="search" placeholder="filter nodes…">
+        <div id="paletteList" class="palette-list"></div>
+        <div class="palette-pick">selected: <b id="palettePicked">—</b></div>
+      </div>
+
+      <div class="panel builder">
+        <div class="panel-head">
+          <h2>Tree Builder <select id="treeSelect" title="BehaviorTree ID"></select></h2>
+          <div class="tools">
+            <div id="edLayoutToggle" class="segmented" aria-label="Editor tree layout">
+              <button data-layout="LR" class="on" title="Left-to-right layout">LR</button>
+              <button data-layout="TD" title="Top-down layout">TD</button>
+            </div>
+            <button id="loadFileBtn" title="Load tree_xml from disk">Load file</button>
+            <button id="loadLiveBtn" title="Rebuild from the running tree snapshot">Load live</button>
+            <button id="edFit">Fit</button>
+          </div>
+        </div>
+        <div class="builder-ops">
+          <button id="opAddChild" title="Add palette node as last child">＋ child</button>
+          <button id="opAddSibling" title="Insert palette node after selected">＋ sibling</button>
+          <button id="opWrap" title="Wrap selected in palette control/decorator">Wrap</button>
+          <button id="opUp" title="Move up">▲</button>
+          <button id="opDown" title="Move down">▼</button>
+          <button id="opDelete" class="danger" title="Delete selected subtree">Delete</button>
+          <span id="safetyCheck" class="chip"></span>
+        </div>
+        <svg id="editSvg" class="tree-svg edit" aria-label="tree builder"></svg>
+      </div>
+
+      <div class="panel props">
+        <div class="panel-head"><h2>Properties</h2></div>
+        <div id="propsBody" class="muted">Select a node.</div>
+      </div>
+    </div>
+
+    <div class="panel xml-panel">
+      <div class="panel-head">
+        <h2>XML <span id="xmlPath" class="meta"></span> <span id="xmlDirty" class="chip hidden">raw edits not parsed</span></h2>
+        <div class="tools">
+          <button id="xmlParseBtn" title="Parse textarea into the builder">Parse text → builder</button>
+          <button id="xmlValidateBtn">Validate</button>
+          <button id="xmlDownloadBtn">Download</button>
+          <button id="xmlReloadBtn" title="Call /task_bt/reload_tree on the current file">Reload from disk</button>
+          <button id="xmlApplyBtn" class="primary">Save &amp; Hot-Reload</button>
+        </div>
+      </div>
+      <textarea id="xmlText" class="code" spellcheck="false"></textarea>
+    </div>
+
+    <div class="panel gen-panel">
+      <div class="panel-head"><h2>Custom Node C++ Generator</h2>
+        <div class="tools"><button id="genToPalette" title="Add to the editor palette (draft only until compiled)">Add to palette</button></div>
+      </div>
+      <div class="gen-grid">
+        <form id="genForm" class="gen-form" onsubmit="return false">
+          <label>Node ID <input id="genId" value="IsBallNearGoal" pattern="[A-Za-z_][A-Za-z0-9_]*"></label>
+          <label>Base class
+            <select id="genBase">
+              <option value="ConditionNode">BT::ConditionNode</option>
+              <option value="SyncActionNode">BT::SyncActionNode</option>
+              <option value="StatefulActionNode">BT::StatefulActionNode</option>
+            </select>
+          </label>
+          <label>Namespace <input id="genNs" value="humanoid_task_bt"></label>
+          <label class="chk"><input id="genCtx" type="checkbox" checked> inject <code>std::shared_ptr&lt;RuntimeContext&gt;</code></label>
+          <label>Description <input id="genDesc" value="SUCCESS when the tracked ball is within range_m of the goal."></label>
+          <div class="ports-head"><h3>Ports</h3><button id="genAddPort" type="button">＋ port</button></div>
+          <table class="ports-table">
+            <thead><tr><th>dir</th><th>type</th><th>name</th><th>default</th><th></th></tr></thead>
+            <tbody id="genPorts"></tbody>
+          </table>
+          <datalist id="cppTypes">
+            <option value="double"><option value="int"><option value="bool"><option value="std::string">
+            <option value="unsigned"><option value="float">
+          </datalist>
+          <div id="genErr" class="err"></div>
+        </form>
+        <div class="gen-out">
+          <div class="code-tabs" id="genTabs">
+            <button data-out="hpp" class="on">.hpp</button>
+            <button data-out="cpp">.cpp</button>
+            <button data-out="reg">register</button>
+            <button data-out="model">TreeNodesModel</button>
+          </div>
+          <div class="code-actions">
+            <span id="genFileName" class="meta"></span>
+            <button id="genCopy">Copy</button>
+            <button id="genDownload">Download</button>
+          </div>
+          <pre id="genCode" class="code"></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

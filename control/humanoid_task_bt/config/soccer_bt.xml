@@ -1,0 +1,201 @@
+<root BTCPP_format="4" main_tree_to_execute="SoccerMain">
+  <BehaviorTree ID="SoccerMain">
+    <!-- Priority order: Safety > Kick > Dribble > Chase > Search -->
+    <ReactiveFallback name="RootPriority">
+
+      <!-- 1. Safety state: body mode not controllable or localization lost (HOLD) -->
+      <ReactiveSequence name="SafetyBodyGuard">
+        <IsBodyNotControllable estop="{estop}" robot_mode="{robot_mode}"/>
+        <HaltAndClearMemory vx="{out_vx}" wz="{out_wz}"
+                            high_level="{high_level}" active_node="{active_node}"/>
+      </ReactiveSequence>
+
+      <ReactiveSequence name="SafetyLocHold">
+        <IsNavHold nav_mode="{nav_mode}"/>
+        <HoldAndScanFeatures now="{now}" vx="{out_vx}" wz="{out_wz}"
+                             has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"
+                             high_level="{high_level}" active_node="{active_node}"/>
+      </ReactiveSequence>
+
+      <!-- 2. Kick state: atomic lock for ongoing kick + backward-chained kick alignment -->
+      <ReactiveSequence name="OngoingKickLock">
+        <IsKickInFlightOrCooldown now="{now}" robot_mode="{robot_mode}"
+                                  walk_kick="{walk_kick}" walk_kicks="{walk_kicks}"/>
+        <HoldZeroForKick vx="{out_vx}" wz="{out_wz}"
+                         high_level="{high_level}" active_node="{active_node}"/>
+      </ReactiveSequence>
+
+      <ReactiveSequence name="KickBall">
+        <CanAttemptKick/>
+        <ReactiveFallback name="KickPhaseSelector">
+          <ReactiveSequence name="ExecuteKick">
+            <InKickWindow foot="{chosen_foot}"/>
+            <IsGoalAligned/>
+            <ReactiveFallback name="SettleOrStrike">
+              <ReactiveSequence name="StrikeWhenSettled">
+                <StandingSettled/>
+                <SendKickRequest foot="{chosen_foot}" vx="{out_vx}" wz="{out_wz}"
+                                 track_ball="{out_track_ball}" kick_foot="{out_kick_foot}"
+                                 high_level="{high_level}" active_node="{active_node}"/>
+              </ReactiveSequence>
+              <HoldZeroForSettle vx="{out_vx}" wz="{out_wz}" track_ball="{out_track_ball}"
+                                 high_level="{high_level}" active_node="{active_node}"/>
+            </ReactiveFallback>
+          </ReactiveSequence>
+          <ReactiveSequence name="LineUpApproach">
+            <FootBearingOK/>
+            <SlowLineUpApproach vx="{out_vx}" wz="{out_wz}" track_ball="{out_track_ball}"
+                                high_level="{high_level}" active_node="{active_node}"/>
+          </ReactiveSequence>
+          <TurnToLineUpFoot vx="{out_vx}" wz="{out_wz}" track_ball="{out_track_ball}"
+                            high_level="{high_level}" active_node="{active_node}"/>
+        </ReactiveFallback>
+      </ReactiveSequence>
+
+      <!-- 3. Dribble state: push ball toward goal/forward inside close control zone -->
+      <ReactiveSequence name="DribbleBall">
+        <CanDribble/>
+        <AimHeadAtBall track_ball="{out_track_ball}"/>
+        <DribblePush vx="{out_vx}" wz="{out_wz}"
+                     high_level="{high_level}" active_node="{active_node}"/>
+      </ReactiveSequence>
+
+      <!-- 4. Chase state: approach tracked or coasting ball -->
+      <ReactiveSequence name="ChaseBall">
+        <HasBallTrack/>
+        <AimHeadAtBall track_ball="{out_track_ball}"/>
+        <WalkTowardBall vx="{out_vx}" wz="{out_wz}"
+                        high_level="{high_level}" active_node="{active_node}"/>
+      </ReactiveSequence>
+
+      <!-- 5. Search state: timed head sweep -> slow in-place turn -> short idle wait, repeated
+           until the ball is found (SearchIdleHold succeeds after search_idle_s).
+           In BT.CPP v4, Sequence remembers RUNNING step across ticks and resets on halt/preemption. -->
+      <Sequence name="SearchLostBall">
+        <SweepHeadLastKnown vx="{out_vx}" wz="{out_wz}"
+                            has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"
+                            high_level="{high_level}" active_node="{active_node}"/>
+        <TurnInPlaceSearch vx="{out_vx}" wz="{out_wz}"
+                           has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"
+                           high_level="{high_level}" active_node="{active_node}"/>
+        <SearchIdleHold vx="{out_vx}" wz="{out_wz}"
+                        high_level="{high_level}" active_node="{active_node}"/>
+      </Sequence>
+
+    </ReactiveFallback>
+  </BehaviorTree>
+
+  <!-- Auto-generated manifest for Groot 2 (BT::writeTreeNodesModelXML) -->
+  <TreeNodesModel>
+    <Action ID="AimHeadAtBall">
+      <output_port name="track_ball" type="bool"/>
+    </Action>
+    <Condition ID="CanAttemptKick"/>
+    <Condition ID="CanDribble"/>
+    <Action ID="DribblePush">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Condition ID="FootBearingOK"/>
+    <Action ID="HaltAndClearMemory">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Condition ID="HasBallTrack"/>
+    <Action ID="HoldAndScanFeatures">
+      <input_port name="now" type="double"/>
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="has_head_yaw" type="bool"/>
+      <output_port name="head_yaw" type="double"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="HoldZeroForKick">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="HoldZeroForSettle">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="track_ball" type="bool"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Condition ID="InKickWindow">
+      <output_port name="foot" type="std::string"/>
+    </Condition>
+    <Condition ID="IsBodyNotControllable">
+      <input_port name="estop" type="bool"/>
+      <input_port name="robot_mode" type="std::string"/>
+    </Condition>
+    <Condition ID="IsGoalAligned"/>
+    <Condition ID="IsKickInFlightOrCooldown">
+      <input_port name="now" type="double"/>
+      <input_port name="robot_mode" type="std::string"/>
+      <input_port name="walk_kick" type="std::string"/>
+      <input_port name="walk_kicks" type="int"/>
+    </Condition>
+    <Condition ID="IsNavHold">
+      <input_port name="nav_mode" type="std::string"/>
+    </Condition>
+    <Action ID="SearchIdleHold">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="SendKickRequest">
+      <input_port name="foot" type="std::string"/>
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="kick_foot" type="std::string"/>
+      <output_port name="track_ball" type="bool"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="SlowLineUpApproach">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="track_ball" type="bool"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Condition ID="StandingSettled"/>
+    <Action ID="SweepHeadLastKnown">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="has_head_yaw" type="bool"/>
+      <output_port name="head_yaw" type="double"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="TurnInPlaceSearch">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="has_head_yaw" type="bool"/>
+      <output_port name="head_yaw" type="double"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="TurnToLineUpFoot">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="track_ball" type="bool"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="WalkTowardBall">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+  </TreeNodesModel>
+</root>

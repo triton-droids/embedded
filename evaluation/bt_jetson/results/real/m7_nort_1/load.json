@@ -1,0 +1,166 @@
+{
+ "run": "evaluation/bt_jetson/results/real/m7_nort_1",
+ "baseline": null,
+ "board": {
+  "samples": 77,
+  "cpu_avg_pct": 54.6,
+  "cpu_avg_p95": 65.0,
+  "cpu_busiest_core_p95": 74,
+  "ram_mb_mean": 4409.6,
+  "ram_mb_max": 4471,
+  "gpu_pct_mean": 31.0,
+  "gpu_pct_p95": 61,
+  "temp_max_c": 52.4,
+  "power_w_mean": 7.9
+ },
+ "processes": {
+  "python_can_node": {
+   "cpu_mean": 62.5,
+   "cpu_max": 97.0,
+   "rss_mb_max": 95.5,
+   "procs": 1
+  },
+  "ball_chase_vision": {
+   "cpu_mean": 49.8,
+   "cpu_max": 68.0,
+   "rss_mb_max": 894.3,
+   "procs": 1
+  },
+  "fake_imu.py": {
+   "cpu_mean": 25.1,
+   "cpu_max": 29.5,
+   "rss_mb_max": 59.3,
+   "procs": 1
+  },
+  "system_monitor.py": {
+   "cpu_mean": 23.5,
+   "cpu_max": 61.0,
+   "rss_mb_max": 65.7,
+   "procs": 1
+  },
+  "tracking_policy_node": {
+   "cpu_mean": 18.1,
+   "cpu_max": 49.0,
+   "rss_mb_max": 105.0,
+   "procs": 1
+  },
+  "safety_node": {
+   "cpu_mean": 16.9,
+   "cpu_max": 46.5,
+   "rss_mb_max": 61.8,
+   "procs": 1
+  },
+  "mode_manager": {
+   "cpu_mean": 13.3,
+   "cpu_max": 37.0,
+   "rss_mb_max": 63.8,
+   "procs": 1
+  },
+  "fake_motors_runner.py": {
+   "cpu_mean": 10.2,
+   "cpu_max": 18.0,
+   "rss_mb_max": 28.2,
+   "procs": 1
+  },
+  "camera_replay.py": {
+   "cpu_mean": 8.4,
+   "cpu_max": 10.5,
+   "rss_mb_max": 396.3,
+   "procs": 1
+  },
+  "cpp_control_node": {
+   "cpu_mean": 5.9,
+   "cpu_max": 10.0,
+   "rss_mb_max": 19.2,
+   "procs": 1
+  },
+  "task_bt_node": {
+   "cpu_mean": 5.5,
+   "cpu_max": 8.0,
+   "rss_mb_max": 23.1,
+   "procs": 1
+  },
+  "motor_web_node": {
+   "cpu_mean": 5.2,
+   "cpu_max": 30.1,
+   "rss_mb_max": 63.9,
+   "procs": 1
+  },
+  "ball_chase.launch.py": {
+   "cpu_mean": 4.1,
+   "cpu_max": 47.8,
+   "rss_mb_max": 40.6,
+   "procs": 1
+  },
+  "bt_web_monitor": {
+   "cpu_mean": 3.3,
+   "cpu_max": 28.0,
+   "rss_mb_max": 64.4,
+   "procs": 1
+  },
+  "test_operator.py": {
+   "cpu_mean": 2.7,
+   "cpu_max": 54.2,
+   "rss_mb_max": 58.3,
+   "procs": 1
+  },
+  "track_node": {
+   "cpu_mean": 2.1,
+   "cpu_max": 5.0,
+   "rss_mb_max": 17.5,
+   "procs": 1
+  },
+  "pitch_tracker": {
+   "cpu_mean": 1.9,
+   "cpu_max": 5.0,
+   "rss_mb_max": 17.6,
+   "procs": 1
+  },
+  "safety_diagnostics": {
+   "cpu_mean": 1.8,
+   "cpu_max": 27.1,
+   "rss_mb_max": 59.1,
+   "procs": 1
+  },
+  "bash": {
+   "cpu_mean": 0.7,
+   "cpu_max": 1.5,
+   "rss_mb_max": 2.2,
+   "procs": 1
+  },
+  "tegrastats": {
+   "cpu_mean": 0.5,
+   "cpu_max": 0.5,
+   "rss_mb_max": 1.8,
+   "procs": 1
+  }
+ },
+ "deaths_before_shutdown": [],
+ "log_errors": {
+  "WARN rcl: ROS_LOCALHOST_ONLY is deprecated but still honored if it is enabled# Use ROS_AUTOMATIC_DIS": 12,
+  "WARN rcl: 'localhost_only' is enabled, 'automatic_discovery_range' and 'static_peers' will be ignore": 12,
+  "ERROR python_can_node: Command timeout for left_hip#_joint; explicit enable required": 2,
+  "ERROR python_can_node: Command timeout for right_hip#_joint; explicit enable required": 2,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for left_hip#_joint": 2,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for right_hip#_joint": 2,
+  "WARN mode_manager: Mode manager (DRY RUN: no actions executed), controller policy, status /policy/status": 1,
+  "WARN mode_manager: boot -> disabled: inputs ready": 1,
+  "WARN mode_manager: disabled -> gantry: enabled externally": 1,
+  "WARN mode_manager: gantry -> stand: gantry released": 1,
+  "WARN mode_manager: stand -> walk: velocity command": 1,
+  "ERROR python_can_node: Command timeout for left_thigh_joint; explicit enable required": 1,
+  "ERROR python_can_node: Command timeout for left_knee_joint; explicit enable required": 1,
+  "ERROR python_can_node: Command timeout for left_ankle_joint; explicit enable required": 1,
+  "ERROR python_can_node: Command timeout for right_thigh_joint; explicit enable required": 1,
+  "ERROR python_can_node: Command timeout for right_knee_joint; explicit enable required": 1,
+  "ERROR python_can_node: Command timeout for right_ankle_joint; explicit enable required": 1,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for left_thigh_joint": 1,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for left_knee_joint": 1,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for left_ankle_joint": 1,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for right_thigh_joint": 1,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for right_knee_joint": 1,
+  "ERROR tracking_policy_node: JointState timeout; restart the node to reset": 1,
+  "WARN python_can_node: Rejecting stale or invalid command timestamp for right_ankle_joint": 1,
+  "WARN mode_manager: walk -> damping: controller fault: JointState timeout": 1
+ }
+}

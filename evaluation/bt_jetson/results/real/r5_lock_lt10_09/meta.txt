@@ -1,0 +1,7 @@
+run=r5_lock_lt10_09 wall_s=75 start=2026-12-02T16:06:37-08:00 host=jetson bag=/home/rcli/bt-verify/camera_bag vcan=vcandiff
+args: kick:=true policy_output_lifetime_s:=0.1
+domain=188 rmw=rmw_cyclonedds_cpp
+ 16:06:37 up 4 days, 15:12, 37 users,  load average: 5.41, 5.36, 4.98
+               total        used        free      shared  buff/cache   available
+Mem:            7485        3338        2149          51        2299        4146
+end=2026-12-02T16:07:59-08:00

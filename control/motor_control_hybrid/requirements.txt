@@ -1,0 +1,2 @@
+# Simulation runtime; archived adapters have their own dependency list.
+-r requirements-runtime.txt

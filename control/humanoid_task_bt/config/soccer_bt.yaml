@@ -1,0 +1,31 @@
+task_bt_node:
+  ros__parameters:
+    tick_hz: 20.0
+    base_frame: base_footprint
+    ball_status_timeout_s: 1.0
+    mode_state_timeout_s: 2.0
+    walk_status_timeout_s: 2.0
+    require_mode_manager: false
+    enable_groot2: false
+    groot2_port: 1667
+
+    # Shadow outputs by default so vision_node/track_node keep single-writer safety.
+    cmd_vel_topic: /task_bt/cmd_vel
+    head_yaw_topic: /task_bt/head_yaw_rad
+    mode_request_topic: /mode_manager/request
+    status_topic: /task_bt/state
+    publish_mode_requests: false
+
+    # Five-state soccer parameters
+    kick_enabled: true
+    dribble_enabled: true
+    kick_enter_m: 0.55
+    kick_exit_m: 0.70
+    shoot_range_m: 2.0
+    dribble_enter_m: 0.85
+    dribble_exit_m: 1.05
+    dribble_speed: 0.12
+    chase_max_speed: 0.22
+    search_sweep_s: 2.5
+    search_turn_s: 5.0
+    search_idle_s: 2.0   # then sweep + turn again until the ball is found

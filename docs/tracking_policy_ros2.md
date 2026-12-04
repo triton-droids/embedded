@@ -1,13 +1,16 @@
 # Leg tracking policy on ROS 2 (no SDK)
 
-This integration runs the `humanoid_locomotion_v3` tracking ONNX export at
-**50 Hz (20 ms per control period)**. It reads the existing attitude-sensing
-package's ROS messages and publishes ten target joint angles. The default launch
-consumes an external `/imu/data_raw` publisher (micro-ROS Agent path) and uses zero
-joint-state placeholders. It does not open a serial device unless
-`start_imu_reader:=true` is explicitly set for the legacy JSON firmware.
-See [body micro-ROS firmware](../imu_process/policy_imu/policy_imu_microros/README.md) and
-[deadline contract](control_watchdogs.md#asynchronous-onnx-inference-and-end-to-end-expiry).
+This integration runs the ten-joint tracking ONNX export at **50 Hz**. In this
+simulation-only checkout, MuJoCo supplies `/imu/data_raw` and `/joint_states`.
+Use [humanoid_sim](../simulation/humanoid_sim/README.md) for the complete loop.
+The standalone policy launch still defaults to zero joint-state placeholders;
+select `joint_feedback_mode:=joint_states` when composing a feedback bench.
+
+The original standalone launch arguments remain available, including the
+default-disabled serial-reader switch. Its physical reader package is archived
+and not installed by the simulation build. Serial/MCU setup sections below are
+reference material requiring the original hardware packaging. Command deadlines
+and model semantics remain shared.
 
 ## Current model PD and angle-limit selection
 
@@ -104,7 +107,8 @@ On an upstream timeout the existing C++ watchdog publishes disable messages on
 the isolated bench topic.
 
 External IMU publication is the default; select its topic with `imu_topic:=/your/imu`.
-For legacy JSON firmware set `start_imu_reader:=true`. The Agent and JSON reader
+For legacy JSON firmware without a quaternion, set `start_imu_reader:=true
+orientation_source:=complementary`. The Agent and JSON reader
 must not share a serial device.
 For real joint feedback, set `joint_feedback_mode:=joint_states
 joint_states_topic:=/joint_states`. Every message must contain all ten policy
@@ -115,10 +119,16 @@ zeros. The no-motor default explicitly labels its feedback as `zero`.
 ## Exact model contract
 
 Default model:
-`~/Documents/Github/embedded/humanoid_control/motor_control_hybrid/models/20260914_170827/20260914_170827.onnx`
+`~/Documents/Github/embedded/control/motor_control_hybrid/models/20260914_170827/20260914_170827.onnx`
 
 The inputs are `obs: float32[1,56]` and `time_step: float32[1,1]`. Observation
 normalization is already embedded in the ONNX graph.
+
+`hold_first_frame:=true` freezes the reference index and `time_step` at 0 for a
+balance experiment. Sensor feedback, previous-action history and inference keep
+updating at 50 Hz; the original frame-0 reference velocities are retained. The
+default is `false` (play the walking reference). This is an experimental mode,
+not a separately trained standing controller.
 
 | Observation slice | Meaning | Units |
 | --- | --- | --- |
@@ -142,6 +152,42 @@ so delayed callbacks do not replay an outdated frame. The embedded reference has
 an untrained discontinuity. Long-run measurements after this point assess
 runtime timing, not continued walking-motion tracking.
 
+## Switching models at runtime
+
+`model_path` is the startup model. The `model_paths` list adds more models; it
+is a YAML list launch argument and defaults to `[]`. Every model is loaded,
+validated and warmed up before control starts. Models are named by their ONNX
+file stem:
+
+```bash
+ros2 launch motor_control_hybrid tracking_policy.launch.py \
+  "model_paths:=[/path/to/other/other.onnx]"
+ros2 service call /policy/switch_model motor_control_interfaces/srv/SwitchPolicyModel \
+  "{model_name: other, restart_reference: true}"
+```
+
+A switch only replaces the model used by the next 50 Hz tick. A tick already
+running finishes and publishes on the old model, so no period is skipped. The
+previous-action observation carries over unchanged. `restart_reference: true`
+plays the new model's embedded reference from frame 0. `false` keeps the
+reference clock, so the new export's frames hold or loop as usual. An unknown
+name returns `success: false` and leaves the active model as it was.
+`/policy/status` reports `active_model` and `available_models`.
+
+All models must use the same joint order. With `motor_config_file` set, the
+registry must approve every model's SHA-256 in
+`model_contract.allowed_model_sha256s`. Each model must also match the
+registry's metadata, gains and joint limits. To approve another export without
+changing the contract:
+
+```bash
+python scripts/sync_tracking_motor_config.py --approve-model /path/to/other/other.onnx
+```
+
+This refuses any export whose contract, gains or limits differ, and it resets
+`hardware_verified: false`. A normal `--model` resync keeps existing approvals
+only if the contract is unchanged.
+
 ## IMU, frames, and input faults
 
 The ESP32-S3 JSON format is:
@@ -154,15 +200,20 @@ The existing reader now recognizes these SI keys, rejects missing/non-finite
 samples instead of publishing zeros, and handles the 32-bit microsecond counter
 wrap. Older `acc`/`gyro` JSON and BNO085 CSV parsing are preserved.
 
-The default policy estimator propagates the down vector with gyro measurements
-and corrects it using acceleration when its magnitude is near 1 g. Upright
-gravity is `[0,0,-1]`. This is a six-axis bench estimator; translational
-acceleration can distort its attitude correction. Identity IMU-to-body mounting
-is the bench assumption, not a verified robot installation.
+By default (`orientation_source:=message`) the policy computes projected gravity
+from the IMU message quaternion. Angular velocity remains a separate,
+bias-corrected gyro input; no complementary filter is constructed or run in this
+mode. Upright gravity is `[0,0,-1]`. The hardware and simulation policy launches
+use this default for the fused body IMU and MuJoCo frame quaternion.
+
+For legacy raw-only IMUs, explicitly select `orientation_source:=complementary`.
+This six-axis bench estimator propagates the down vector with gyro measurements
+and corrects it using acceleration near 1 g. Translational acceleration can
+distort that correction. Identity IMU-to-body mounting remains an assumption,
+not a verified robot installation.
 
 Direct-node parameters support a row-major `imu_to_body_rotation` (orthonormal,
-determinant +1), an expected `imu_frame`, and `orientation_source:=message` for
-an external attitude estimator. A message quaternion must be normalized and
+determinant +1) and an expected `imu_frame`. The default message quaternion must be normalized and
 represent world-from-sensor orientation; unavailable orientation (`covariance[0]
 < 0`) is rejected. Gyro and gravity are rotated into the policy's body frame.
 Use the training model's body-axis conventions when calibrating the mounting.
@@ -194,9 +245,9 @@ No guessed mappings or SDK implementation are added by this integration.
 `motor_control_hybrid/config/motors.yaml` now stores the ten joints in the active
 tracking export's order, its Kp/Kd, zero default positions, action scale 0.2,
 50 Hz contract, and simulation joint limits. The launch reads this order for
-fake feedback. On startup the policy checks the registry against the model's
-SHA256 and metadata, including the motor gain entries; configuration drift
-requires resynchronization.
+fake feedback. On startup the policy checks that the model's SHA256 is listed
+in `allowed_model_sha256s`. It also checks the model's metadata, including the
+motor gain entries; configuration drift requires resynchronization.
 
 ```bash
 source rosenv/bin/activate
@@ -230,7 +281,7 @@ Run the configuration/CAN transformation tests without physical CAN I/O:
 source /opt/ros/humble/setup.bash
 source rosenv/bin/activate
 source install/setup.bash
-python -m unittest discover -s humanoid_control/motor_control_hybrid/test \
+python -m unittest discover -s control/motor_control_hybrid/test \
   -p test_motor_configuration.py -v
 ```
 
@@ -301,6 +352,17 @@ samples after CLI discovery.
 Also inspect `inference_ms`, `control_callback_ms`, and `tick_interval_ms` in
 status. `callback_overruns_20ms=0` only means each successful callback's measured
 work took at most 20 ms; it does **not** mean every callback started on time.
+On `Inference result expired`, the ERROR log and `/policy/status.expiry_diagnostic`
+identify the failed check: `control_budget` (20 ms from the input snapshot through
+result validation), `imu_stale`, or `joints_stale` (100 ms input freshness).
+`prepare_ms` includes snapshot preparation and observation construction;
+`inference_ms` measures ONNX; `result_lock_wait_ms` measures elapsed time from
+ONNX completion until reacquiring the state lock, including scheduling delay.
+Source and receipt ages describe the immutable inputs used for the rejected
+result. The roughly six-second reference end does not stop inference; normal
+playback holds its last frame, and `hold_first_frame` holds frame zero.
+No additional per-cycle logs are emitted by these diagnostics.
+
 Check status again after the capture: C++ can keep publishing disable messages
 after policy failure, so its frequency alone cannot validate the policy.
 
@@ -325,9 +387,9 @@ source rosenv/bin/activate
 source install/setup.bash
 python -m pip install 'pytest>=7,<9'
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q \
-  humanoid_control/motor_control_hybrid/test/test_tracking_onnx.py \
-  humanoid_control/motor_control_hybrid/test/test_tracking_node.py \
-  "imu_process/Attitude_Sensing(Depreciated)/src/attitude_sensing_pkg/test/test_imu_read.py"
+  control/motor_control_hybrid/test/test_tracking_onnx.py \
+  control/motor_control_hybrid/test/test_tracking_node.py \
+  "hardware/attitude_sensing_pkg/test/test_imu_read.py"
 ```
 
 These check the actual model observation/action contract, name reordering,

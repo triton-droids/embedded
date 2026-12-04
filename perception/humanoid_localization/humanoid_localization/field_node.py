@@ -1,0 +1,396 @@
+"""field_localizer: global pose on the soccer field from VIO motion and detected field landmarks.
+
+Subscribes
+  /localization/odom                 nav_msgs/Odometry from vio_localizer (motion model; never modified)
+  /isaac_yolo/detections             vision_msgs/Detection2DArray, td-perception classes, network pixels
+  depth_topic, camera_info_topic     aligned depth (uint16 mm or 32FC1 m) and intrinsics, matched by stamp
+  TF base_frame -> camera frame      head kinematics at the image stamp
+  /localization/global_reset         std_msgs/String: own_half | reentry | field | {"x":..,"y":..,"yaw":..}
+                                     | {"dx":..,"dy":..} (test: shift the belief)
+  /initialpose                       geometry_msgs/PoseWithCovarianceStamped (field frame)
+
+Publishes
+  /localization/global_pose          geometry_msgs/PoseWithCovarianceStamped, frame ``field``, base_frame pose
+  /localization/global_status        std_msgs/String JSON, 1 Hz
+  /localization/field_features       geometry_msgs/PoseArray, last projected observations (base_frame)
+  TF field -> world (odom frame of /localization/odom), REP-105 map -> odom style
+
+``/localization/odom`` describes ``odom_child_frame`` (floating_base). Its heading
+and the camera TF's base frame can differ by a fixed yaw (``base_yaw_offset``,
++pi/2 in the football scene where base_link x is the body's +y).
+"""
+from __future__ import annotations
+
+from collections import deque
+import json
+import math
+import time
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import Pose, PoseArray, PoseWithCovarianceStamped, TransformStamped
+from nav_msgs.msg import Odometry
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import String
+from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
+
+from .feature_projection import ProjectionConfig, level_from_base, project, reference_pixel
+from .field_model import LANDMARK_CLASSES, load_field
+from .fusion import quat_to_matrix, rot_z, transform
+from .mcl import FieldMcl, MclConfig, wrap
+
+NETWORK_SIZE = 640
+
+
+def _stamp_ns(stamp) -> int:
+    return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
+
+def network_to_image(cx, cy, bw, bh, width, height, network=NETWORK_SIZE):
+    scale = min(network / width, network / height)
+    pad_x, pad_y = (network - width * scale) / 2.0, (network - height * scale) / 2.0
+    return (cx - pad_x) / scale, (cy - pad_y) / scale, bw / scale, bh / scale
+
+
+def _yaw_quat(yaw):
+    return math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)  # w, x, y, z
+
+
+class FieldLocalizer(Node):
+    def __init__(self):
+        super().__init__('field_localizer')
+        defaults = {
+            'field_config': 'kidsize',
+            'odom_topic': '/localization/odom',
+            'detections_topic': '/isaac_yolo/detections',
+            'depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
+            'camera_info_topic': '/camera/camera/color/camera_info',
+            'field_frame': 'field',
+            'odom_frame': 'world',          # frame of /localization/odom
+            'base_frame': 'base_link',
+            'base_yaw_offset': 0.0,
+            'base_height_m': 0.72,
+            'own_goal_side': -1,          # own goal at -x (-1) or +x (+1)
+            'initial_mode': 'pose',        # pose | own_half | candidates
+            'initial_x': -2.0, 'initial_y': 0.0, 'initial_yaw': 0.0,
+            'initial_sigma_xy': 0.1, 'initial_sigma_yaw': 0.05,
+            'candidates': [0.0],          # flat [x, y, yaw, ...]; empty -> re-entry points
+            'num_particles': 400,
+            'p_outlier': 0.15,
+            'max_range_m': 5.0,
+            'min_score': 0.4,
+            'pitch_sigma_deg': 1.0,
+            'bearing_sigma_deg': 1.5,
+            'use_depth': True,
+            'trust_yaw': True,
+            'max_injection': 0.25,
+            'publish_tf': True,
+            'publish_rate_hz': 20.0,
+            'tf_timeout_s': 0.05,
+            'odom_history_s': 3.0,
+            'odom_gap_s': 0.3,
+            'seed': -1,
+        }
+        for name, value in defaults.items():
+            self.declare_parameter(name, value)
+        p = {name: self.get_parameter(name).value for name in defaults}
+        self.p = p
+        self.field = load_field(str(p['field_config']))
+        self.mcl = FieldMcl(self.field, MclConfig(
+            num_particles=int(p['num_particles']), p_outlier=float(p['p_outlier']),
+            max_range_m=float(p['max_range_m']), trust_yaw=bool(p['trust_yaw']),
+            max_injection=float(p['max_injection']),
+            seed=None if int(p['seed']) < 0 else int(p['seed'])))
+        self.proj = ProjectionConfig(max_range_m=float(p['max_range_m']),
+                                     pitch_sigma_rad=math.radians(float(p['pitch_sigma_deg'])),
+                                     bearing_sigma_rad=math.radians(float(p['bearing_sigma_deg'])),
+                                     use_depth=bool(p['use_depth']))
+        self.side = -1.0 if int(p['own_goal_side']) < 0 else 1.0
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.tf_pub = TransformBroadcaster(self) if p['publish_tf'] else None
+        self.pose_pub = self.create_publisher(PoseWithCovarianceStamped, '/localization/global_pose', 2)
+        self.status_pub = self.create_publisher(String, '/localization/global_status', 2)
+        self.features_pub = self.create_publisher(PoseArray, '/localization/field_features', 2)
+        self.create_subscription(Odometry, p['odom_topic'], self._on_odom, qos_profile_sensor_data)
+        from vision_msgs.msg import Detection2DArray
+        self.create_subscription(Detection2DArray, p['detections_topic'], self._on_detections, 10)
+        best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(Image, p['depth_topic'], self._on_depth, best_effort)
+        self.create_subscription(CameraInfo, p['camera_info_topic'], self._on_info, best_effort)
+        self.create_subscription(String, '/localization/global_reset', self._on_reset, 2)
+        self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self._on_initialpose, 2)
+        self.create_timer(1.0 / float(p['publish_rate_hz']), self._publish)
+        self.create_timer(1.0, self._publish_status)
+        self.odom = deque()          # (stamp_s, x, y, base_yaw, attitude 3x3 of base_frame)
+        self.depth = {}              # stamp_ns -> (depth metres array)
+        self.info = None
+        self.counts = {c: 0 for c in LANDMARK_CLASSES}
+        self.counts_window = {c: 0 for c in LANDMARK_CLASSES}
+        self.dropped = {'no_tf': 0, 'no_odom': 0, 'no_info': 0, 'projection': 0, 'score': 0}
+        self.updates = 0
+        self.update_ms = deque(maxlen=50)
+        self.last_feature_stamp = None
+        self._last_update_s = None
+        self.last_stamp = None
+        self._reset(str(p['initial_mode']))
+
+    # -- initialization ------------------------------------------------------
+    def _reentry_poses(self):
+        hl, hw = self.field.half_length, self.field.half_width
+        poses = []
+        for x in (0.25, 0.5, 0.75):        # along the own-half touch lines, facing into the field
+            for sy in (-1.0, 1.0):
+                poses.append((self.side * x * hl, sy * hw, -sy * math.pi / 2, 0.3, math.radians(10)))
+        return poses
+
+    def _own_region(self):
+        hl = self.field.half_length + 0.5
+        return (-hl, 0.3) if self.side < 0 else (-0.3, hl)
+
+    def _reset(self, mode: str, pose=None):
+        p = self.p
+        if mode == 'pose' or pose is not None:
+            x, y, yaw = pose if pose is not None else (p['initial_x'], p['initial_y'], p['initial_yaw'])
+            self.mcl.initialize_pose(float(x), float(y), float(yaw),
+                                     float(p['initial_sigma_xy']), float(p['initial_sigma_yaw']))
+        elif mode == 'candidates':
+            flat = [float(v) for v in p['candidates']]
+            cands = [(flat[i], flat[i + 1], flat[i + 2], 0.3, math.radians(10)) for i in range(0, len(flat) - 2, 3)]
+            self.mcl.initialize_poses(cands or self._reentry_poses(), uniform_fraction=0.2,
+                                      region=self._own_region())
+        elif mode == 'own_half':
+            # Placed somewhere in the own half: half the particles around a kickoff-style placement
+            # (facing the opponent goal, heading +-20 deg), half on the touch-line reentry poses.
+            hl = self.field.half_length
+            yaw = 0.0 if self.side < 0 else math.pi
+            reentry = self._reentry_poses()
+            kickoff = [(self.side * hl / 2, 0.0, yaw, hl / 2, math.radians(20))] * len(reentry)
+            self.mcl.initialize_poses(kickoff + reentry, uniform_fraction=0.2, region=self._own_region())
+        elif mode == 'reentry':
+            self.mcl.initialize_poses(self._reentry_poses(), uniform_fraction=0.1, region=self._own_region())
+        elif mode == 'field':
+            self.mcl.initialize_uniform()
+        else:
+            self.get_logger().error(f'Unknown reset mode {mode!r}')
+            return
+        self.get_logger().info(f'Field localization reset: {mode if pose is None else pose}')
+
+    def _on_reset(self, msg: String):
+        text = msg.data.strip()
+        if text.startswith('{'):
+            d = json.loads(text)
+            if 'dx' in d or 'dy' in d:  # TEST: shift the belief (a kidnap the filter is not told about)
+                self.mcl.shift(d.get('dx', 0.0), d.get('dy', 0.0), d.get('dyaw', 0.0))
+                self.get_logger().warning(f'Field belief shifted by {d} (test)')
+            else:
+                self._reset('pose', (d['x'], d['y'], d.get('yaw', 0.0)))
+        else:
+            self._reset(text)
+
+    def _on_initialpose(self, msg: PoseWithCovarianceStamped):
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        self._reset('pose', (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw))
+
+    # -- motion --------------------------------------------------------------
+    def _on_odom(self, msg: Odometry):
+        q, t = msg.pose.pose.orientation, msg.pose.pose.position
+        try:
+            r = quat_to_matrix((q.w, q.x, q.y, q.z)) @ rot_z(float(self.p['base_yaw_offset']))
+        except ValueError:
+            return
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        yaw = math.atan2(r[1, 0], r[0, 0])
+        if self.odom:
+            s0, x0, y0, yaw0, _ = self.odom[-1]
+            if stamp <= s0:
+                return
+            dx, dy = t.x - x0, t.y - y0
+            c, s = math.cos(yaw0), math.sin(yaw0)
+            gap = stamp - s0
+            self.mcl.predict(c * dx + s * dy, -s * dx + c * dy, float(wrap(yaw - yaw0)),
+                             gap_s=gap if gap > float(self.p['odom_gap_s']) else 0.0)
+        self.odom.append((stamp, t.x, t.y, yaw, r))
+        while self.odom and self.odom[0][0] < stamp - float(self.p['odom_history_s']):
+            self.odom.popleft()
+        self.last_stamp = msg.header.stamp
+
+    def _odom_at(self, stamp_s):
+        if not self.odom:
+            return None
+        best = min(self.odom, key=lambda o: abs(o[0] - stamp_s))
+        return best if abs(best[0] - stamp_s) < 0.1 else None
+
+    # -- camera --------------------------------------------------------------
+    def _on_info(self, msg: CameraInfo):
+        self.info = msg
+
+    def _on_depth(self, msg: Image):
+        if msg.encoding == '16UC1':
+            d = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width).astype(np.float32) * 1e-3
+        elif msg.encoding == '32FC1':
+            d = np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width)
+        else:
+            return
+        self.depth[_stamp_ns(msg.header.stamp)] = d
+        while len(self.depth) > 20:
+            self.depth.pop(next(iter(self.depth)))
+
+    def _on_detections(self, msg):
+        t0 = time.perf_counter()
+        if self.info is None:
+            self.dropped['no_info'] += 1
+            return
+        stamp_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        then, now = self._odom_at(stamp_s), (self.odom[-1] if self.odom else None)
+        if then is None or now is None:
+            self.dropped['no_odom'] += 1
+            return
+        cam_frame = msg.header.frame_id or self.info.header.frame_id
+        try:
+            tf = self.tf_buffer.lookup_transform(self.p['base_frame'], cam_frame, Time.from_msg(msg.header.stamp),
+                                                 timeout=Duration(seconds=float(self.p['tf_timeout_s'])))
+        except TransformException:
+            self.dropped['no_tf'] += 1
+            return
+        rq, tt = tf.transform.rotation, tf.transform.translation
+        base_from_cam = transform(quat_to_matrix((rq.w, rq.x, rq.y, rq.z)), (tt.x, tt.y, tt.z))
+        level = np.eye(4)
+        level[:3, :3] = level_from_base(then[4])
+        level_from_cam = level @ base_from_cam
+        k = np.asarray(self.info.k, dtype=float).reshape(3, 3)
+        w, h = int(self.info.width), int(self.info.height)
+        depth = self.depth.get(_stamp_ns(msg.header.stamp))
+        # Observation at the image stamp -> current base frame (latency compensation).
+        c1, s1 = math.cos(then[3]), math.sin(then[3])
+        c0, s0 = math.cos(now[3]), math.sin(now[3])
+        observations = []
+        for det in msg.detections:
+            if not det.results:
+                continue
+            hyp = det.results[0].hypothesis
+            try:
+                cls = int(hyp.class_id)
+            except ValueError:
+                continue
+            if cls not in LANDMARK_CLASSES:
+                continue
+            if hyp.score < float(self.p['min_score']):
+                self.dropped['score'] += 1
+                continue
+            b = det.bbox
+            cx, cy, bw, bh = network_to_image(b.center.position.x, b.center.position.y, b.size_x, b.size_y, w, h)
+            u, v = reference_pixel(cls, cx, cy, bw, bh)
+            dm = None
+            if depth is not None and depth.shape == (h, w):
+                iu, iv = int(round(min(max(u, 0), w - 1))), int(round(min(max(v - 2, 0), h - 1)))
+                patch = depth[max(iv - 2, 0):iv + 3, max(iu - 2, 0):iu + 3]
+                valid = patch[(patch > 0.1) & np.isfinite(patch)]
+                dm = float(np.median(valid)) if valid.size else None
+            obs = project(cls, u, v, k, level_from_cam, -float(self.p['base_height_m']), depth_m=dm,
+                          image_height=h, box_bottom=cy + bh / 2, score=float(hyp.score), config=self.proj)
+            if obs is None:
+                self.dropped['projection'] += 1
+                continue
+            ox, oy = obs.xy
+            wx, wy = then[1] + c1 * ox - s1 * oy - now[1], then[2] + s1 * ox + c1 * oy - now[2]
+            lx, ly = c0 * wx + s0 * wy, -s0 * wx + c0 * wy
+            obs.range_m, obs.bearing = math.hypot(lx, ly), math.atan2(ly, lx)
+            observations.append(obs)
+            self.counts[cls] += 1
+            self.counts_window[cls] += 1
+        if observations:
+            dt = 1 / 15 if self._last_update_s is None else max(stamp_s - self._last_update_s, 0.0)
+            self._last_update_s = stamp_s
+            self.mcl.update(observations, dt=dt)
+            self.updates += 1
+            self.last_feature_stamp = msg.header.stamp
+            self.update_ms.append((time.perf_counter() - t0) * 1e3)
+            self._publish_features(msg.header.stamp, observations)
+
+    def _publish_features(self, stamp, observations):
+        out = PoseArray()
+        out.header.stamp = stamp
+        out.header.frame_id = self.p['base_frame']
+        for o in observations:
+            pose = Pose()
+            pose.position.x, pose.position.y = map(float, o.xy)
+            pose.position.z = float(o.cls)  # class id, for debugging views
+            pose.orientation.w = 1.0
+            out.poses.append(pose)
+        self.features_pub.publish(out)
+
+    # -- output --------------------------------------------------------------
+    def _publish(self):
+        if not self.odom or self.last_stamp is None:
+            return
+        est = self.mcl.estimate()
+        self.estimate = est
+        x, y, yaw = (float(v) for v in est.pose)
+        msg = PoseWithCovarianceStamped()
+        msg.header.stamp = self.last_stamp
+        msg.header.frame_id = self.p['field_frame']
+        msg.pose.pose.position.x, msg.pose.pose.position.y = x, y
+        o = msg.pose.pose.orientation
+        o.w, o.x, o.y, o.z = _yaw_quat(yaw)
+        cov = np.zeros((6, 6))
+        cov[0, 0], cov[0, 1], cov[1, 0], cov[1, 1] = est.covariance[0, 0], est.covariance[0, 1], est.covariance[1, 0], est.covariance[1, 1]
+        cov[0, 5] = cov[5, 0] = est.covariance[0, 2]
+        cov[1, 5] = cov[5, 1] = est.covariance[1, 2]
+        cov[5, 5] = est.covariance[2, 2]
+        cov[2, 2] = cov[3, 3] = cov[4, 4] = 1e6  # z, roll, pitch: not estimated here
+        msg.pose.covariance = [float(v) for v in cov.reshape(-1)]
+        self.pose_pub.publish(msg)
+        if self.tf_pub is not None:
+            # field -> odom-world: T_field_base * inv(T_world_base); planar, base_frame heading.
+            _, ox, oy, oyaw, _ = self.odom[-1]
+            dyaw = yaw - oyaw
+            c, s = math.cos(dyaw), math.sin(dyaw)
+            tf = TransformStamped()
+            tf.header.stamp = self.last_stamp
+            tf.header.frame_id = self.p['field_frame']
+            tf.child_frame_id = self.p['odom_frame']
+            tf.transform.translation.x = x - (c * ox - s * oy)
+            tf.transform.translation.y = y - (s * ox + c * oy)
+            r = tf.transform.rotation
+            r.w, r.x, r.y, r.z = _yaw_quat(dyaw)
+            self.tf_pub.sendTransform(tf)
+
+    def _publish_status(self):
+        est = getattr(self, 'estimate', None) or self.mcl.estimate()
+        now = self.get_clock().now()
+        age = (None if self.last_feature_stamp is None
+               else round((now - Time.from_msg(self.last_feature_stamp)).nanoseconds * 1e-9, 2))
+        status = {
+            'status': est.status,
+            'pose': [round(float(v), 3) for v in est.pose],
+            'sigma_xy': round(float(math.sqrt(max(est.covariance[0, 0], est.covariance[1, 1]))), 3),
+            'sigma_yaw_deg': round(math.degrees(math.sqrt(est.covariance[2, 2])), 2),
+            'cluster_mass': round(est.cluster_mass, 3), 'mirror_mass': round(est.mirror_mass, 3),
+            'ess': round(est.ess, 1), 'match_rate': round(self.mcl.match_rate, 3),
+            'injected': self.mcl.injected, 'updates': self.updates,
+            'last_feature_age_s': age,
+            'features_last_s': {str(c): n for c, n in self.counts_window.items() if n},
+            'features_total': {str(c): n for c, n in self.counts.items() if n},
+            'dropped': self.dropped,
+            'update_ms_p50': round(float(np.median(self.update_ms)), 2) if self.update_ms else None,
+        }
+        self.counts_window = {c: 0 for c in LANDMARK_CLASSES}
+        self.status_pub.publish(String(data=json.dumps(status)))
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = FieldLocalizer()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()

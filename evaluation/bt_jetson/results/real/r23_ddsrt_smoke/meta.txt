@@ -1,0 +1,7 @@
+run=r23_ddsrt_smoke wall_s=75 start=2026-12-03T09:21:42-08:00 host=jetson bag=/home/rcli/bt-verify/camera_bag vcan=vcandiff
+args: kick:=true
+domain=188 rmw=rmw_cyclonedds_cpp
+ 09:21:42 up 5 days,  8:27, 64 users,  load average: 0.53, 0.55, 0.50
+               total        used        free      shared  buff/cache   available
+Mem:            7485        3405        1070          51        3197        4080
+end=2026-12-03T09:23:02-08:00

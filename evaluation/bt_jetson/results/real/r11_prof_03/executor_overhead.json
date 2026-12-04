@@ -1,0 +1,89 @@
+[
+ {
+  "variant": "mm_single",
+  "wall_s": 30.0,
+  "cpu_pct_of_core": 38.7,
+  "callbacks_per_s": 308.6,
+  "messages_per_s": 253.6,
+  "cpu_us_per_callback": 1253.1,
+  "rates": {
+   "/imu/data_raw": 199.6,
+   "/safety/estop": 0.0,
+   "/safety/status": 1.0,
+   "/joint_states": 50.0,
+   "/policy/status": 1.0,
+   "/sim/status": 2.0,
+   "/safety/fall_warning": 0.0,
+   "/cmd_vel": 0.0,
+   "/localization/status": 0.0,
+   "/mode_manager/request": 0.0,
+   "timer_50hz": 50.0,
+   "timer_5hz": 5.0
+  }
+ },
+ {
+  "variant": "mm_events",
+  "wall_s": 30.0,
+  "cpu_pct_of_core": 10.3,
+  "callbacks_per_s": 308.6,
+  "messages_per_s": 253.6,
+  "cpu_us_per_callback": 334.5,
+  "rates": {
+   "/imu/data_raw": 199.6,
+   "/safety/estop": 0.0,
+   "/safety/status": 1.0,
+   "/joint_states": 50.0,
+   "/policy/status": 1.0,
+   "/sim/status": 2.0,
+   "/safety/fall_warning": 0.0,
+   "/cmd_vel": 0.0,
+   "/localization/status": 0.0,
+   "/mode_manager/request": 0.0,
+   "timer_50hz": 50.0,
+   "timer_5hz": 5.0
+  }
+ },
+ {
+  "variant": "imu_single",
+  "wall_s": 30.0,
+  "cpu_pct_of_core": 20.5,
+  "callbacks_per_s": 199.8,
+  "messages_per_s": 199.8,
+  "cpu_us_per_callback": 1024.7,
+  "rates": {
+   "/imu/data_raw": 199.8
+  }
+ },
+ {
+  "variant": "imu_events",
+  "wall_s": 30.0,
+  "cpu_pct_of_core": 8.5,
+  "callbacks_per_s": 199.7,
+  "messages_per_s": 199.7,
+  "cpu_us_per_callback": 424.5,
+  "rates": {
+   "/imu/data_raw": 199.7
+  }
+ },
+ {
+  "variant": "quiet_single",
+  "wall_s": 30.0,
+  "cpu_pct_of_core": 15.8,
+  "callbacks_per_s": 109.0,
+  "messages_per_s": 54.0,
+  "cpu_us_per_callback": 1448.4,
+  "rates": {
+   "/safety/estop": 0.0,
+   "/safety/status": 1.0,
+   "/joint_states": 50.0,
+   "/policy/status": 1.0,
+   "/sim/status": 2.0,
+   "/safety/fall_warning": 0.0,
+   "/cmd_vel": 0.0,
+   "/localization/status": 0.0,
+   "/mode_manager/request": 0.0,
+   "timer_50hz": 50.0,
+   "timer_5hz": 5.0
+  }
+ }
+]

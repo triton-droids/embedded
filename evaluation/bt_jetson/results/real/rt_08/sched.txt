@@ -1,0 +1,16 @@
+/home/rcli/Github/Humanoid_ros2_hw/embedded/rosenv/bin/python /home/rcli/bt-verify/sim/eva -> pid 1846107's current scheduling policy: SCHED_FIFO pid 1846107's current scheduling priority: 35 
+/usr/bin/python3 /opt/ros/jazzy/bin/ros2 run motor_control_hybrid robstride_can_node --ros -> pid 1846108's current scheduling policy: SCHED_OTHER pid 1846108's current scheduling priority: 0 
+/home/rcli/bt-verify/realport/install/motor_control_hybrid/lib/motor_control_hybrid/robstr -> pid 1846163's current scheduling policy: SCHED_OTHER pid 1846163's current scheduling priority: 0 
+/home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/cpp_control -> pid 1846240's current scheduling policy: SCHED_FIFO pid 1846240's current scheduling priority: 25 
+python3 /home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/tra -> pid 1846241's current scheduling policy: SCHED_FIFO pid 1846241's current scheduling priority: 30 
+bash -c for i in $(seq 116); do grep -q ALLDONE ~/bt-verify/rt.out && break; sleep 5; done
+import sys,json
+rows=[json.loads(l[8:]) for l in sys.stdin]
+c=$c
+for r in rows:
+    if abs(r[\"t\"]-c)<4: print(\"  \",round(r[\"t\"]-c,1), r[\"n_rx\"], r[\"n_tx\"], r[\"
+"; python3 -c "
+import json; s=json.load(open(\"$t/summary.json\")); ps=s[\"policy_status\"]
+for r in ps:
+    if r[1]!=\"running\" or r[0]>0: pass
+print([r for r in ps if r[1]==\"fault\"][:1]); print(ps[-1])"; cat $t/sched.txt | cut -c10 -> pid 1848253's current scheduling policy: SCHED_OTHER pid 1848253's current scheduling priority: 0 

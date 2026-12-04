@@ -1,0 +1,6 @@
+bash -c for i in $(seq 116); do grep -q ALLDONE ~/bt-verify/rt.out && break; sleep 5; done -> pid 1830645's current scheduling policy: SCHED_OTHER pid 1830645's current scheduling priority: 0 
+/home/rcli/Github/Humanoid_ros2_hw/embedded/rosenv/bin/python /home/rcli/bt-verify/sim/eva -> pid 1830842's current scheduling policy: SCHED_FIFO pid 1830842's current scheduling priority: 35 
+/usr/bin/python3 /opt/ros/jazzy/bin/ros2 run motor_control_hybrid robstride_can_node --ros -> pid 1830843's current scheduling policy: SCHED_OTHER pid 1830843's current scheduling priority: 0 
+/home/rcli/bt-verify/realport/install/motor_control_hybrid/lib/motor_control_hybrid/robstr -> pid 1830898's current scheduling policy: SCHED_OTHER pid 1830898's current scheduling priority: 0 
+/home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/cpp_control -> pid 1830973's current scheduling policy: SCHED_FIFO pid 1830973's current scheduling priority: 25 
+python3 /home/rcli/bt-verify/sim/install/motor_control_hybrid/lib/motor_control_hybrid/tra -> pid 1830974's current scheduling policy: SCHED_FIFO pid 1830974's current scheduling priority: 30 

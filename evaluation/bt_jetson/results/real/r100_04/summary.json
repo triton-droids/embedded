@@ -1,0 +1,3156 @@
+{
+ "wall_s": 75.0,
+ "ros_clock_s": 74.0,
+ "sim": {
+  "sim_time_s": [
+   null,
+   null
+  ],
+  "rtf_median": null,
+  "rtf_min": null,
+  "physics_overruns": null,
+  "faults": {}
+ },
+ "base": null,
+ "bt": {
+  "state_share": {
+   "safety": 0.405,
+   "kick": 0.346,
+   "dribble": 0.191,
+   "search": 0.036,
+   "chase": 0.022
+  },
+  "ball_state_share": {
+   "coasting": 0.895,
+   "lost": 0.104,
+   "tentative": 0.001
+  },
+  "tick_us": {
+   "median": 188.646,
+   "p99": 1741.306,
+   "max": 4467.093
+  },
+  "cmd_nonzero_share": 0.56,
+  "kick_requests_msgs": 0,
+  "kick_block": {
+   "kick:window_x": 516,
+   "dribble:outside_kick_zone": 175,
+   "dribble:ball_moving": 110,
+   "search:ball_not_tracked": 53,
+   "chase:outside_kick_zone": 29,
+   "chase:ball_moving": 4
+  },
+  "transitions_count": 12,
+  "transitions": [
+   [
+    0.46,
+    "search",
+    "SweepHeadLastKnown",
+    "stand",
+    "lost"
+   ],
+   [
+    3.01,
+    "search",
+    "TurnInPlaceSearch",
+    "stand",
+    "lost"
+   ],
+   [
+    3.1,
+    "safety",
+    "HaltAndClearMemory",
+    "boot",
+    "lost"
+   ],
+   [
+    6.45,
+    "chase",
+    "WalkTowardBall",
+    "stand",
+    "coasting"
+   ],
+   [
+    8.1,
+    "dribble",
+    "DribblePush",
+    "walk",
+    "coasting"
+   ],
+   [
+    21.8,
+    "kick",
+    "SlowLineUpApproach",
+    "walk",
+    "coasting"
+   ],
+   [
+    27.95,
+    "dribble",
+    "DribblePush",
+    "walk",
+    "coasting"
+   ],
+   [
+    28.15,
+    "kick",
+    "TurnToLineUpFoot",
+    "walk",
+    "coasting"
+   ],
+   [
+    29.0,
+    "kick",
+    "SlowLineUpApproach",
+    "walk",
+    "coasting"
+   ],
+   [
+    47.3,
+    "dribble",
+    "DribblePush",
+    "walk",
+    "coasting"
+   ],
+   [
+    47.65,
+    "kick",
+    "TurnToLineUpFoot",
+    "walk",
+    "coasting"
+   ],
+   [
+    48.15,
+    "safety",
+    "HaltAndClearMemory",
+    "damping",
+    "coasting"
+   ]
+  ]
+ },
+ "walk": {
+  "keys": [],
+  "kicks": 0,
+  "faults": {},
+  "states": {},
+  "standing": {},
+  "tilt_rad": {
+   "median": null,
+   "max": null
+  },
+  "com_z_m": {
+   "median": null,
+   "min": null
+  }
+ },
+ "mode": {
+  "seen": {
+   "boot/unknown": 6,
+   "disabled/unknown": 12,
+   "gantry/unknown": 1,
+   "stand/unknown": 1,
+   "walk/unknown": 210,
+   "damping/unknown": 6,
+   "fault/unknown": 130
+  },
+  "transitions": [
+   [
+    2.65,
+    "estop=False"
+   ],
+   [
+    3.07,
+    "boot/unknown"
+   ],
+   [
+    4.13,
+    "disabled/unknown"
+   ],
+   [
+    6.4,
+    "gantry/unknown"
+   ],
+   [
+    6.42,
+    "stand/unknown"
+   ],
+   [
+    6.46,
+    "walk/unknown"
+   ],
+   [
+    48.14,
+    "damping/unknown"
+   ],
+   [
+    49.15,
+    "fault/unknown"
+   ]
+  ]
+ },
+ "safety": {
+  "worst_level": "OK",
+  "estop_true_msgs": 0,
+  "non_ok": {}
+ },
+ "ball_world_model": {
+  "none": 3,
+  "tentative": 1,
+  "coasting": 1336,
+  "lost": 81
+ },
+ "ball_chase_state": {
+  "none": 3,
+  "tentative": 1,
+  "tracking": 1306,
+  "coasting": 30,
+  "lost": 81
+ },
+ "motor_command_modes": {},
+ "joints": null,
+ "rates": {
+  "/ball_chase/status": {
+   "msgs": 1421,
+   "wall_hz": 18.94,
+   "ros_hz": 19.2,
+   "max_gap_wall_s": 0.188
+  },
+  "/mode_manager/state": {
+   "msgs": 366,
+   "wall_hz": 4.88,
+   "ros_hz": 4.94,
+   "max_gap_wall_s": 0.314
+  },
+  "/policy/status": {
+   "msgs": 71,
+   "wall_hz": 0.95,
+   "ros_hz": 0.96,
+   "max_gap_wall_s": 1.076
+  },
+  "/safety/estop": {
+   "msgs": 1,
+   "wall_hz": 0.01,
+   "ros_hz": 0.01,
+   "max_gap_wall_s": null
+  },
+  "/safety/status": {
+   "msgs": 73,
+   "wall_hz": 0.97,
+   "ros_hz": 0.99,
+   "max_gap_wall_s": 1.014
+  },
+  "/sim/status": {
+   "msgs": 138,
+   "wall_hz": 1.84,
+   "ros_hz": 1.86,
+   "max_gap_wall_s": 0.508
+  },
+  "/task_bt/state": {
+   "msgs": 1492,
+   "wall_hz": 19.89,
+   "ros_hz": 20.16,
+   "max_gap_wall_s": 0.192
+  },
+  "/task_bt/tree_snapshot": {
+   "msgs": 1492,
+   "wall_hz": 19.89,
+   "ros_hz": 20.16,
+   "max_gap_wall_s": 0.191
+  }
+ },
+ "policy_status": [
+  [
+   4.12,
+   "calibrating",
+   null,
+   0,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   5.12,
+   "calibrating",
+   null,
+   0,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   6.12,
+   "running",
+   null,
+   49,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   7.12,
+   "running",
+   null,
+   98,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   8.11,
+   "running",
+   null,
+   147,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   9.11,
+   "running",
+   null,
+   197,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   10.12,
+   "running",
+   null,
+   247,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   11.11,
+   "running",
+   null,
+   296,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   12.11,
+   "running",
+   null,
+   344,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   13.12,
+   "running",
+   null,
+   394,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   14.12,
+   "running",
+   null,
+   444,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   15.11,
+   "running",
+   null,
+   494,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   16.11,
+   "running",
+   null,
+   542,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   17.11,
+   "running",
+   null,
+   592,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   18.11,
+   "running",
+   null,
+   642,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   19.12,
+   "running",
+   null,
+   691,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   20.11,
+   "running",
+   null,
+   741,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   21.11,
+   "running",
+   null,
+   790,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   22.12,
+   "running",
+   null,
+   840,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   23.12,
+   "running",
+   null,
+   890,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   24.12,
+   "running",
+   null,
+   940,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   25.12,
+   "running",
+   null,
+   989,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   26.12,
+   "running",
+   null,
+   1039,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   27.12,
+   "running",
+   null,
+   1084,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   28.12,
+   "running",
+   null,
+   1134,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   29.12,
+   "running",
+   null,
+   1184,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   30.12,
+   "running",
+   null,
+   1234,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   31.12,
+   "running",
+   null,
+   1284,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   32.12,
+   "running",
+   null,
+   1333,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   33.12,
+   "running",
+   null,
+   1382,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   34.11,
+   "running",
+   null,
+   1431,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   35.11,
+   "running",
+   null,
+   1481,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   36.11,
+   "running",
+   null,
+   1531,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   37.11,
+   "running",
+   null,
+   1579,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   38.19,
+   "running",
+   null,
+   1628,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   39.12,
+   "running",
+   null,
+   1676,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   40.12,
+   "running",
+   null,
+   1726,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   41.11,
+   "running",
+   null,
+   1774,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   42.12,
+   "running",
+   null,
+   1822,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   43.13,
+   "running",
+   null,
+   1872,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   44.12,
+   "running",
+   null,
+   1922,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   45.12,
+   "running",
+   null,
+   1972,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   46.12,
+   "running",
+   null,
+   2021,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   47.12,
+   "running",
+   null,
+   2071,
+   0.02,
+   0.02,
+   null
+  ],
+  [
+   48.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   49.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   50.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   51.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   52.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   53.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   54.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   55.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   56.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   57.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   58.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   59.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   60.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   61.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   62.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   63.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   64.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   65.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   66.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   67.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   68.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   69.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   70.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   71.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   72.11,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   73.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ],
+  [
+   74.12,
+   "fault",
+   "Inference result expired",
+   2084,
+   0.02,
+   0.02,
+   {
+    "causes": [
+     "control_budget"
+    ],
+    "elapsed_ms": 26.584317965898663,
+    "prepare_ms": 0.1465009991079569,
+    "inference_ms": 24.813122989144176,
+    "result_lock_wait_ms": 1.619638002011925,
+    "budget_ms": 20.0,
+    "input_timeout_ms": 100.0,
+    "imu_source_age_ms": 35.4914665222168,
+    "imu_receipt_age_ms": 31.743307947181165,
+    "joint_source_age_ms": 34.71207618713379,
+    "joint_receipt_age_ms": 27.746692998334765,
+    "reference_frame": 241,
+    "hold_first_frame": false
+   }
+  ]
+ ],
+ "rates_window": {
+  "start_wall_s": 37.5,
+  "length_s": 20.0,
+  "note": "subscribed only in this window; first second dropped",
+  "topics": {
+   "/joint_states": {
+    "wall_hz": 99.41,
+    "max_gap_wall_s": 0.03
+   },
+   "/motor_commands": {
+    "wall_hz": 93.3,
+    "max_gap_wall_s": 0.218
+   },
+   "/imu/data_raw": {
+    "wall_hz": 194.73,
+    "max_gap_wall_s": 0.02
+   },
+   "/sim/ground_truth/odom": {
+    "wall_hz": 0.0,
+    "max_gap_wall_s": null
+   },
+   "/camera/camera/color/image_raw": {
+    "wall_hz": 21.2,
+    "max_gap_wall_s": 0.052
+   },
+   "/camera/camera/aligned_depth_to_color/image_raw": {
+    "wall_hz": 21.2,
+    "max_gap_wall_s": 0.05
+   }
+  }
+ },
+ "bt_snapshot": {
+  "samples": 149,
+  "reject_reason": {
+   "": 149
+  },
+  "ball_dist_m": {
+   "min": 0.374,
+   "median": 0.482
+  },
+  "ball_to_goal_m": {
+   "min": null,
+   "median": null
+  },
+  "ball_speed": {
+   "median": 0.098,
+   "p10": 0.031
+  },
+  "ball_pos_std": {
+   "median": 0.027,
+   "p10": 0.024
+  },
+  "series": [
+   [
+    0.9,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    1.4,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    1.91,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    2.4,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    2.91,
+    "SweepHeadLastKnown",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    3.4,
+    "HaltAndClearMemory",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    3.9,
+    "HaltAndClearMemory",
+    null,
+    null,
+    0.0,
+    null,
+    ""
+   ],
+   [
+    4.4,
+    "HaltAndClearMemory",
+    [
+     1.016,
+     -0.162
+    ],
+    null,
+    0.11695407952222314,
+    0.0351636554194241,
+    ""
+   ],
+   [
+    4.9,
+    "HaltAndClearMemory",
+    [
+     1.059,
+     -0.053
+    ],
+    null,
+    0.23770051384018792,
+    0.028138377395143226,
+    ""
+   ],
+   [
+    5.41,
+    "HaltAndClearMemory",
+    [
+     1.004,
+     0.118
+    ],
+    null,
+    0.18870663198999846,
+    0.02844691556310006,
+    ""
+   ],
+   [
+    5.9,
+    "HaltAndClearMemory",
+    [
+     0.985,
+     0.086
+    ],
+    null,
+    0.027279699262170158,
+    0.027776237966381085,
+    ""
+   ],
+   [
+    6.4,
+    "HaltAndClearMemory",
+    [
+     0.969,
+     -0.032
+    ],
+    null,
+    0.19146104611870135,
+    0.02882776560691846,
+    ""
+   ],
+   [
+    6.9,
+    "WalkTowardBall",
+    [
+     0.921,
+     -0.062
+    ],
+    null,
+    0.10202841896444587,
+    0.029732645289853844,
+    ""
+   ],
+   [
+    7.4,
+    "WalkTowardBall",
+    [
+     0.902,
+     0.011
+    ],
+    null,
+    0.17324055008023373,
+    0.028001885839772363,
+    ""
+   ],
+   [
+    7.9,
+    "WalkTowardBall",
+    [
+     0.857,
+     0.001
+    ],
+    null,
+    0.10533426808977901,
+    0.02552153185000676,
+    ""
+   ],
+   [
+    8.4,
+    "DribblePush",
+    [
+     0.821,
+     0.045
+    ],
+    null,
+    0.1029634972551938,
+    0.03426783615658624,
+    ""
+   ],
+   [
+    8.9,
+    "DribblePush",
+    [
+     0.792,
+     0.045
+    ],
+    null,
+    0.12013812518384688,
+    0.02736898791263842,
+    ""
+   ],
+   [
+    9.4,
+    "DribblePush",
+    [
+     0.77,
+     0.01
+    ],
+    null,
+    0.04977660532646068,
+    0.031875217085410704,
+    ""
+   ],
+   [
+    9.9,
+    "DribblePush",
+    [
+     0.732,
+     0.236
+    ],
+    null,
+    0.2824148590562818,
+    0.02497374165892615,
+    ""
+   ],
+   [
+    10.41,
+    "DribblePush",
+    [
+     0.694,
+     0.289
+    ],
+    null,
+    0.17467418997821774,
+    0.030966701750267545,
+    ""
+   ],
+   [
+    10.9,
+    "DribblePush",
+    [
+     0.69,
+     0.263
+    ],
+    null,
+    0.11181093570457191,
+    0.029898785616336663,
+    ""
+   ],
+   [
+    11.4,
+    "DribblePush",
+    [
+     0.7,
+     0.214
+    ],
+    null,
+    0.13304691757781778,
+    0.029966038236312855,
+    ""
+   ],
+   [
+    11.9,
+    "DribblePush",
+    [
+     0.761,
+     0.039
+    ],
+    null,
+    0.17850489938165542,
+    0.027474855975111647,
+    ""
+   ],
+   [
+    12.4,
+    "DribblePush",
+    [
+     0.742,
+     0.162
+    ],
+    null,
+    0.1279512841336913,
+    0.024807869617554233,
+    ""
+   ],
+   [
+    12.9,
+    "DribblePush",
+    [
+     0.68,
+     0.343
+    ],
+    null,
+    0.3451727936191367,
+    0.027524826553128812,
+    ""
+   ],
+   [
+    13.4,
+    "DribblePush",
+    [
+     0.727,
+     0.23
+    ],
+    null,
+    0.10909469104974605,
+    0.026836244405555244,
+    ""
+   ],
+   [
+    13.9,
+    "DribblePush",
+    [
+     0.716,
+     0.202
+    ],
+    null,
+    0.13768299954492916,
+    0.02665836144733213,
+    ""
+   ],
+   [
+    14.4,
+    "DribblePush",
+    [
+     0.704,
+     0.18
+    ],
+    null,
+    0.05600501415644823,
+    0.026739678176932465,
+    ""
+   ],
+   [
+    14.91,
+    "DribblePush",
+    [
+     0.663,
+     0.185
+    ],
+    null,
+    0.05153861431929183,
+    0.026849977360240477,
+    ""
+   ],
+   [
+    15.4,
+    "DribblePush",
+    [
+     0.625,
+     0.248
+    ],
+    null,
+    0.10781281126374567,
+    0.02683108832563874,
+    ""
+   ],
+   [
+    15.9,
+    "DribblePush",
+    [
+     0.616,
+     0.222
+    ],
+    null,
+    0.07557864211627877,
+    0.026936689178190226,
+    ""
+   ],
+   [
+    16.41,
+    "DribblePush",
+    [
+     0.677,
+     0.078
+    ],
+    null,
+    0.25471977721399963,
+    0.026748744068799946,
+    ""
+   ],
+   [
+    16.9,
+    "DribblePush",
+    [
+     0.655,
+     0.186
+    ],
+    null,
+    0.11795949720496623,
+    0.027192070055532706,
+    ""
+   ],
+   [
+    17.41,
+    "DribblePush",
+    [
+     0.599,
+     0.232
+    ],
+    null,
+    0.16141984911727095,
+    0.03074643559858186,
+    ""
+   ],
+   [
+    17.9,
+    "DribblePush",
+    [
+     0.608,
+     0.198
+    ],
+    null,
+    0.13887554239102304,
+    0.02733453148495799,
+    ""
+   ],
+   [
+    18.4,
+    "DribblePush",
+    [
+     0.602,
+     0.2
+    ],
+    null,
+    0.031533215229958285,
+    0.026909757961974652,
+    ""
+   ],
+   [
+    18.91,
+    "DribblePush",
+    [
+     0.628,
+     0.094
+    ],
+    null,
+    0.11341656092729524,
+    0.03226796551244158,
+    ""
+   ],
+   [
+    19.4,
+    "DribblePush",
+    [
+     0.58,
+     0.164
+    ],
+    null,
+    0.0844202617690713,
+    0.024455860248158,
+    ""
+   ],
+   [
+    19.91,
+    "DribblePush",
+    [
+     0.585,
+     0.274
+    ],
+    null,
+    0.20307652970697895,
+    0.026522276410181893,
+    ""
+   ],
+   [
+    20.4,
+    "DribblePush",
+    [
+     0.597,
+     0.174
+    ],
+    null,
+    0.11114441196698896,
+    0.026537232665892016,
+    ""
+   ],
+   [
+    20.9,
+    "DribblePush",
+    [
+     0.595,
+     0.17
+    ],
+    null,
+    0.0851055234593988,
+    0.026442612715246998,
+    ""
+   ],
+   [
+    21.4,
+    "DribblePush",
+    [
+     0.571,
+     0.177
+    ],
+    null,
+    0.07721862995964164,
+    0.02450449454650827,
+    ""
+   ],
+   [
+    21.91,
+    "SlowLineUpApproach",
+    [
+     0.528,
+     0.17
+    ],
+    null,
+    0.1002561575538084,
+    0.02438693946667261,
+    ""
+   ],
+   [
+    22.4,
+    "SlowLineUpApproach",
+    [
+     0.521,
+     0.223
+    ],
+    null,
+    0.06866665310612657,
+    0.027302101804739645,
+    ""
+   ],
+   [
+    22.9,
+    "SlowLineUpApproach",
+    [
+     0.502,
+     0.204
+    ],
+    null,
+    0.08182735503107876,
+    0.026465896703543,
+    ""
+   ],
+   [
+    23.4,
+    "SlowLineUpApproach",
+    [
+     0.543,
+     0.086
+    ],
+    null,
+    0.2127457154064438,
+    0.030395416760142707,
+    ""
+   ],
+   [
+    23.9,
+    "SlowLineUpApproach",
+    [
+     0.527,
+     0.176
+    ],
+    null,
+    0.08644378999731657,
+    0.0265692532425046,
+    ""
+   ],
+   [
+    24.4,
+    "SlowLineUpApproach",
+    [
+     0.495,
+     0.207
+    ],
+    null,
+    0.15065128171030753,
+    0.026485781018428703,
+    ""
+   ],
+   [
+    24.9,
+    "SlowLineUpApproach",
+    [
+     0.489,
+     0.182
+    ],
+    null,
+    0.12834250954576065,
+    0.026455432674043967,
+    ""
+   ],
+   [
+    25.4,
+    "SlowLineUpApproach",
+    [
+     0.481,
+     0.183
+    ],
+    null,
+    0.02813766794702614,
+    0.026578429938034318,
+    ""
+   ],
+   [
+    25.9,
+    "SlowLineUpApproach",
+    [
+     0.507,
+     0.095
+    ],
+    null,
+    0.08417948627406296,
+    0.026014294250130958,
+    ""
+   ],
+   [
+    26.41,
+    "SlowLineUpApproach",
+    [
+     0.471,
+     0.155
+    ],
+    null,
+    0.0792340990695321,
+    0.030684443038151352,
+    ""
+   ],
+   [
+    26.9,
+    "SlowLineUpApproach",
+    [
+     0.454,
+     0.226
+    ],
+    null,
+    0.13862213897774436,
+    0.030515552257850995,
+    ""
+   ],
+   [
+    27.41,
+    "SlowLineUpApproach",
+    [
+     0.443,
+     0.164
+    ],
+    null,
+    0.09597179193534362,
+    0.026042979274088298,
+    ""
+   ],
+   [
+    27.9,
+    "SlowLineUpApproach",
+    [
+     0.478,
+     0.059
+    ],
+    null,
+    0.2732936783335417,
+    0.026923536582627784,
+    ""
+   ],
+   [
+    28.41,
+    "TurnToLineUpFoot",
+    [
+     0.523,
+     0.12
+    ],
+    null,
+    0.22017078875579238,
+    0.026192581168583275,
+    ""
+   ],
+   [
+    28.9,
+    "TurnToLineUpFoot",
+    [
+     0.481,
+     0.169
+    ],
+    null,
+    0.19186221526453975,
+    0.024355973682999077,
+    ""
+   ],
+   [
+    29.4,
+    "SlowLineUpApproach",
+    [
+     0.488,
+     0.207
+    ],
+    null,
+    0.06534217423465219,
+    0.028076806583473994,
+    ""
+   ],
+   [
+    29.91,
+    "SlowLineUpApproach",
+    [
+     0.491,
+     0.171
+    ],
+    null,
+    0.05040672960533338,
+    0.02643669956973682,
+    ""
+   ],
+   [
+    30.4,
+    "SlowLineUpApproach",
+    [
+     0.512,
+     0.087
+    ],
+    null,
+    0.18295944540183656,
+    0.026084083589577645,
+    ""
+   ],
+   [
+    30.91,
+    "SlowLineUpApproach",
+    [
+     0.457,
+     0.172
+    ],
+    null,
+    0.14299549072696208,
+    0.031219328689161628,
+    ""
+   ],
+   [
+    31.41,
+    "SlowLineUpApproach",
+    [
+     0.436,
+     0.186
+    ],
+    null,
+    0.08355577733737182,
+    0.02772079122468148,
+    ""
+   ],
+   [
+    31.9,
+    "SlowLineUpApproach",
+    [
+     0.435,
+     0.157
+    ],
+    null,
+    0.13800071292976585,
+    0.025970631435931254,
+    ""
+   ],
+   [
+    32.4,
+    "SlowLineUpApproach",
+    [
+     0.428,
+     0.177
+    ],
+    null,
+    0.010912564866897838,
+    0.02628305827925262,
+    ""
+   ],
+   [
+    32.9,
+    "SlowLineUpApproach",
+    [
+     0.45,
+     0.11
+    ],
+    null,
+    0.012530045305915862,
+    0.02290194000956196,
+    ""
+   ],
+   [
+    33.41,
+    "SlowLineUpApproach",
+    [
+     0.403,
+     0.127
+    ],
+    null,
+    0.08744992666289074,
+    0.02804075660925122,
+    ""
+   ],
+   [
+    33.9,
+    "SlowLineUpApproach",
+    [
+     0.418,
+     0.235
+    ],
+    null,
+    0.18727952880245838,
+    0.026306070812370706,
+    ""
+   ],
+   [
+    34.4,
+    "SlowLineUpApproach",
+    [
+     0.412,
+     0.139
+    ],
+    null,
+    0.11467917275387451,
+    0.0262657300520194,
+    ""
+   ],
+   [
+    34.9,
+    "SlowLineUpApproach",
+    [
+     0.425,
+     0.135
+    ],
+    null,
+    0.09101749269333283,
+    0.026279480568580593,
+    ""
+   ],
+   [
+    35.41,
+    "SlowLineUpApproach",
+    [
+     0.411,
+     0.143
+    ],
+    null,
+    0.09541056965281322,
+    0.030174147960829404,
+    ""
+   ],
+   [
+    35.9,
+    "SlowLineUpApproach",
+    [
+     0.456,
+     0.066
+    ],
+    null,
+    0.11552836873463895,
+    0.02614855969996485,
+    ""
+   ],
+   [
+    36.4,
+    "SlowLineUpApproach",
+    [
+     0.415,
+     0.145
+    ],
+    null,
+    0.12303785975437506,
+    0.030018679609805938,
+    ""
+   ],
+   [
+    36.91,
+    "SlowLineUpApproach",
+    [
+     0.414,
+     0.225
+    ],
+    null,
+    0.23805721273839195,
+    0.02790546723634981,
+    ""
+   ],
+   [
+    37.4,
+    "SlowLineUpApproach",
+    [
+     0.433,
+     0.129
+    ],
+    null,
+    0.15261489565683684,
+    0.02557939291460021,
+    ""
+   ],
+   [
+    37.9,
+    "SlowLineUpApproach",
+    [
+     0.408,
+     0.188
+    ],
+    null,
+    0.048199147618078114,
+    0.025788704528004837,
+    ""
+   ],
+   [
+    38.4,
+    "SlowLineUpApproach",
+    [
+     0.443,
+     0.13
+    ],
+    null,
+    0.013716559293668407,
+    0.026661771235163435,
+    ""
+   ],
+   [
+    38.9,
+    "SlowLineUpApproach",
+    [
+     0.424,
+     0.075
+    ],
+    null,
+    0.12979035670182898,
+    0.02788816425302722,
+    ""
+   ],
+   [
+    39.4,
+    "SlowLineUpApproach",
+    [
+     0.457,
+     0.163
+    ],
+    null,
+    0.12441636516373683,
+    0.03627824378345013,
+    ""
+   ],
+   [
+    39.9,
+    "SlowLineUpApproach",
+    [
+     0.473,
+     0.152
+    ],
+    null,
+    0.16345055074787648,
+    0.024177659836876902,
+    ""
+   ],
+   [
+    40.41,
+    "SlowLineUpApproach",
+    [
+     0.448,
+     0.137
+    ],
+    null,
+    0.09521747114713548,
+    0.029807847551452847,
+    ""
+   ],
+   [
+    40.91,
+    "SlowLineUpApproach",
+    [
+     0.443,
+     0.234
+    ],
+    null,
+    0.17456410924569732,
+    0.037087188912156,
+    ""
+   ],
+   [
+    41.4,
+    "SlowLineUpApproach",
+    [
+     0.445,
+     0.142
+    ],
+    null,
+    0.10406994879032697,
+    0.028910487695513614,
+    ""
+   ],
+   [
+    41.9,
+    "SlowLineUpApproach",
+    [
+     0.432,
+     0.152
+    ],
+    null,
+    0.06512071298928138,
+    0.025727038593418575,
+    ""
+   ],
+   [
+    42.4,
+    "SlowLineUpApproach",
+    [
+     0.424,
+     0.141
+    ],
+    null,
+    0.056101211137173826,
+    0.03308279160994099,
+    ""
+   ],
+   [
+    42.9,
+    "SlowLineUpApproach",
+    [
+     0.443,
+     0.085
+    ],
+    null,
+    0.09550703274592019,
+    0.03246328431653593,
+    ""
+   ],
+   [
+    43.4,
+    "SlowLineUpApproach",
+    [
+     0.42,
+     0.155
+    ],
+    null,
+    0.08204595248955777,
+    0.02636404008826694,
+    ""
+   ],
+   [
+    43.91,
+    "SlowLineUpApproach",
+    [
+     0.402,
+     0.206
+    ],
+    null,
+    0.1856599428965607,
+    0.030784524824676862,
+    ""
+   ],
+   [
+    44.41,
+    "SlowLineUpApproach",
+    [
+     0.416,
+     0.142
+    ],
+    null,
+    0.11558184785956589,
+    0.026014455112154382,
+    ""
+   ],
+   [
+    44.9,
+    "SlowLineUpApproach",
+    [
+     0.391,
+     0.185
+    ],
+    null,
+    0.06485814503817922,
+    0.030225531564040446,
+    ""
+   ],
+   [
+    45.4,
+    "SlowLineUpApproach",
+    [
+     0.423,
+     0.112
+    ],
+    null,
+    0.03837500109439852,
+    0.03089110458814069,
+    ""
+   ],
+   [
+    45.9,
+    "SlowLineUpApproach",
+    [
+     0.353,
+     0.126
+    ],
+    null,
+    0.10540513994361055,
+    0.028214872544486454,
+    ""
+   ],
+   [
+    46.4,
+    "SlowLineUpApproach",
+    [
+     0.393,
+     0.234
+    ],
+    null,
+    0.15168829964270694,
+    0.0280673792467652,
+    ""
+   ],
+   [
+    46.91,
+    "SlowLineUpApproach",
+    [
+     0.376,
+     0.128
+    ],
+    null,
+    0.15771606316130946,
+    0.025923283201262668,
+    ""
+   ],
+   [
+    47.4,
+    "DribblePush",
+    [
+     0.427,
+     0.028
+    ],
+    null,
+    0.3293813293455168,
+    0.03052419834662814,
+    ""
+   ],
+   [
+    47.9,
+    "TurnToLineUpFoot",
+    [
+     0.439,
+     0.101
+    ],
+    null,
+    0.12588001025888665,
+    0.026151659828083956,
+    ""
+   ],
+   [
+    48.4,
+    "HaltAndClearMemory",
+    [
+     0.396,
+     0.114
+    ],
+    null,
+    0.0603835107355617,
+    0.027538323486298068,
+    ""
+   ],
+   [
+    48.9,
+    "HaltAndClearMemory",
+    [
+     0.417,
+     0.177
+    ],
+    null,
+    0.07337956666636358,
+    0.025904182475606226,
+    ""
+   ],
+   [
+    49.4,
+    "HaltAndClearMemory",
+    [
+     0.389,
+     0.184
+    ],
+    null,
+    0.10212519227632447,
+    0.028020540440518986,
+    ""
+   ],
+   [
+    49.9,
+    "HaltAndClearMemory",
+    [
+     0.434,
+     0.094
+    ],
+    null,
+    0.1281649966317279,
+    0.026435798879542224,
+    ""
+   ],
+   [
+    50.4,
+    "HaltAndClearMemory",
+    [
+     0.396,
+     0.131
+    ],
+    null,
+    0.0425250567441146,
+    0.025997472312842208,
+    ""
+   ],
+   [
+    50.9,
+    "HaltAndClearMemory",
+    [
+     0.433,
+     0.135
+    ],
+    null,
+    0.12571168839934527,
+    0.022606625764726187,
+    ""
+   ],
+   [
+    51.4,
+    "HaltAndClearMemory",
+    [
+     0.404,
+     0.12
+    ],
+    null,
+    0.0514286450622616,
+    0.02596393229785055,
+    ""
+   ],
+   [
+    51.9,
+    "HaltAndClearMemory",
+    [
+     0.424,
+     0.261
+    ],
+    null,
+    0.14742652044659688,
+    0.026186308271785613,
+    ""
+   ],
+   [
+    52.4,
+    "HaltAndClearMemory",
+    [
+     0.426,
+     0.174
+    ],
+    null,
+    0.027592135781926486,
+    0.027711971457633603,
+    ""
+   ],
+   [
+    52.9,
+    "HaltAndClearMemory",
+    [
+     0.39,
+     0.207
+    ],
+    null,
+    0.0652803791592871,
+    0.0926324431008431,
+    ""
+   ],
+   [
+    53.4,
+    "HaltAndClearMemory",
+    [
+     0.364,
+     0.226
+    ],
+    null,
+    0.06335346756997645,
+    0.21872148986446374,
+    ""
+   ],
+   [
+    53.9,
+    "HaltAndClearMemory",
+    [
+     0.339,
+     0.244
+    ],
+    null,
+    0.061482985856489696,
+    0.3770378739828906,
+    ""
+   ],
+   [
+    54.4,
+    "HaltAndClearMemory",
+    [
+     0.315,
+     0.262
+    ],
+    null,
+    0.05966886619146292,
+    0.5617560773326976,
+    ""
+   ],
+   [
+    54.9,
+    "HaltAndClearMemory",
+    [
+     0.291,
+     0.28
+    ],
+    null,
+    0.05790552136419352,
+    0.7699573406291748,
+    ""
+   ],
+   [
+    55.4,
+    "HaltAndClearMemory",
+    [
+     0.268,
+     0.297
+    ],
+    null,
+    0.056190354839829426,
+    0.999603166304262,
+    ""
+   ],
+   [
+    55.9,
+    "HaltAndClearMemory",
+    [
+     0.246,
+     0.313
+    ],
+    null,
+    0.054529371542678874,
+    1.2479608218697322,
+    ""
+   ],
+   [
+    56.4,
+    "HaltAndClearMemory",
+    [
+     0.224,
+     0.329
+    ],
+    null,
+    0.05291535667660093,
+    1.514497006566872,
+    ""
+   ],
+   [
+    56.9,
+    "HaltAndClearMemory",
+    [
+     0.203,
+     0.344
+    ],
+    null,
+    0.0513529282529726,
+    1.7970684407765056,
+    ""
+   ],
+   [
+    57.4,
+    "HaltAndClearMemory",
+    [
+     0.183,
+     0.359
+    ],
+    null,
+    0.04983983323769996,
+    2.094745941360351,
+    ""
+   ],
+   [
+    57.9,
+    "HaltAndClearMemory",
+    [
+     0.165,
+     0.372
+    ],
+    null,
+    0.04850821674818154,
+    2.3771888578646365,
+    ""
+   ],
+   [
+    58.4,
+    "HaltAndClearMemory",
+    [
+     0.144,
+     0.388
+    ],
+    null,
+    0.046937274500443285,
+    2.7363032882220244,
+    ""
+   ],
+   [
+    58.9,
+    "HaltAndClearMemory",
+    [
+     0.429,
+     0.105
+    ],
+    null,
+    0.23306760914046576,
+    0.029691416444788378,
+    ""
+   ],
+   [
+    59.41,
+    "HaltAndClearMemory",
+    [
+     0.387,
+     0.144
+    ],
+    null,
+    0.06750614832462637,
+    0.023995243850151816,
+    ""
+   ],
+   [
+    59.9,
+    "HaltAndClearMemory",
+    [
+     0.391,
+     0.128
+    ],
+    null,
+    0.04489886077399239,
+    0.024195981245533155,
+    ""
+   ],
+   [
+    60.4,
+    "HaltAndClearMemory",
+    [
+     0.411,
+     0.112
+    ],
+    null,
+    0.09487962512839654,
+    0.026212546574275096,
+    ""
+   ],
+   [
+    60.9,
+    "HaltAndClearMemory",
+    [
+     0.444,
+     0.149
+    ],
+    null,
+    0.08827624612832699,
+    0.024186763959534008,
+    ""
+   ],
+   [
+    61.4,
+    "HaltAndClearMemory",
+    [
+     0.461,
+     0.053
+    ],
+    null,
+    0.13542642874745936,
+    0.02631926887803214,
+    ""
+   ],
+   [
+    61.9,
+    "HaltAndClearMemory",
+    [
+     0.435,
+     0.154
+    ],
+    null,
+    0.0894835690329957,
+    0.024041606727742148,
+    ""
+   ],
+   [
+    62.4,
+    "HaltAndClearMemory",
+    [
+     0.418,
+     0.238
+    ],
+    null,
+    0.22717801096923826,
+    0.026382461973204794,
+    ""
+   ],
+   [
+    62.9,
+    "HaltAndClearMemory",
+    [
+     0.456,
+     0.149
+    ],
+    null,
+    0.08604850131022518,
+    0.024194567783480087,
+    ""
+   ],
+   [
+    63.4,
+    "HaltAndClearMemory",
+    [
+     0.421,
+     0.165
+    ],
+    null,
+    0.036912919580419895,
+    0.02627037715755521,
+    ""
+   ],
+   [
+    63.9,
+    "HaltAndClearMemory",
+    [
+     0.453,
+     0.134
+    ],
+    null,
+    0.10120405195013973,
+    0.02593630461272829,
+    ""
+   ],
+   [
+    64.4,
+    "HaltAndClearMemory",
+    [
+     0.388,
+     0.126
+    ],
+    null,
+    0.09030872131437527,
+    0.0264079227908788,
+    ""
+   ],
+   [
+    64.9,
+    "HaltAndClearMemory",
+    [
+     0.402,
+     0.25
+    ],
+    null,
+    0.1498015794395581,
+    0.026282807130324215,
+    ""
+   ],
+   [
+    65.4,
+    "HaltAndClearMemory",
+    [
+     0.418,
+     0.184
+    ],
+    null,
+    0.03334434214130018,
+    0.026026392813774713,
+    ""
+   ],
+   [
+    65.9,
+    "HaltAndClearMemory",
+    [
+     0.436,
+     0.097
+    ],
+    null,
+    0.23920235710481041,
+    0.025984686759024104,
+    ""
+   ],
+   [
+    66.4,
+    "HaltAndClearMemory",
+    [
+     0.418,
+     0.142
+    ],
+    null,
+    0.03074936966982549,
+    0.02623824440332563,
+    ""
+   ],
+   [
+    66.9,
+    "HaltAndClearMemory",
+    [
+     0.4,
+     0.137
+    ],
+    null,
+    0.11473499693365657,
+    0.02411802235851983,
+    ""
+   ],
+   [
+    67.41,
+    "HaltAndClearMemory",
+    [
+     0.404,
+     0.098
+    ],
+    null,
+    0.125267628489076,
+    0.026060285094544274,
+    ""
+   ],
+   [
+    67.9,
+    "HaltAndClearMemory",
+    [
+     0.442,
+     0.165
+    ],
+    null,
+    0.12032885050111611,
+    0.026364620322798005,
+    ""
+   ],
+   [
+    68.4,
+    "HaltAndClearMemory",
+    [
+     0.476,
+     0.086
+    ],
+    null,
+    0.09256990206769973,
+    0.02622821140346563,
+    ""
+   ],
+   [
+    68.9,
+    "HaltAndClearMemory",
+    [
+     0.481,
+     0.139
+    ],
+    null,
+    0.028962698851931225,
+    0.026393608405876488,
+    ""
+   ],
+   [
+    69.4,
+    "HaltAndClearMemory",
+    [
+     0.485,
+     0.172
+    ],
+    null,
+    0.1423895121504618,
+    0.02642445147576991,
+    ""
+   ],
+   [
+    69.9,
+    "HaltAndClearMemory",
+    [
+     0.462,
+     0.186
+    ],
+    null,
+    0.09749936500415257,
+    0.024200516788695132,
+    ""
+   ],
+   [
+    70.4,
+    "HaltAndClearMemory",
+    [
+     0.469,
+     0.206
+    ],
+    null,
+    0.07912015122800567,
+    0.02426905412298337,
+    ""
+   ],
+   [
+    70.9,
+    "HaltAndClearMemory",
+    [
+     0.459,
+     0.163
+    ],
+    null,
+    0.06003098430620984,
+    0.024259903979614715,
+    ""
+   ],
+   [
+    71.4,
+    "HaltAndClearMemory",
+    [
+     0.519,
+     0.006
+    ],
+    null,
+    0.22105678744393106,
+    0.024237736050102893,
+    ""
+   ],
+   [
+    71.9,
+    "HaltAndClearMemory",
+    [
+     0.533,
+     0.118
+    ],
+    null,
+    0.1235249128825184,
+    0.026320798731798496,
+    ""
+   ],
+   [
+    72.4,
+    "HaltAndClearMemory",
+    [
+     0.475,
+     0.194
+    ],
+    null,
+    0.25408224809013824,
+    0.026403302002141308,
+    ""
+   ],
+   [
+    72.9,
+    "HaltAndClearMemory",
+    [
+     0.51,
+     0.128
+    ],
+    null,
+    0.18749256556058627,
+    0.02437512687646527,
+    ""
+   ],
+   [
+    73.4,
+    "HaltAndClearMemory",
+    [
+     0.498,
+     0.175
+    ],
+    null,
+    0.040179842197733615,
+    0.026274909593801944,
+    ""
+   ],
+   [
+    73.9,
+    "HaltAndClearMemory",
+    [
+     0.504,
+     0.116
+    ],
+    null,
+    0.04927711555364063,
+    0.02629329861129194,
+    ""
+   ],
+   [
+    74.4,
+    "HaltAndClearMemory",
+    [
+     0.464,
+     0.159
+    ],
+    null,
+    0.0984407641642733,
+    0.026142618457876524,
+    ""
+   ],
+   [
+    74.91,
+    "HaltAndClearMemory",
+    [
+     0.462,
+     0.232
+    ],
+    null,
+    0.12567418184602838,
+    0.026651498222104213,
+    ""
+   ]
+  ]
+ }
+}

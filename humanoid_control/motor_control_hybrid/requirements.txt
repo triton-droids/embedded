@@ -1,3 +1,0 @@
-# Full legacy runtime; the shared rosenv installer makes torch opt-in.
--r requirements-runtime.txt
-torch

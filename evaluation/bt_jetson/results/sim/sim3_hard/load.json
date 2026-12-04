@@ -1,0 +1,154 @@
+{
+ "run": "results/sim/sim3_hard",
+ "baseline": {
+  "samples": 19,
+  "cpu_avg_pct": 3.8,
+  "cpu_avg_p95": 7.5,
+  "cpu_busiest_core_p95": 17,
+  "ram_mb_mean": 3477.2,
+  "ram_mb_max": 3489,
+  "gpu_pct_mean": 0.0,
+  "gpu_pct_p95": 0,
+  "temp_max_c": 49.5,
+  "power_w_mean": 3.7
+ },
+ "board": {
+  "samples": 605,
+  "cpu_avg_pct": 51.5,
+  "cpu_avg_p95": 56.5,
+  "cpu_busiest_core_p95": 61,
+  "ram_mb_mean": 4535.7,
+  "ram_mb_max": 4587,
+  "gpu_pct_mean": 5.1,
+  "gpu_pct_p95": 42,
+  "temp_max_c": 52.4,
+  "power_w_mean": 6.8
+ },
+ "processes": {
+  "mujoco_sim": {
+   "cpu_mean": 84.5,
+   "cpu_max": 97.5,
+   "rss_mb_max": 767.4,
+   "procs": 1
+  },
+  "walking_controller": {
+   "cpu_mean": 53.3,
+   "cpu_max": 68.5,
+   "rss_mb_max": 226.7,
+   "procs": 1
+  },
+  "mode_manager": {
+   "cpu_mean": 28.2,
+   "cpu_max": 58.0,
+   "rss_mb_max": 63.9,
+   "procs": 1
+  },
+  "ball_chase_vision": {
+   "cpu_mean": 26.2,
+   "cpu_max": 57.6,
+   "rss_mb_max": 930.2,
+   "procs": 1
+  },
+  "safety_node": {
+   "cpu_mean": 18.4,
+   "cpu_max": 54.5,
+   "rss_mb_max": 67.8,
+   "procs": 1
+  },
+  "sim_imu_publisher": {
+   "cpu_mean": 16.5,
+   "cpu_max": 55.7,
+   "rss_mb_max": 161.5,
+   "procs": 1
+  },
+  "system_monitor.py": {
+   "cpu_mean": 14.6,
+   "cpu_max": 55.5,
+   "rss_mb_max": 65.2,
+   "procs": 1
+  },
+  "bt_web_monitor": {
+   "cpu_mean": 11.2,
+   "cpu_max": 49.8,
+   "rss_mb_max": 64.0,
+   "procs": 1
+  },
+  "motor_web_node": {
+   "cpu_mean": 10.1,
+   "cpu_max": 52.0,
+   "rss_mb_max": 67.9,
+   "procs": 1
+  },
+  "safety_diagnostics": {
+   "cpu_mean": 7.7,
+   "cpu_max": 42.0,
+   "rss_mb_max": 59.4,
+   "procs": 1
+  },
+  "cpp_control_node": {
+   "cpu_mean": 7.0,
+   "cpu_max": 8.5,
+   "rss_mb_max": 19.4,
+   "procs": 1
+  },
+  "task_bt_node": {
+   "cpu_mean": 3.4,
+   "cpu_max": 6.5,
+   "rss_mb_max": 23.9,
+   "procs": 1
+  },
+  "ball_chase.launch.py": {
+   "cpu_mean": 2.2,
+   "cpu_max": 42.9,
+   "rss_mb_max": 40.5,
+   "procs": 1
+  },
+  "pitch_tracker": {
+   "cpu_mean": 1.4,
+   "cpu_max": 5.0,
+   "rss_mb_max": 18.1,
+   "procs": 1
+  },
+  "track_node": {
+   "cpu_mean": 1.3,
+   "cpu_max": 5.0,
+   "rss_mb_max": 17.8,
+   "procs": 1
+  },
+  "tegrastats": {
+   "cpu_mean": 0.5,
+   "cpu_max": 1.0,
+   "rss_mb_max": 1.8,
+   "procs": 1
+  },
+  "bash": {
+   "cpu_mean": 0.1,
+   "cpu_max": 0.5,
+   "rss_mb_max": 9.2,
+   "procs": 3
+  }
+ },
+ "deaths_before_shutdown": [],
+ "log_errors": {
+  "WARN ball_chase_vision: Ball chase target invalidated: detection_failed": 78,
+  "WARN rcl: ROS_LOCALHOST_ONLY is deprecated but still honored if it is enabled# Use ROS_AUTOMATIC_DIS": 14,
+  "WARN rcl: 'localhost_only' is enabled, 'automatic_discovery_range' and 'static_peers' will be ignore": 14,
+  "WARN mode_manager: stand -> walk: velocity command": 4,
+  "WARN mode_manager: walk -> stand: no velocity command": 4,
+  "WARN mujoco_sim: Simulation clock on /clock, physics paced at #x real time": 1,
+  "WARN mujoco_sim: MuJoCo # simulation: # actuators, timestep # ms, registry /home/rcli/bt-verify/sim/": 1,
+  "WARN sim_motor_backend: SIMULATED motor backend for # joints; no CAN hardware is used": 1,
+  "WARN sim_camera: Colour image degradation enabled: DegradationSettings(exposure_s=#, defocus_px=#, exp": 1,
+  "WARN mode_manager: Mode manager (DRY RUN: no actions executed), controller walk, status /walk/status": 1,
+  "WARN mode_manager: boot -> disabled: inputs ready": 1,
+  "WARN sim_autostart: Policy started; sent ENABLE for # motors": 1,
+  "WARN sim_autostart: Gantry released": 1,
+  "WARN mode_manager: disabled -> gantry: enabled externally": 1,
+  "WARN mode_manager: gantry -> stand: gantry released": 1,
+  "WARN sim_head_imu: Head IMU: no still window for gyro bias calibration; publishing uncorrected rates": 1,
+  "WARN ball_chase_vision: Ball chase target invalidated: command_publish_failed_restart_required": 1,
+  "ERROR ball_chase_vision: Chase command publication failed; zero request latched: Failed to publish: publisher's con": 1,
+  "ERROR walking_controller: Command publication failed: Failed to publish: publisher's context is invalid, at #/src/rc": 1,
+  "ERROR walking_controller: DISABLE publication failed: Failed to publish: publisher's context is invalid, at #/src/rc": 1
+ }
+}

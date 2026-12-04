@@ -1,0 +1,22 @@
+# Commit only the per-run summaries; node logs, raw load logs and the temporary
+# vcan motor registries stay on the test machine.
+*/*/*
+!*/*/summary.json
+!*/*/load.json
+!*/*/meta.txt
+!*/*/sched.txt
+# Pinning matrix: which CPUs each process ran on.
+!real/r1[6-9]_*/affinity.txt
+!real/r2[0-9]_*/affinity.txt
+# Start-up traces analysed in the report (the rest stay local, ~0.3 MB each).
+!real/r6_trace_09/startup_trace.csv
+!real/r6_trace_14/startup_trace.csv
+!real/r7_fakert_05/startup_trace.csv
+!real/r8_info_03/startup_trace.csv
+!real/r8_info_10/startup_trace.csv
+# Round 7 CPU profile (executor overhead table in the report).
+!real/r11_prof_03/executor_overhead.json
+# Merge verification: safety reset replies before / after the estop polling fix.
+!real/m3_reset_before/reset.log
+!real/m4_reset_after/reset.log
+!real/m7_reset/reset.log

@@ -1,0 +1,15 @@
+# RoboCup Humanoid KidSize field (metres). Check against the current Laws of the Game, Law 1.
+# Field frame: origin at the centre mark, +x towards the opponent goal, z up.
+name: kidsize
+length: 9.0                # touch line
+width: 6.0                 # goal line
+goal_width: 2.6            # between the inner sides of the posts
+goal_post_diameter: 0.10
+goal_area_length: 1.0
+goal_area_width: 3.0
+penalty_area_length: 2.0
+penalty_area_width: 5.0
+penalty_mark_distance: 1.5 # from the goal line
+centre_circle_radius: 0.75
+line_width: 0.05
+border_strip_width: 1.0

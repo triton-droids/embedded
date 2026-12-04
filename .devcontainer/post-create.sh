@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # One-time dev container setup: rosdep, the rosenv venv, and shell sourcing.
-# Set INSTALL_TORCH=1 to also install CPU-only torch for the legacy policy_bridge_node.
 set -eo pipefail
 
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,9 +10,9 @@ source /opt/ros/humble/setup.bash
 sudo apt-get update
 rosdep update
 rosdep install -y -r --ignore-src --rosdistro humble \
-  --from-paths humanoid_control "imu_process/Attitude_Sensing(Depreciated)/src" humanoid_vision \
-  humanoid_arm_description humanoid_leg_description \
-  humanoid_arm_moveit_config humanoid_leg_moveit_config \
+  --from-paths control safety perception \
+  simulation/humanoid_sim \
+  description/humanoid_leg_description \
   || echo "Warning: some rosdep keys failed to install; see above." >&2
 
 # Share dependency resolution, Python ABI checks and activation with native hosts.

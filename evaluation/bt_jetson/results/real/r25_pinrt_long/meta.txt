@@ -1,0 +1,7 @@
+run=r25_pinrt_long wall_s=300 start=2026-12-03T09:50:18-08:00 host=jetson bag=/home/rcli/bt-verify/camera_bag vcan=vcandiff
+args: kick:=true
+domain=188 rmw=rmw_cyclonedds_cpp
+ 09:50:18 up 5 days,  8:56, 62 users,  load average: 3.22, 3.52, 2.75
+               total        used        free      shared  buff/cache   available
+Mem:            7485        3337        1243          51        3085        4147
+end=2026-12-03T09:55:24-08:00

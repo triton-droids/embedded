@@ -1,0 +1,5 @@
+float64 duration_s   # finite, > 0
+float64 kd           # <= 0 uses configured damp_kd parameter
+---
+bool accepted
+string message
