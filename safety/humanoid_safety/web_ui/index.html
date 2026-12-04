@@ -43,6 +43,11 @@
         <div class="action"><button id="zeroButton" class="danger" disabled>Set Zero · review</button><p>Make the current physical position the motor's mechanical zero. This changes the coordinate reference.</p></div>
         <p class="muted">Set Zero requests are submitted to control_core for admission (off unless the core runs with <code>abstract_actions_enabled:=true</code>; real CAN also needs a <code>hardware_verified</code> registry). Home moves to the current coordinate zero (0 rad), without changing encoder zero or enabling motors.</p>
       </section>
+      <section class="panel" aria-labelledby="modeTitle">
+        <div class="panel-head"><h2 id="modeTitle">Mode &amp; gantry release</h2><span class="badge" id="modeBadge">unknown</span></div>
+        <p id="modeStatus" class="backend-status" role="status">Checking /mode_manager/release…</p>
+        <div class="action"><button id="releaseButton" disabled>Release gantry · review</button><p>Call <code>/mode_manager/release</code> once the robot is safely grounded to transition <code>gantry</code> → <code>stand</code> and release the policy clock.</p></div>
+      </section>
       <section class="panel" aria-labelledby="zeroOpTitle">
         <div class="panel-head"><h2 id="zeroOpTitle">Home / Set Zero operation</h2><span class="badge" id="zeroStageBadge">none</span></div>
         <dl class="readings">

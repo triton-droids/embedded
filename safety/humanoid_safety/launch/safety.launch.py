@@ -8,7 +8,6 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
-NO_TIMEOUT_S = 1.0e6  # 'Disabled' freshness limits must stay positive and finite.
 
 
 def node_scoped(context, node, values):
@@ -48,12 +47,6 @@ def mode_nodes(context):
         # check. A separate process removes that queue; inline restores it.
         external = LaunchConfiguration('start_diagnostics').perform(context).lower() == 'true'
         overrides['status_publisher'] = 'external' if external else 'inline'
-        # Simulation-time runs: no freshness trips (IMU, motor feedback, CAN timing
-        # are judged on the host's steady clock, which a slowed simulation lags).
-        no_timeouts = LaunchConfiguration('disable_timeouts').perform(context).lower() == 'true'
-        if no_timeouts:
-            overrides.update(trip_on_imu_timeout=False, imu_timeout_s=NO_TIMEOUT_S,
-                             motor_feedback_timeout_s=NO_TIMEOUT_S, can_timeout_s=NO_TIMEOUT_S)
         # supervisor_prefix (e.g. taskset -c 4,5) puts only the supervisor with
         # the control chain; diagnostics and web views keep the launch-prefix.
         supervisor_prefix = LaunchConfiguration('supervisor_prefix').perform(context) or None
@@ -70,7 +63,7 @@ def mode_nodes(context):
                     'state_topic': LaunchConfiguration('supervisor_state_topic'),
                     'status_topic': LaunchConfiguration('supervisor_status_topic'),
                     'status_reliability': LaunchConfiguration('status_reliability'),
-                    'stale_after_s': NO_TIMEOUT_S if no_timeouts else ParameterValue(
+                    'stale_after_s': ParameterValue(
                         LaunchConfiguration('diagnostics_stale_after_s'), value_type=float),
                 }]))
         if LaunchConfiguration('fall_predictor').perform(context).lower() == 'true':
@@ -95,11 +88,17 @@ def mode_nodes(context):
                           output='screen', ros_arguments=['--log-level', LaunchConfiguration('log_level')],
                           parameters=[parameters]))
     if mode in ('rviz', 'monitor', 'all'):
-        if joint_monitor:
+        # A second JointState source (e.g. /head/joint_states) is merged into the display
+        # topic by its own relay; robot_state_publisher accepts partial messages.
+        extra_source = LaunchConfiguration('display_extra_source_topic').perform(context).strip()
+        joint_monitor = joint_monitor or bool(extra_source)
+        sources = [LaunchConfiguration('display_source_topic')] + ([extra_source] if extra_source else [])
+        for index, source in enumerate(sources if joint_monitor else []):
             nodes.append(Node(package='humanoid_safety', executable='joint_state_monitor_node',
+                name='joint_state_monitor_node' if index == 0 else f'joint_state_monitor_node_{index}',
                 output='screen', ros_arguments=['--log-level', LaunchConfiguration('log_level')],
                 parameters=[{
-                    'source_topic': LaunchConfiguration('display_source_topic'),
+                    'source_topic': source,
                     'output_topic': LaunchConfiguration('display_topic'),
                 }]))
         if LaunchConfiguration('start_display').perform(context).lower() == 'true':
@@ -107,6 +106,8 @@ def mode_nodes(context):
                 PathJoinSubstitution([FindPackageShare('humanoid_leg_description'),
                                       'launch', 'display.launch.py'])),
                 launch_arguments={
+                    **({'model': LaunchConfiguration('display_model')}
+                       if LaunchConfiguration('display_model').perform(context) else {}),
                     'use_joint_state_gui': 'false',
                     'use_rviz': LaunchConfiguration('use_rviz'),
                     'joint_states_topic': LaunchConfiguration(
@@ -138,6 +139,11 @@ def generate_launch_description():
         DeclareLaunchArgument('status_reliability', default_value='reliable',
                              choices=['reliable', 'best_effort']),
         DeclareLaunchArgument('display_topic', default_value='/safety/visualization/joint_states'),
+        DeclareLaunchArgument('display_model', default_value='',
+            description='URDF for the display robot_state_publisher; empty = humanoid_leg_description default'),
+        DeclareLaunchArgument('display_extra_source_topic', default_value='',
+            description='Second JointState source relayed into display_topic (e.g. /head/joint_states); '
+                        'starts the relays even with start_joint_state_monitor:=false'),
         DeclareLaunchArgument('supervisor_prefix', default_value='',
             description='Command prefix for safety_node only (e.g. taskset -c 4,5); empty keeps launch-prefix'),
         DeclareLaunchArgument('host', default_value='127.0.0.1'),
@@ -149,8 +155,6 @@ def generate_launch_description():
         DeclareLaunchArgument('use_rviz', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('fall_detection_enabled', default_value='', choices=['', 'true', 'false'],
                              description='Override YAML fall detection; empty preserves configuration'),
-        DeclareLaunchArgument('disable_timeouts', default_value='false', choices=['true', 'false'],
-                              description='Simulation time: no IMU/feedback/CAN freshness trips'),
         DeclareLaunchArgument('trip_on_imu_timeout', default_value='', choices=['', 'true', 'false'],
                              description='Override YAML IMU timeout trip; empty preserves configuration'),
         DeclareLaunchArgument('fall_predictor', default_value='false', choices=['true', 'false'],

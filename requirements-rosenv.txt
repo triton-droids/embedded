@@ -2,6 +2,6 @@
 # ROS packages and native C++ dependencies remain installed through ROS/rosdep.
 -r control/motor_control_hybrid/requirements-runtime.txt
 -r requirements-policy-onnx.txt
--r simulation/humanoid_sim/requirements.txt
--r simulation/humanoid_ball_chase/requirements.txt
+-r perception/humanoid_ball_chase/requirements.txt
+numpy>=1.26,<2
 pytest>=7,<9

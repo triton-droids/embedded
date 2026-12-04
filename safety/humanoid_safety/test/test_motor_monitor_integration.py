@@ -108,7 +108,8 @@ def test_named_temperature_and_supervisor_death_reach_http():
     assert os.environ.get('ROS_DOMAIN_ID') not in (None, '', '0')
     rclpy.init(args=['--ros-args', '-p', 'port:=0', '-p', 'source_topic:=/issue49/joints',
                     '-p', 'motor_status_topic:=/issue49/telemetry',
-                    '-p', 'supervisor_status_topic:=/issue49/health'])
+                    '-p', 'supervisor_status_topic:=/issue49/health',
+                    '-p', 'supervisor_timeout_s:=0.5'])
     web = MotorWebNode()
     timer = None
     try:

@@ -10,8 +10,7 @@ source /opt/ros/humble/setup.bash
 sudo apt-get update
 rosdep update
 rosdep install -y -r --ignore-src --rosdistro humble \
-  --from-paths control safety perception \
-  simulation/humanoid_sim \
+  --from-paths bringup control safety perception \
   description/humanoid_leg_description \
   || echo "Warning: some rosdep keys failed to install; see above." >&2
 

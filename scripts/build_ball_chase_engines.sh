@@ -8,7 +8,7 @@
 # engine whose record does not match its ONNX.
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-assets="$repo_dir/simulation/humanoid_ball_chase/assets"
+assets="$repo_dir/perception/humanoid_ball_chase/assets"
 trtexec_bin="${TRTEXEC:-/usr/src/tensorrt/bin/trtexec}"
 [[ -x "$trtexec_bin" ]] || { echo "trtexec not found ($trtexec_bin); set TRTEXEC" >&2; exit 1; }
 trt_version="$(/usr/bin/python3 -c 'import tensorrt; print(tensorrt.__version__)')"

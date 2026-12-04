@@ -54,7 +54,7 @@ if [ -n "${KIDNAP:-}" ]; then
   fi
   ( sleep $k_s; "${kcmd[@]}" > $out/kidnap.log 2>&1; date +%s.%N >> $out/kidnap.log ) &
 fi
-[ "${RECORD_S:-0}" != 0 ] && { python3 $R/evaluation/vio_isaac_trials/scripts/record_route.py $RECORD_S $out/record.npz > $out/record.log 2>&1 & }
+[ "${RECORD_S:-0}" != 0 ] && echo "RECORD_S requires simulation record_route.py (available on sim-experimental-cyclonedds)" >&2
 ( sleep 3; for p in $(pgrep -f "[r]oute_driver|[l]ocalization_eval|[r]ecord_route|[m]otor_web_node|[t]opic echo /localization"); do renice -n 19 -p $p >/dev/null; done ) &
 ( sleep 40; top -b -n 2 -d 5 -o %CPU | head -40 > $out/top.txt; free -m > $out/free.txt ) &
 ( while kill -0 $ev1 2>/dev/null || kill -0 $ev2 2>/dev/null; do

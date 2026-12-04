@@ -4,7 +4,7 @@ from concurrent.futures import Future
 from unittest.mock import Mock
 import pytest
 from rclpy.clock import Clock
-from humanoid_safety.motor_web_node import WebActionBridge
+from humanoid_safety.motor_web_node import ModeReleaseBridge, WebActionBridge, make_handler
 from motor_control_interfaces.msg import AbstractCommand, AbstractCommandStatus
 
 
@@ -289,3 +289,51 @@ def test_disable_can_preempt_pending_action_with_offline_feedback_and_estop():
     first.set_result(SimpleNamespace(accepted=True, message='old', status=SimpleNamespace(stage=5)))
     assert bridge.snapshot()['result']['request_id'] == new['request_id'] != old['request_id']
     assert client.call_async.call_args[0][0].command.operation == AbstractCommand.DISABLE
+
+
+def test_mode_release_bridge_requires_released_estop_and_service():
+    client = Mock()
+    client.service_is_ready.return_value = False
+    bridge = ModeReleaseBridge(client)
+    bridge.tick()
+    with pytest.raises(ValueError, match='estop'):
+        bridge.submit(dict(estop=True))
+    with pytest.raises(ValueError, match='estop'):
+        bridge.submit(dict(estop=None))
+    with pytest.raises(ValueError, match='unavailable'):
+        bridge.submit(dict(estop=False))
+    client.call_async.assert_not_called()
+
+
+def test_mode_release_bridge_triggers_service_and_tracks_mode_state():
+    client = Mock()
+    client.service_is_ready.return_value = True
+    fut = Future()
+    client.call_async.return_value = fut
+    bridge = ModeReleaseBridge(client)
+    bridge.on_state(SimpleNamespace(data='{"mode":"gantry","reason":"homed","dry_run":false}'))
+    bridge.tick()
+    snap = bridge.snapshot()
+    assert snap['connected'] is True and snap['mode'] == 'gantry' and snap['dry_run'] is False
+    res = bridge.submit(dict(estop=False))
+    assert res['action'] == 'release' and res['state'] == 'queued'
+    bridge.tick()
+    assert client.call_async.call_count == 1
+    fut.set_result(SimpleNamespace(success=True, message='release queued'))
+    snap = bridge.snapshot()
+    assert snap['busy'] is False
+    assert snap['result']['state'] == 'completed' and snap['result']['message'] == 'release queued'
+
+
+def test_mode_release_bridge_timeout_marks_unknown_and_unblocks():
+    client = Mock()
+    client.service_is_ready.return_value = True
+    client.call_async.return_value = Future()
+    bridge = ModeReleaseBridge(client)
+    bridge.tick()
+    bridge.submit(dict(estop=False))
+    bridge.tick()
+    bridge.deadline = 0
+    bridge.tick()
+    snap = bridge.snapshot()
+    assert snap['busy'] is False and snap['result']['state'] == 'unknown'

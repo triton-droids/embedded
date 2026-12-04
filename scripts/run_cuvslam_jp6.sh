@@ -5,8 +5,7 @@
 #   scripts/run_cuvslam_jp6.sh check
 #   scripts/run_cuvslam_jp6.sh [ROS launch arguments...]   # e.g. imu_fusion:=false
 # The image is not rebuilt here: Dockerfile.cuvslam now targets Isaac ROS 4.6.
-# DDS as scripts/run_cuvslam.sh: localhost only, or the two-host unicast config
-# when DDS_PEER_IP is set (scripts/ball_chase_split.sh).
+# DDS uses the repository local-only CycloneDDS profile by default.
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 image=humanoid_cuvslam:3.2
@@ -29,14 +28,9 @@ if [[ "$mode" == check ]]; then
   echo "JetPack 6 host with $image."
   exit 0
 fi
-config=cyclonedds_sim_humble.xml localhost_only=1 split_env=()
-if [[ -n "${DDS_PEER_IP:-}" ]]; then
-  : "${DDS_LOCAL_IP:?Set DDS_LOCAL_IP with DDS_PEER_IP}"
-  config=cyclonedds_split.xml localhost_only=0
-  split_env=(-e DDS_LOCAL_IP="$DDS_LOCAL_IP" -e DDS_PEER_IP="$DDS_PEER_IP")
-fi
+localhost_only="${ROS_LOCALHOST_ONLY:-1}"
 name="${ISAAC_CONTAINER_NAME:-humanoid_cuvslam}"
-launch="${ISAAC_LAUNCH:-/workspaces/humanoid/perception/humanoid_localization/launch/cuvslam.launch.py}"
+launch="${ISAAC_LAUNCH:-/workspaces/humanoid/perception/humanoid_ball_chase/launch/isaac_yolo.launch.py}"
 cpuset=()
 [[ -n "${ISAAC_CPUSET:-}" ]] && cpuset=(--cpuset-cpus "$ISAAC_CPUSET")
 # Isaac ROS 3.2 needs the host's tegra and VPI libraries mounted.
@@ -46,8 +40,8 @@ exec docker run --rm --name "$name" --runtime nvidia --privileged "${cpuset[@]}"
   -v /usr/lib/aarch64-linux-gnu/tegra:/usr/lib/aarch64-linux-gnu/tegra \
   -v /usr/share/vpi3:/usr/share/vpi3 \
   -v "$repo_dir":/workspaces/humanoid:ro \
-  -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" -e ROS_LOCALHOST_ONLY="$localhost_only" "${split_env[@]}" \
+  -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" -e ROS_LOCALHOST_ONLY="$localhost_only" \
   -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
-  -e CYCLONEDDS_URI="file:///workspaces/humanoid/simulation/humanoid_sim/config/$config" \
+  -e CYCLONEDDS_URI="file:///workspaces/humanoid/config/dds/cyclonedds_local.xml" \
   --entrypoint /bin/bash "$image" -c \
   'source /opt/ros/humble/setup.bash && exec ros2 launch "$@"' bash "$launch" "$@"

@@ -1,9 +1,0 @@
-run=m6_sim_clean wall_s=600 start=2026-12-03T14:52:35-08:00 host=jetson
-args: kick:=true scene:=clean safety_config_file:=/home/rcli/bt-verify/safety_no_jointpos.yaml
-domain=187 rmw=rmw_cyclonedds_cpp
- 14:52:35 up 5 days, 13:58, 63 users,  load average: 0.99, 3.33, 4.19
-               total        used        free      shared  buff/cache   available
-Mem:            7485        3661        1354          51        2679        3824
-shutdown=2026-12-03T15:02:58-08:00
-end=2026-12-03T15:03:04-08:00
-process_died_lines=2

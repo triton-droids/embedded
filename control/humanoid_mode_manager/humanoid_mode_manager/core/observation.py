@@ -30,7 +30,6 @@ class Observation:
     inputs_fresh: bool = False                  # Joints, IMU and the controller status are fresh.
     stale_inputs: tuple = ()                    # Names of the stale inputs, for the fault reason.
     controller: Optional[ControllerStatus] = None
-    base_held: Optional[bool] = None            # /sim/status 'base_held'; None on hardware.
     tilt_rad: Optional[float] = None            # Torso tilt from the body IMU orientation.
     angular_speed: Optional[float] = None       # |gyro|, rad/s.
     fall_warning: bool = False                  # /safety/fall_warning (learned predictor, advisory).
@@ -59,13 +58,6 @@ def parse_controller_status(text: str) -> Optional[ControllerStatus]:
         fault=str(data.get('fault') or ''),
         recovery=recovery if isinstance(recovery, str) and recovery != 'off' else None,
         kick=kick if isinstance(kick, str) and kick else None)
-
-
-def parse_base_held(text: str) -> Optional[bool]:
-    """/sim/status JSON 'base_held'."""
-    data = _load(text)
-    held = None if data is None else data.get('base_held')
-    return held if isinstance(held, bool) else None
 
 
 def parse_localization_status(text: str) -> Optional[dict]:

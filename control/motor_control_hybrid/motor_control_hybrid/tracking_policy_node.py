@@ -49,7 +49,7 @@ class TrackingPolicyNode(Node):
             'motor_config_file': '',
             'imu_topic': '/imu/data_raw', 'joint_states_topic': '/joint_states',
             'joint_feedback_mode': 'zero', 'input_timeout_s': 0.1,
-            # Command lifetime from publication (as walking_controller's output_lifetime_s).
+            # Command lifetime from publication (as cpp_control_node's output_lifetime_s).
             # The header keeps the source stamp, so downstream source-age checks still apply.
             'output_lifetime_s': 0.15,
             # >0: SCHED_FIFO for the executor and inference threads (1-99); 0 keeps the default.
@@ -67,7 +67,7 @@ class TrackingPolicyNode(Node):
             'max_input_skew_s': 0.02, 'max_inference_s': 0.02,
             'orientation_source': 'message',
             'hold_first_frame': False,
-            'reference_end_behavior': 'hold_last_frame', 'wait_for_sim_release': False,
+            'reference_end_behavior': 'hold_last_frame', 'wait_for_release': False,
             'reference_loop_start_frame': 50, 'reference_loop_end_frame': 251,
             'imu_to_body_rotation': [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             # joint_states mode: refuse to start when the first target is further
@@ -170,7 +170,7 @@ class TrackingPolicyNode(Node):
                 0 <= self.loop_start < self.loop_end <= policy.frames for policy in self.policies.values()):
             raise ValueError('Reference loop must fit the exported reference frames of every model')
         self.reference_cycles = 0
-        self.wait_for_sim_release = bool(param('wait_for_sim_release'))
+        self.wait_for_release = bool(param('wait_for_release'))
         self.reference_started = None
         self.filter = GravityEstimator() if self.orientation_source == 'complementary' else None
         self.bias = np.zeros(3)
@@ -212,8 +212,10 @@ class TrackingPolicyNode(Node):
         estop_qos = QoSProfile(depth=2, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                               reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(Bool, '/safety/estop', self.on_estop, estop_qos)
-        if self.wait_for_sim_release:
-            self.create_subscription(String, '/sim/status', self.on_sim_status, 2)
+        mode_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                              reliability=ReliabilityPolicy.RELIABLE)
+        if self.wait_for_release:
+            self.create_subscription(String, '/mode_manager/state', self.on_mode_state, mode_qos)
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
         if self.rt_priority:
             # This thread runs the executor; the worker created below inherits the policy.
@@ -236,12 +238,12 @@ class TrackingPolicyNode(Node):
             'Keep the IMU stationary during calibration.')
 
     @synchronized
-    def on_sim_status(self, msg):
+    def on_mode_state(self, msg):
         try:
             status = json.loads(msg.data)
         except (ValueError, TypeError):
             return
-        if status.get('base_held') is False and self.reference_started is None:
+        if status.get('mode') == 'stand' and self.reference_started is None:
             self.reference_started = time.monotonic()
 
     @synchronized
@@ -258,8 +260,8 @@ class TrackingPolicyNode(Node):
             self.model_sha256 = self.model_sha256s[request.model_name]
             if request.restart_reference:
                 # Ticks are at most one period apart, so the next one is frame 0.
-                # Before sim release there is no reference clock to restart.
-                if self.wait_for_sim_release:
+                # Before operator release there is no reference clock to restart.
+                if self.wait_for_release:
                     if self.reference_started is not None:
                         self.reference_started = time.monotonic()
                 elif self.started is not None:
@@ -434,7 +436,7 @@ class TrackingPolicyNode(Node):
                 return
             if self.imu is None:
                 return
-            waiting_for_release = self.wait_for_sim_release and self.reference_started is None
+            waiting_for_release = self.wait_for_release and self.reference_started is None
             now_ros = self.ros_seconds()
             imu = self.imu  # Callbacks replace tuples and never mutate their arrays.
             # A model switch replaces self.policy; this tick finishes on its snapshot.
@@ -442,7 +444,7 @@ class TrackingPolicyNode(Node):
             joints = self.joints if self.feedback_mode == 'joint_states' else None
             if not fresh(*imu[:2], begin, now_ros, self.timeout):
                 if waiting_for_release:
-                    self.state = 'waiting_for_fresh_sim_inputs'
+                    self.state = 'waiting_for_fresh_inputs'
                     return
                 self.latch_fault('IMU timeout')
                 return
@@ -452,7 +454,7 @@ class TrackingPolicyNode(Node):
                     return
                 if not fresh(*joints[:2], begin, now_ros, self.timeout):
                     if waiting_for_release:
-                        self.state = 'waiting_for_fresh_sim_inputs'
+                        self.state = 'waiting_for_fresh_inputs'
                         return
                     self.latch_fault('JointState timeout')
                     return
@@ -465,11 +467,11 @@ class TrackingPolicyNode(Node):
                 q, dq = policy.offset, np.zeros(10, dtype=np.float32)
             if self.started is None and not waiting_for_release:
                 self.started = begin
-            origin = self.reference_started if self.wait_for_sim_release else self.started
+            origin = self.reference_started if self.wait_for_release else self.started
             index = 0 if origin is None else max(0, int((begin - origin) * 50))
             frame, self.reference_cycles = self.reference_frame(index)
             source_stamp = min(imu[1], joints[1]) if joints else imu[1]
-            previous = (np.zeros_like(self.previous) if self.wait_for_sim_release and self.reference_started is None
+            previous = (np.zeros_like(self.previous) if self.wait_for_release and self.reference_started is None
                         else self.previous.copy())
         try:
             obs = policy.observation(frame, *imu[2:], q, dq, previous)
@@ -580,7 +582,7 @@ class TrackingPolicyNode(Node):
                 'reference_finished': (self.reference_cycles > 0 if self.reference_end_behavior == 'loop'
                                        else self.frame == self.policy.frames - 1),
                 'reference_cycles': self.reference_cycles,
-                'waiting_for_sim_release': self.wait_for_sim_release and self.reference_started is None,
+                'waiting_for_release': self.wait_for_release and self.reference_started is None,
                 'hold_first_frame': self.hold_first_frame,
                 'reference_end_behavior': 'hold_first_frame' if self.hold_first_frame else self.reference_end_behavior,
                 'joint_feedback': self.feedback_mode, 'hardware_output': False,

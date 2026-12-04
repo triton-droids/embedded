@@ -27,7 +27,7 @@ with `enable_depth:=true` on `humanoid_sim`, not on the tracking launch.
 | `/vision/target_center` | Target pixel center (smoothed while `track_target:=true`). |
 | `/vision/target_track` | Tracked box: center, width/height, track id (`vision_msgs/Detection2D`). |
 | `/vision/target_velocity` | Target center velocity, px/s in the image plane. |
-| `/head/servo_target_rad` | Rate-limited head target consumed by `sim_head_mcu`. |
+| `/head/servo_target_rad` | Rate-limited head target consumed by `head_mcu`. |
 
 Use `--show-args` to inspect gains, direction, angle/rate limits, target timeout,
 model path and topic overrides. `use_cuda:=false` selects CPU detection.
@@ -45,3 +45,29 @@ sourced tracker install and DDS. Model conversion and algorithm details remain
 in [the vision implementation guide](../../docs/humanoid_vision_instructions.md).
 The original physical-device instructions are retained in
 [hardware/docs](../../hardware/docs/head_tracking_original.md).
+
+## Head interface on the robot (pan-tilt)
+
+| Topic | Type | Publisher → subscriber |
+|---|---|---|
+| `/head/servo_target_rad` | `std_msgs/Float32`, absolute rad | yaw `track_node` → head MCU (only publisher) |
+| `/head/tilt_target_rad` | `std_msgs/Float32`, absolute rad | `pitch_tracker` → head MCU (pitch axis, planned) |
+| `/task_bt/head_yaw_rad` | `std_msgs/Float32`, absolute rad | `task_bt_node` search sweep → yaw `track_node` fallback |
+| `/head/joint_states` | `sensor_msgs/JointState` (`neck_yaw_joint`, `neck_pitch_joint`) | `head_state_node` (now) or head MCU (planned) → TF display |
+
+**Yaw priority.** The yaw tracker is the only publisher on `/head/servo_target_rad`.
+A fresh visual target always wins. While it has no fresh target, it follows
+`fallback_topic` (`/task_bt/head_yaw_rad` when `use_bt:=true bt_head_search:=true`)
+with the same speed and acceleration limits, so switching between tracking and the
+search sweep never jumps. With neither input fresh (`fallback_timeout_s`, 0.3 s),
+it stops publishing and the MCU watchdog releases the servo, as before.
+
+**Head joint states.** The current head servo (PWM, no position feedback) cannot
+report its angles, so `head_state_node` publishes `/head/joint_states` from the
+latest yaw/pitch commands (open-loop; velocity and effort left empty). The planned
+STS3215 head can read its servo positions: its firmware should publish
+`/head/joint_states` with the same joint names and subscribe to both command
+topics; then start the robot with `head_state_source:=mcu` so `head_state_node`
+does not run. `yaw_sign` / `pitch_sign` / offsets map command space to the URDF
+joints and must be checked on hardware. The current firmware drives yaw only;
+`/head/tilt_target_rad` has no subscriber on the MCU until the pitch servo is wired.

@@ -55,7 +55,6 @@ public:
     declare_parameter<bool>("publish_tree_snapshot", true);
     declare_parameter<bool>("publish_mode_requests", false);
     declare_parameter<bool>("publish_walk_kick", false);
-    declare_parameter<double>("sim_status_timeout_s", 2.0);
     declare_parameter<bool>("allow_test_override", false);
     declare_parameter<std::string>("test_override_topic", "/task_bt/test_override");
 
@@ -94,7 +93,6 @@ public:
     require_mode_manager_ = get_parameter("require_mode_manager").as_bool();
     publish_mode_requests_ = get_parameter("publish_mode_requests").as_bool();
     publish_walk_kick_ = get_parameter("publish_walk_kick").as_bool();
-    sim_status_timeout_s_ = get_parameter("sim_status_timeout_s").as_double();
     allow_test_override_ = get_parameter("allow_test_override").as_bool();
 
     cmd_vel_topic_ = get_parameter("cmd_vel_topic").as_string();
@@ -148,11 +146,6 @@ public:
           onBallStatus(msg->data);
         });
 
-    sim_sub_ = create_subscription<std_msgs::msg::String>(
-        "/sim/status", 5,
-        [this](const std_msgs::msg::String::SharedPtr msg) {
-          onSimStatus(msg->data);
-        });
 
     goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
         "/ball_chase/goal", 2,
@@ -307,17 +300,6 @@ private:
     last_ball_rx_ = nowSec();
   }
 
-  void onSimStatus(const std::string& raw)
-  {
-    auto j = nlohmann::json::parse(raw, nullptr, false);
-    if (j.is_discarded() || !j.is_object()) {
-      return;
-    }
-    if (j.contains("base_held") && j["base_held"].is_boolean()) {
-      sim_base_held_ = j["base_held"].get<bool>();
-      last_sim_rx_ = nowSec();
-    }
-  }
 
   void onTestOverride(const std::string& raw)
   {
@@ -390,10 +372,7 @@ private:
       obs.robot_mode = robot_mode_;
       obs.nav_mode = nav_mode_;
     } else {
-      const bool gantry_held = last_sim_rx_.has_value() &&
-          (now - *last_sim_rx_) <= sim_status_timeout_s_ &&
-          sim_base_held_.value_or(false);
-      obs.robot_mode = require_mode_manager_ ? "boot" : (gantry_held ? "gantry" : "stand");
+      obs.robot_mode = require_mode_manager_ ? "boot" : "gantry";
       obs.nav_mode = "navigate";
     }
 
@@ -559,7 +538,6 @@ private:
   bool publish_walk_kick_{false};
   bool publish_tree_snapshot_{true};
   bool allow_test_override_{false};
-  double sim_status_timeout_s_{2.0};
   std::string tree_xml_path_;
   std::string nodes_model_xml_;
   std::string cmd_vel_topic_;
@@ -570,8 +548,6 @@ private:
   std::string snapshot_topic_;
   TestOverrideState test_override_;
 
-  std::optional<bool> sim_base_held_;
-  std::optional<double> last_sim_rx_;
 
   std::optional<bool> estop_;
   std::string robot_mode_{"stand"};
@@ -602,7 +578,6 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr walk_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr ball_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sim_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr test_override_sub_;
 
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_pub_;

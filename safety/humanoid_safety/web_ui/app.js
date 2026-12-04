@@ -3,6 +3,7 @@ const rows = el('motorRows');
 const fmt = value => Number.isFinite(value) ? value.toFixed(3) : '—';
 let motors = [];
 let control = {};
+let modeManager = {};
 let estopReleased = false;
 let submitting = false;
 let reviewJoint = "";
@@ -81,7 +82,11 @@ const actions = {
   reset: {title: 'Reset operation', description: 'Recover from a failed or cancelled Home or Set Zero. Motors stay disabled; enable again explicitly.',
     steps: ['Requires a released estop and a failed/cancelled operation.',
       'A Set Zero reset is refused while zero_may_have_changed is true.',
-      'Pre-reset commands are discarded; fresh commands and explicit Enable are required.']}
+      'Pre-reset commands are discarded; fresh commands and explicit Enable are required.']},
+  release: {title: 'Release gantry', description: 'Confirm the robot is grounded and ready for motion by calling /mode_manager/release.',
+    steps: ['Requires a live, released safety estop and an active mode_manager service.',
+      'Transitions humanoid_mode_manager from gantry to stand.',
+      'Releases tracking_policy_node reference clock and allows task motion once in stand.']}
 };
 const zeroTerminal = ['failed', 'cancelled'];
 const zeroActive = ['queued', 'decelerating', 'settling', 'waiting_backend', 'waiting_rebind', 'resuming'];
@@ -103,6 +108,23 @@ function renderZero() {
   el('zeroOpMessage').textContent = zero ? `${zero.operation ?? 'zero'} · ${zero.message || '—'}` : 'No Home or Set Zero submitted from this UI.';
   el('zeroCancelButton').disabled = !canRecover('cancel');
   el('zeroResetButton').disabled = !canRecover('reset');
+}
+function canRelease() {
+  return Boolean(transportLive && modeManager.connected && !modeManager.busy && !submitting && estopReleased);
+}
+function renderModeManager() {
+  const mode = modeManager.mode ?? (modeManager.connected ? 'connected' : 'unavailable');
+  const dry = modeManager.dry_run === true ? ' · dry-run' : '';
+  el('modeBadge').textContent = `${mode}${dry}`;
+  if (!modeManager.connected) {
+    el('modeStatus').textContent = '/mode_manager/release service unavailable (mode_manager not running).';
+  } else if (modeManager.result) {
+    const r = modeManager.result;
+    el('modeStatus').textContent = `Mode: ${mode}${modeManager.reason ? ` (${modeManager.reason})` : ''} · last release: ${r.state} (${r.message})`;
+  } else {
+    el('modeStatus').textContent = `Mode: ${mode}${modeManager.reason ? ` (${modeManager.reason})` : ''}${estopReleased ? ' · ready for operator release' : ' · requires released safety estop'}`;
+  }
+  el('releaseButton').disabled = !canRelease();
 }
 function selectedMotor() { return motors.find(m => m.joint_name === selectedJoint); }
 function updateSelection() {
@@ -128,19 +150,25 @@ function updateSelection() {
   el('allZeroButton').disabled = !motors.length || control.busy || submitting;
   const disabling = reviewAction === 'disable';
   const recovery = ['cancel', 'reset'].includes(reviewAction);
-  const selectionValid = recovery ? zeroOp()?.joint_name === reviewJoint :
+  const releasing = reviewAction === 'release';
+  const selectionValid = releasing ? true : recovery ? zeroOp()?.joint_name === reviewJoint :
     reviewAll ? motors.length > 0 : motor && selectedJoint === reviewJoint;
-  const canSubmit = transportLive && control.connected && !submitting && selectionValid &&
+  const canSubmit = releasing ? canRelease() : (
+    transportLive && control.connected && !submitting && selectionValid &&
     (recovery ? canRecover(reviewAction) :
       disabling || !control.busy && estopReleased && (reviewAll ? allOnline : motor?.online)) &&
-    ['zero', 'home', 'enable', 'disable', 'cancel', 'reset'].includes(reviewAction);
+    ['zero', 'home', 'enable', 'disable', 'cancel', 'reset'].includes(reviewAction));
   renderZero();
+  renderModeManager();
   el('executeButton').disabled = !canSubmit;
   el('backendStatus').textContent = control.connected ? 'ROS control service connected; admission checks still apply.' : 'ROS control service unavailable';
-  el('executionStatus').textContent = canSubmit ? 'Ready to request ROS admission. Acceptance is not completion.' :
-    'Requires connected service, fresh feedback, released safety and no pending request.';
-  if (reviewAction) {
+  el('executionStatus').textContent = canSubmit ? (releasing ? 'Ready to call /mode_manager/release.' : 'Ready to request ROS admission. Acceptance is not completion.') :
+    (releasing ? 'Requires connected /mode_manager/release service and a live, released safety estop.' :
+      'Requires connected service, fresh feedback, released safety and no pending request.');
+  if (reviewAction && !releasing) {
     el('reviewFeedback').textContent = `Current ROS feedback: position ${fmt(motor?.position_rad)} rad · velocity ${fmt(motor?.velocity_radps)} rad/s · ${reviewAll ? `${motors.filter(m => m.online).length}/${motors.length} motors online` : el('jointFreshness').textContent}. Backend verifies execution; failures stop the batch.`;
+  } else if (releasing) {
+    el('reviewFeedback').textContent = `Current mode: ${modeManager.mode ?? 'unknown'}${modeManager.dry_run === true ? ' (dry-run)' : ''} · estop: ${estopReleased ? 'released' : 'asserted/unknown'}.`;
   }
 }
 function selectJoint(name) { selectedJoint = name; updateSelection(); }
@@ -156,6 +184,19 @@ function reviewRecovery(action) {
     const item = document.createElement('li'); item.textContent = step; return item;
   }));
   el('actionStatus').textContent = `${config.title} reviewed for ${zero.joint_name}. No action sent.`;
+  updateSelection();
+  el('actionDialog').showModal();
+}
+function reviewRelease() {
+  const config = actions.release;
+  reviewAll = false; reviewAction = 'release'; reviewJoint = '*';
+  el('reviewTitle').textContent = config.title;
+  el('reviewJoint').textContent = `mode_manager · current mode: ${modeManager.mode ?? 'unknown'}`;
+  el('reviewDescription').textContent = config.description;
+  el('reviewSteps').replaceChildren(...config.steps.map(step => {
+    const item = document.createElement('li'); item.textContent = step; return item;
+  }));
+  el('actionStatus').textContent = `${config.title} reviewed. No request sent.`;
   updateSelection();
   el('actionDialog').showModal();
 }
@@ -186,7 +227,7 @@ el('executeButton').addEventListener('click', async () => {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
-    control.busy = true;
+    if (reviewAction === 'release') modeManager.busy = true; else control.busy = true;
     el('actionStatus').textContent = `${result.request_id} · ${result.state}: ${result.message}`;
     el('actionDialog').close();
   } catch (error) {
@@ -200,6 +241,7 @@ el('allHomeButton').addEventListener('click', () => review('home', true));
 el('allZeroButton').addEventListener('click', () => review('zero', true));
 el('zeroCancelButton').addEventListener('click', () => reviewRecovery('cancel'));
 el('zeroResetButton').addEventListener('click', () => reviewRecovery('reset'));
+el('releaseButton').addEventListener('click', () => reviewRelease());
 for (const action of ['enable', 'disable']) {
   el(`${action}Button`).addEventListener('click', () => review(action));
   el(`all${action[0].toUpperCase()}${action.slice(1)}Button`).addEventListener('click', () => review(action, true));
@@ -208,6 +250,7 @@ el('actionDialog').addEventListener('close', () => { reviewAction = null; });
 function render(data) {
   renderConfig(data.config);
   control = data.control ?? {};
+  modeManager = data.mode_manager ?? {};
   estopReleased = data.estop === false;
   el('actionResults').replaceChildren(...(control.result?.results ?? []).map(result => {
     const item = document.createElement('li'); item.textContent = `${result.joint_name}: ${result.state} · ${result.message}`; return item;

@@ -3,11 +3,10 @@
   ros__parameters:
     dry_run: true                 # Compute and publish the mode only; execute no action.
     rate_hz: 50.0
-    controller: walk              # walk (walking_controller) or policy (tracking_policy_node)
+    controller: policy            # tracking_policy_node
     controller_status_topic: ''   # Empty: /walk/status or /policy/status by controller.
     home_on_enable: true
-    gantry: sim                   # sim: /sim/status base_held; operator: /mode_manager/release
-    getup: walking_controller     # walking_controller, policy or none
+    getup: none                   # policy or none; no automatic get-up by default
     getup_model: ''
     walk_model: ''
     max_getup_attempts: 3

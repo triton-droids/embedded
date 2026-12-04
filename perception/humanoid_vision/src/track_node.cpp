@@ -30,6 +30,12 @@ namespace humanoid_vision {
  * The angle is a command estimate, not encoder feedback. Losing freshness stops
  * publication so the MCU watchdog releases the output instead of chasing an
  * old error. Only one instance should publish to a given servo command topic.
+ *
+ * Optional fallback_topic (absolute angle, std_msgs/Float32) has lower priority:
+ * while no fresh visual target exists, a fresh fallback angle (e.g. the behavior
+ * tree's search sweep) is followed with the same speed/acceleration limits, so
+ * this node stays the single publisher on command_topic. A fresh target always
+ * wins; with neither input fresh, publication stops as before.
  */
 class TrackNode : public rclcpp::Node {
 public:
@@ -55,10 +61,12 @@ public:
         "camera_info_topic", "/camera/camera/color/camera_info");
     const std::string command_topic = declare_parameter<std::string>(
         "command_topic", "/head/servo_target_rad");
+    const std::string fallback_topic = declare_parameter<std::string>("fallback_topic", "");
+    fallback_timeout_ = declare_parameter<double>("fallback_timeout_s", 0.3);
 
     // Reject configurations outside the firmware's current [-1, 1] rad mapping.
     for (double v : {direction_, kp_, deadband_, min_angle_, max_angle_, angle_,
-                     max_speed_, max_acceleration_, timeout_, rate}) {
+                     max_speed_, max_acceleration_, timeout_, rate, fallback_timeout_}) {
       if (!std::isfinite(v)) throw std::invalid_argument("Non-finite track parameter");
     }
     if ((axis_ != "yaw" && axis_ != "pitch") ||
@@ -66,6 +74,7 @@ public:
         deadband_ < 0.0 || min_angle_ >= max_angle_ || min_angle_ < -1.0 ||
         max_angle_ > 1.0 || angle_ < min_angle_ || angle_ > max_angle_ ||
         max_speed_ <= 0.0 || max_acceleration_ <= 0.0 || timeout_ <= 0.0 ||
+        fallback_timeout_ <= 0.0 ||
         rate < 10.0 || rate > 200.0) {
       throw std::invalid_argument("Invalid track parameters; MCU angle range is [-1, 1] rad");
     }
@@ -83,15 +92,26 @@ public:
         [this](geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
           receive_target(*msg);
         });
-    last_tick_ = received_at_ = now();
-    // Node clock: host time normally, simulated time with use_sim_time (a slowed
-    // simulation must not see the head move at host-time speed).
+    if (!fallback_topic.empty()) {
+      fallback_subscription_ = create_subscription<std_msgs::msg::Float32>(
+          fallback_topic, rclcpp::QoS(2),
+          [this](std_msgs::msg::Float32::ConstSharedPtr msg) {
+            if (!std::isfinite(msg->data)) return;
+            fallback_angle_ = std::clamp(static_cast<double>(msg->data), min_angle_, max_angle_);
+            fallback_at_ = now();
+            fallback_seen_ = true;
+          });
+    }
+    last_tick_ = received_at_ = fallback_at_ = now();
+    // Node clock drives scheduling/receipt intervals on the host clock.
     timer_ = rclcpp::create_timer(this, get_clock(),
         rclcpp::Duration::from_seconds(1.0 / rate), [this]() { control_tick(); });
     RCLCPP_INFO(get_logger(),
         "Single-axis %s tracker -> %s; direction=%+.0f (verify on hardware). "
-        "No depth required; no commands until fresh target + CameraInfo.",
-        axis_.c_str(), command_topic.c_str(), direction_);
+        "No depth required; no commands until fresh target + CameraInfo%s%s.",
+        axis_.c_str(), command_topic.c_str(), direction_,
+        fallback_topic.empty() ? "" : "; lower-priority fallback angle from ",
+        fallback_topic.c_str());
   }
 
 private:
@@ -165,19 +185,46 @@ private:
     const double dt = (current - last_tick_).seconds();
     last_tick_ = current;
     // A stalled executor must not integrate a large jump on recovery.
-    if (!target_valid_ || dt <= 0.0 || dt > timeout_ ||
-        (current - received_at_).seconds() > timeout_ ||
-        !fresh_stamp(target_stamp_)) {
-      if (tracking_) RCLCPP_INFO(get_logger(), "Target lost/stale: stop commands; MCU watchdog releases servo");
+    const bool stalled = dt <= 0.0 || dt > timeout_;
+    const bool target_fresh = target_valid_ && !stalled &&
+        (current - received_at_).seconds() <= timeout_ && fresh_stamp(target_stamp_);
+    const bool fallback_fresh = !target_fresh && !stalled && fallback_seen_ &&
+        (current - fallback_at_).seconds() <= fallback_timeout_;
+    if (!target_fresh) {
+      if (tracking_) {
+        RCLCPP_INFO(get_logger(), "Target lost/stale (%s)", axis_.c_str());
+        speed_ = 0.0;  // Do not carry tracking velocity into the fallback.
+      }
       tracking_ = false;
-      invalidate();
+      target_valid_ = false;
+    }
+    if (!target_fresh && !fallback_fresh) {
+      if (!stopped_) {
+        RCLCPP_INFO(get_logger(), "No fresh target or fallback: stop commands; MCU watchdog releases servo");
+      }
+      following_fallback_ = false;
+      stopped_ = true;
+      speed_ = 0.0;
       return;
     }
-    if (!tracking_) RCLCPP_INFO(get_logger(), "Tracking target (%s)", axis_.c_str());
-    tracking_ = true;
-    // direction_ represents the measured camera-to-servo sign; kp_ has units 1/s.
-    const double wanted_speed = std::clamp(direction_ * kp_ * error_,
-                                            -max_speed_, max_speed_);
+    stopped_ = false;
+    double wanted_speed;
+    if (target_fresh) {
+      if (!tracking_) RCLCPP_INFO(get_logger(), "Tracking target (%s)", axis_.c_str());
+      tracking_ = true;
+      following_fallback_ = false;
+      // direction_ represents the measured camera-to-servo sign; kp_ has units 1/s.
+      wanted_speed = std::clamp(direction_ * kp_ * error_, -max_speed_, max_speed_);
+    } else {
+      if (!following_fallback_) RCLCPP_INFO(get_logger(), "Following fallback angle (%s)", axis_.c_str());
+      following_fallback_ = true;
+      // Speed that stops on the fallback angle under the acceleration limit.
+      const double remaining = fallback_angle_ - angle_;
+      const double stop_speed = std::sqrt(2.0 * max_acceleration_ * std::abs(remaining));
+      wanted_speed = std::clamp(std::copysign(std::min(stop_speed, max_speed_), remaining),
+                                -max_speed_, max_speed_);
+      if (std::abs(remaining) < 1e-4) wanted_speed = 0.0;
+    }
     const double step = max_acceleration_ * dt;
     speed_ += std::clamp(wanted_speed - speed_, -step, step);
     angle_ = std::clamp(angle_ + speed_ * dt, min_angle_, max_angle_);
@@ -204,12 +251,15 @@ private:
   double max_speed_, max_acceleration_, timeout_;
   double error_ = 0.0, speed_ = 0.0;
   bool target_valid_ = false, tracking_ = false, publish_fault_ = false;
-  rclcpp::Time last_tick_, received_at_;
+  bool fallback_seen_ = false, following_fallback_ = false, stopped_ = true;
+  double fallback_timeout_ = 0.3, fallback_angle_ = 0.0;
+  rclcpp::Time last_tick_, received_at_, fallback_at_;
   builtin_interfaces::msg::Time target_stamp_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr command_publisher_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr target_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_subscription_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr fallback_subscription_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 

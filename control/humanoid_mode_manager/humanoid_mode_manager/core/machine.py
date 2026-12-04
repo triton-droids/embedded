@@ -30,12 +30,9 @@ ACTIVE_STAGES = frozenset({'idle', 'decelerating', 'settling', 'waiting_backend'
 
 @dataclass
 class MachineParams:
-    controller: str = 'walk'            # Command source in the motion modes: 'walk' or 'policy'.
+    controller: str = 'policy'          # Command source: 'walk' or 'policy'.
     home_on_enable: bool = True         # ENABLING -> HOMING; False goes straight to GANTRY.
-    gantry: str = 'sim'                 # 'sim': leave GANTRY when /sim/status base_held is false;
-                                        # 'operator': leave it on a 'release' request.
-    getup: str = 'walking_controller'   # 'walking_controller' (its internal rise/straight),
-                                        # 'policy' (switch to getup_model) or 'none'.
+    getup: str = 'none'                # 'walking_controller', 'policy' or 'none'.
     getup_model: str = ''               # getup == 'policy': model name for /policy/switch_model.
     walk_model: str = ''                # getup == 'policy': model to switch back to after GETUP.
     max_getup_attempts: int = 3
@@ -55,7 +52,7 @@ class MachineParams:
     kick_timeout_s: float = 5.0
     squat_timeout_s: float = 5.0
     use_fall_warning: bool = False      # Enter FALLING on /safety/fall_warning as well.
-    external_enable: bool = False       # Someone else enables the motors (sim_autostart, an operator):
+    external_enable: bool = False       # Someone else enables the motors (an operator or external supervisor):
                                         # DISABLED follows a gantry release straight to STAND.
     vo_lost_s: float = 0.5              # Localization: VO older than this is degraded.
     hold_after_s: float = 3.0           # Localization degraded this long -> NavMode.HOLD.
@@ -66,8 +63,6 @@ class ModeMachine:
     def __init__(self, params: MachineParams, request_prefix: str = 'mode_manager') -> None:
         if params.controller not in ('walk', 'policy'):
             raise ValueError("controller must be 'walk' or 'policy'")
-        if params.gantry not in ('sim', 'operator'):
-            raise ValueError("gantry must be 'sim' or 'operator'")
         if params.getup not in ('walking_controller', 'policy', 'none'):
             raise ValueError("getup must be 'walking_controller', 'policy' or 'none'")
         if params.getup == 'policy' and not params.getup_model:
@@ -86,6 +81,7 @@ class ModeMachine:
         self._pending_id: Optional[str] = None   # control_core request in ENABLING / HOMING.
         self._disable_id: Optional[str] = None   # DISABLE submitted when entering DISABLED.
         self._queued_enable = False
+        self._release_pending = False
         self._after_damping = Mode.FAULT
         self._since: dict = {}                    # Condition name -> time it became true.
         self._last_cmd_vel_at: Optional[float] = None
@@ -219,6 +215,11 @@ class ModeMachine:
     # ------------------------------------------------------------------ entry actions
     def _on_enter(self, mode: Mode, obs: Observation, actions: List[Action]) -> None:
         if mode == Mode.DISABLED:
+            if self.p.external_enable and self.previous == Mode.BOOT:
+                # Another node or operator owns the first enable: do not disable or
+                # deselect what it may already have enabled. Motors start disabled
+                # anyway; DISABLED after an estop, fault or damping still disables.
+                return
             actions.append(SelectSource('none'))
             self._disable_id = self._submit('disable', actions)
         elif mode == Mode.DAMPING:
@@ -270,9 +271,10 @@ class ModeMachine:
             self._go(Mode.FAULT, obs, self.fault_reason, actions)
 
     def _on_disabled(self, obs, requests, actions) -> None:
-        if self.p.external_enable and obs.base_held is False and obs.estop is False \
-                and obs.inputs_fresh and self.previous == Mode.BOOT:
+        if (self.p.external_enable and 'release' in requests and obs.estop is False
+                and obs.inputs_fresh and self.previous == Mode.BOOT):
             # Only from the first DISABLED: after a fault or estop the motors are off again.
+            self._release_pending = True
             self._go(Mode.GANTRY, obs, 'enabled externally', actions)
             return
         if 'enable' in requests:
@@ -312,9 +314,10 @@ class ModeMachine:
             self._start_damping(obs, f'home {stage or "timed out"}', Mode.FAULT, actions)
 
     def _on_gantry(self, obs, requests, actions) -> None:
-        released = (obs.base_held is False if self.p.gantry == 'sim' else 'release' in requests)
+        released = 'release' in requests or self._release_pending
         if released:
             self._go(Mode.STAND, obs, 'gantry released', actions)
+            self._release_pending = False
 
     def _clear_attempts_after_getup(self, obs) -> None:
         if self._got_up_at is not None and obs.now - self._got_up_at >= self.p.getup_reset_s:

@@ -14,7 +14,7 @@ Subscribes
 
 Publishes
   /localization/odom     nav_msgs/Odometry, frame ``world``, child ``base_frame``;
-                         twist is world-frame like /sim/ground_truth/odom
+                         twist is expressed in world-frame coordinates
   /localization/status   std_msgs/String JSON, 1 Hz
 
 The start pose (``initial_x``, ``initial_y``, ``initial_z``, ``initial_yaw``)
@@ -27,6 +27,7 @@ import json
 
 import numpy as np
 import rclpy
+from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.duration import Duration
 from rclpy.node import Node
@@ -35,10 +36,32 @@ from rclpy.time import Time
 from sensor_msgs.msg import Imu
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
 from .fusion import (FusionConfig, VioFusion, VoAttitudeFusion, matrix_to_quat,
                      quat_to_matrix, transform)
+
+
+def _invert_rigid(T: np.ndarray) -> np.ndarray:
+    R = T[:3, :3]
+    out = np.eye(4)
+    out[:3, :3] = R.T
+    out[:3, 3] = -R.T @ T[:3, 3]
+    return out
+
+
+def compute_vio_tf(world_from_base: np.ndarray, odom_from_base: np.ndarray | None,
+                   world_frame: str, odom_frame: str, base_frame: str) -> tuple[str, str, np.ndarray]:
+    """Choose a loop-free REP-105 TF edge for vio_localizer.
+
+    When leg_odometry (or another local odom source) already owns odom -> base,
+    broadcast world -> odom = T_{world<-base} * inv(T_{odom<-base}) so the full
+    chain field -> world -> odom -> base_footprint -> base_link stays a single
+    tree. Otherwise broadcast world -> base directly.
+    """
+    if odom_frame and odom_from_base is not None:
+        return world_frame, odom_frame, world_from_base @ _invert_rigid(odom_from_base)
+    return world_frame, base_frame, world_from_base
 
 
 def _stamp_s(stamp) -> float:
@@ -60,8 +83,10 @@ class VioLocalizer(Node):
             'vo_topic': '/visual_slam/tracking/odometry',
             'odom_topic': '/localization/odom',
             'world_frame': 'world',
-            'base_frame': 'floating_base',
-            'rig_frame': 'stereo_rig',
+            'odom_frame': 'odom',
+            'base_frame': 'base_link',
+            'rig_frame': 'camera_link',
+            'publish_tf': True,
             'initial_x': 0.0, 'initial_y': 0.0, 'initial_z': 0.0, 'initial_yaw': 0.0,
             'max_speed_m_s': 2.0,
             'publish_rate_hz': 50.0,
@@ -77,6 +102,7 @@ class VioLocalizer(Node):
         self.fusion = self._new_fusion()
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.tf_pub = TransformBroadcaster(self) if p['publish_tf'] else None
         self.odom_pub = self.create_publisher(Odometry, p['odom_topic'], 2)
         self.status_pub = self.create_publisher(String, '/localization/status', 2)
         self.create_service(Trigger, '/localization/reset', self._reset)
@@ -163,6 +189,30 @@ class VioLocalizer(Node):
         msg.twist.twist.linear.x, msg.twist.twist.linear.y, msg.twist.twist.linear.z = map(
             float, self.velocity)
         self.odom_pub.publish(msg)
+        if self.tf_pub is not None:
+            world_from_base = transform(orientation, self.fusion.position)
+            odom_from_base = None
+            odom_frame = str(self.p.get('odom_frame', '')).strip()
+            if odom_frame and odom_frame != self.p['world_frame']:
+                try:
+                    tf_ob = self.tf_buffer.lookup_transform(odom_frame, self.p['base_frame'], Time())
+                    r, t = tf_ob.transform.rotation, tf_ob.transform.translation
+                    odom_from_base = transform(quat_to_matrix((r.w, r.x, r.y, r.z)), (t.x, t.y, t.z))
+                except TransformException:
+                    odom_from_base = None
+            parent, child, T = compute_vio_tf(
+                world_from_base, odom_from_base,
+                self.p['world_frame'], odom_frame, self.p['base_frame'])
+            tf_msg = TransformStamped()
+            tf_msg.header.stamp = stamp
+            tf_msg.header.frame_id = parent
+            tf_msg.child_frame_id = child
+            tf_msg.transform.translation.x, tf_msg.transform.translation.y, tf_msg.transform.translation.z = (
+                float(T[0, 3]), float(T[1, 3]), float(T[2, 3]))
+            tw, tx, ty, tz = matrix_to_quat(T[:3, :3])
+            tf_msg.transform.rotation.w, tf_msg.transform.rotation.x = float(tw), float(tx)
+            tf_msg.transform.rotation.y, tf_msg.transform.rotation.z = float(ty), float(tz)
+            self.tf_pub.sendTransform(tf_msg)
 
     def _publish_status(self):
         now = self.get_clock().now()

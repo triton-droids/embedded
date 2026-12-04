@@ -1,0 +1,394 @@
+"""Bring up the physical-robot control, safety and optional head stack."""
+import os
+from typing import List
+
+from launch import LaunchDescription
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, GroupAction,
+                            IncludeLaunchDescription, LogInfo, OpaqueFunction,
+                            SetEnvironmentVariable, SetLaunchConfiguration)
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
+import yaml
+
+
+def include(package, filename, arguments, condition=None):
+    return GroupAction(scoped=True, condition=condition, actions=[IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(PathJoinSubstitution([
+            FindPackageShare(package), 'launch', filename])),
+        launch_arguments=arguments.items())])
+
+
+def flag(context, name):
+    value = LaunchConfiguration(name).perform(context).strip().lower()
+    if value not in ('true', 'false'):
+        raise ValueError(f'{name} must be true or false')
+    return value == 'true'
+
+
+def control_prefix(context):
+    if not flag(context, 'cpu_pinning'):
+        return None
+    return f"taskset -c {LaunchConfiguration('control_cpus').perform(context)}"
+
+
+DDS_RT_THREADS = ('recv', 'dq.user', 'tev')
+
+
+def dds_rt_env(context, priority):
+    if not (flag(context, 'realtime') and flag(context, 'dds_realtime')):
+        return {}, None
+    import resource
+    soft, _hard = resource.getrlimit(resource.RLIMIT_RTPRIO)
+    if os.geteuid() != 0 and soft != resource.RLIM_INFINITY and soft < priority:
+        return {}, (f'dds_realtime: RLIMIT_RTPRIO {soft} < {priority}; CycloneDDS threads stay on '
+                    'normal scheduling')
+    threads = ''.join(f'<Thread Name="{name}"><Scheduling><Class>realtime</Class>'
+                      f'<Priority>{priority}</Priority></Scheduling></Thread>' for name in DDS_RT_THREADS)
+    fragment = ('<CycloneDDS><Domain Id="any"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads>'
+                f'</Internal><Threads>{threads}</Threads></Domain></CycloneDDS>')
+    environment = getattr(context, 'environment', None) or os.environ
+    base = environment.get('CYCLONEDDS_URI', '')
+    return {'CYCLONEDDS_URI': f'{base},{fragment}' if base else fragment}, None
+
+
+def app_pinning(context):
+    if not flag(context, 'cpu_pinning'):
+        return []
+    actions = [SetLaunchConfiguration(
+        'launch-prefix', f"taskset -c {LaunchConfiguration('app_cpus').perform(context)}")]
+    if not flag(context, 'realtime'):
+        actions.append(LogInfo(msg='WARNING: cpu_pinning without realtime:=true is not recommended'))
+    return actions
+
+
+ROBOTS = ('legs', 'full_body_arms')
+
+
+def _registry_path(robot, given):
+    if robot not in ROBOTS:
+        raise ValueError(f'robot must be one of {ROBOTS}, not {robot!r}')
+    from ament_index_python.packages import get_package_share_directory
+    default = os.path.join(get_package_share_directory('motor_control_hybrid'), 'config', 'motors.yaml')
+    if robot != 'full_body_arms' or os.path.realpath(given) != os.path.realpath(default):
+        return given
+    return os.path.join(get_package_share_directory('humanoid_full_body_description'),
+                        'config', 'motors_full_body.yaml')
+
+
+def can_backend_nodes(context, registry_path):
+    backend = LaunchConfiguration('can_backend').perform(context).strip().lower()
+    if backend == 'none':
+        return []
+    if backend not in ('cpp', 'python'):
+        raise ValueError('can_backend must be cpp, python or none')
+    executable = {'cpp': 'robstride_can_node', 'python': 'python_can_node'}[backend]
+    realtime = flag(context, 'realtime')
+    tx_priority = int(LaunchConfiguration('can_tx_rt_priority').perform(context))
+    dds_env, warning = dds_rt_env(context, tx_priority)
+    return ([LogInfo(msg=f'WARNING: {warning}')] if warning else []) + [Node(
+        package='motor_control_hybrid', executable=executable, name=executable,
+        output='screen', prefix=control_prefix(context), additional_env=dds_env,
+        ros_arguments=['--log-level', LaunchConfiguration('log_level')],
+        parameters=[{
+            'motor_config_file': registry_path,
+            'publish_rate_hz': 50.0,
+            'feedback_poll_hz': 50.0,
+            'feedback_poll_when_idle': True,
+            'command_timeout_s': float(LaunchConfiguration('can_command_timeout_s').perform(context)),
+            'feedback_timeout_s': float(LaunchConfiguration('can_feedback_timeout_s').perform(context)),
+            'can_rt_enabled': realtime,
+            'can_tx_rt_priority': tx_priority,
+            'can_rx_rt_priority': int(LaunchConfiguration('can_rx_rt_priority').perform(context)),
+        }])]
+
+
+def body_imu_agent_nodes(context):
+    if not flag(context, 'start_body_imu_agent'):
+        return []
+    arg = LaunchConfiguration
+    mode = arg('body_imu_agent_mode').perform(context).strip().lower()
+    port = arg('body_imu_serial_port').perform(context).strip()
+    baud = arg('body_imu_baud').perform(context).strip()
+    if not port:
+        raise ValueError('body_imu_serial_port must not be empty when start_body_imu_agent:=true')
+    if flag(context, 'enable_head_tracking') and flag(context, 'start_agent'):
+        head_port = arg('head_serial_port').perform(context).strip()
+        if head_port and os.path.realpath(port) == os.path.realpath(head_port):
+            raise ValueError(
+                f'body_imu_serial_port ({port}) and head_serial_port ({head_port}) resolve to the '
+                'same device; pass distinct /dev/serial/by-id/... paths when running both agents')
+    if mode == 'native':
+        return [Node(
+            package='micro_ros_agent', executable='micro_ros_agent',
+            name='body_imu_micro_ros_agent', output='screen',
+            prefix=control_prefix(context),
+            ros_arguments=['--log-level', arg('log_level')],
+            arguments=['serial', '--dev', port, '-b', baud, '-v4'])]
+    if mode == 'docker':
+        domain_id = arg('ros_domain_id').perform(context).strip()
+        localhost_only = arg('localhost_only').perform(context).strip()
+        return [ExecuteProcess(
+            cmd=['docker', 'run', '--rm', '--init',
+                 '--name', 'body-imu-micro-ros-agent', '--network', 'host',
+                 '--ipc', 'host', '--device', f'{port}:/dev/body_imu_mcu',
+                 '--env', f'ROS_DOMAIN_ID={domain_id}',
+                 '--env', f'ROS_LOCALHOST_ONLY={localhost_only}',
+                 arg('body_imu_agent_image').perform(context).strip(),
+                 'serial', '--dev', '/dev/body_imu_mcu', '-b', baud, '-v4'],
+            output='screen')]
+    raise ValueError('body_imu_agent_mode must be native or docker')
+
+
+def robot_stack(context):
+    arg = LaunchConfiguration
+    robot = arg('robot').perform(context).strip()
+    registry_path = _registry_path(robot, arg('motor_config_file').perform(context))
+    with open(registry_path, encoding='utf-8') as stream:
+        registry = yaml.safe_load(stream)
+    params = registry.get('motor_control_node', {}).get('ros__parameters', registry)
+    motors = params['motors']
+    contract = params['model_contract']
+
+    pd_profile = arg('pd_profile').perform(context).strip().lower()
+    if pd_profile not in ('tuned', 'original'):
+        raise ValueError('pd_profile must be tuned or original')
+    tuned = pd_profile == 'tuned'
+    control_rate = arg('control_rate_hz').perform(context).strip().lower()
+    if control_rate == 'auto':
+        control_rate = '200.0' if tuned else '50.0'
+    mode_manager_enabled = flag(context, 'mode_manager')
+    connect_policy = flag(context, 'enable_policy') and flag(context, 'connect_policy')
+    head_state_source = arg('head_state_source').perform(context).strip().lower()
+    if head_state_source not in ('command', 'mcu', 'none'):
+        raise ValueError('head_state_source must be command, mcu or none')
+    head_model = head_state_source != 'none' and robot == 'legs'
+
+    wait_value = arg('policy_wait_for_release').perform(context).strip().lower()
+    if wait_value == 'auto':
+        wait_for_release = mode_manager_enabled and tuned
+    elif wait_value in ('true', 'false'):
+        wait_for_release = wait_value == 'true'
+    else:
+        raise ValueError('policy_wait_for_release must be auto, true or false')
+
+    end_behavior = arg('reference_end_behavior').perform(context).strip().lower()
+    if end_behavior == 'auto':
+        end_behavior = 'loop' if tuned else 'hold_last_frame'
+    if end_behavior not in ('loop', 'hold_last_frame'):
+        raise ValueError('reference_end_behavior must be auto, loop or hold_last_frame')
+
+    accel_outlier = arg('policy_imu_accel_outlier').perform(context).strip().lower()
+    if accel_outlier == 'auto':
+        accel_outlier = 'skip' if tuned else 'latch'
+    if accel_outlier not in ('skip', 'latch'):
+        raise ValueError('policy_imu_accel_outlier must be auto, skip or latch')
+
+    stack = can_backend_nodes(context, registry_path)
+    stack.extend(body_imu_agent_nodes(context))
+    control_env, warning = dds_rt_env(context, int(arg('control_rt_priority').perform(context)))
+    if warning:
+        stack.append(LogInfo(msg=f'WARNING: {warning}'))
+    cpp_params = {
+        'joint_names': list(motors),
+        'simulation_zero_enabled': False,
+        'home_joint_lower': [float(cfg.get('min_position', float('nan'))) for cfg in motors.values()],
+        'home_joint_upper': [float(cfg.get('max_position', float('nan'))) for cfg in motors.values()],
+        'control_rate_hz': float(control_rate),
+        'cmd_timeout_s': float(arg('cmd_timeout_s').perform(context)),
+        'control_rt_enabled': flag(context, 'realtime'),
+        'control_rt_priority': int(arg('control_rt_priority').perform(context)),
+    }
+    if connect_policy and mode_manager_enabled:
+        cpp_params.update({
+            'default_source': 'policy',
+            'policy_topic': '/policy/desired_motor_subset',
+            'home_kp': 100.0 if robot == 'full_body_arms' else 20.0,
+            'home_kd': 2.0 if robot == 'full_body_arms' else 1.0,
+            'home_limit_tolerance_rad': 0.01,
+            'home_disable_on_complete': False,
+        })
+    stack.append(Node(
+        package='motor_control_hybrid', executable='cpp_control_node', name='cpp_control_node',
+        output='screen', prefix=control_prefix(context), additional_env=control_env,
+        ros_arguments=['--log-level', arg('log_level')], parameters=[cpp_params],
+        remappings=[('/desired_motor_subset', '/policy/desired_motor_subset')]
+        if connect_policy and not mode_manager_enabled else []))
+
+    if flag(context, 'enable_policy'):
+        policy_env, warning = dds_rt_env(context, int(arg('policy_rt_priority').perform(context)))
+        if warning:
+            stack.append(LogInfo(msg=f'WARNING: {warning}'))
+        stack.append(Node(
+            package='motor_control_hybrid', executable='tracking_policy_node', output='screen',
+            prefix=control_prefix(context), additional_env=policy_env,
+            ros_arguments=['--log-level', arg('log_level')],
+            parameters=[{
+                'model_path': arg('model_path'),
+                'model_paths': ParameterValue(arg('model_paths'), value_type=List[str]),
+                'control_rate_hz': float(contract['control_hz']),
+                'motor_config_file': registry_path,
+                'imu_topic': '/imu/data_raw',
+                'orientation_source': arg('orientation_source'),
+                'hold_first_frame': ParameterValue(arg('hold_first_frame'), value_type=bool),
+                'joint_states_topic': '/joint_states',
+                'joint_feedback_mode': 'joint_states',
+                'output_lifetime_s': float(arg('policy_output_lifetime_s').perform(context)),
+                'rt_priority': int(arg('policy_rt_priority').perform(context))
+                if flag(context, 'realtime') else 0,
+                'joint_phase_lock': flag(context, 'policy_joint_phase_lock'),
+                'calibration_seconds': ParameterValue(arg('calibration_seconds'), value_type=float),
+                'imu_accel_outlier': accel_outlier,
+                'wait_for_release': wait_for_release,
+                'reference_end_behavior': end_behavior,
+                'reference_loop_start_frame': ParameterValue(
+                    arg('reference_loop_start_frame'), value_type=int),
+                'reference_loop_end_frame': ParameterValue(
+                    arg('reference_loop_end_frame'), value_type=int),
+            }]))
+
+    if mode_manager_enabled:
+        stack.append(Node(
+            package='humanoid_mode_manager', executable='mode_manager', name='mode_manager',
+            output='screen', ros_arguments=['--log-level', arg('log_level')],
+            parameters=[PathJoinSubstitution([
+                FindPackageShare('humanoid_mode_manager'), 'config', 'mode_manager.yaml']), {
+                    'dry_run': flag(context, 'mode_manager_dry_run'),
+                    'controller': 'policy',
+                    'gate_cmd_vel': flag(context, 'mode_manager_gate_cmd_vel'),
+                    'use_fall_warning': flag(context, 'fall_predictor'),
+                    'getup': 'none',
+                }]))
+
+    stack.append(include('humanoid_safety', 'safety.launch.py', {
+        'mode': 'all',
+        'log_level': arg('log_level'),
+        'motor_config_file': registry_path,
+        'safety_config': arg('safety_config_file'),
+        'fall_detection_enabled': arg('fall_detection_enabled'),
+        'trip_on_imu_timeout': arg('trip_on_imu_timeout'),
+        'fall_predictor': arg('fall_predictor'),
+        'fall_predictor_log': arg('fall_predictor_log'),
+        'status_reliability': 'best_effort',
+        'ros_domain_id': arg('ros_domain_id'),
+        'source_topic': '/joint_states',
+        'port': arg('web_port'),
+        'start_joint_state_monitor': arg('start_joint_state_monitor'),
+        'start_display': 'true' if (flag(context, 'start_robot_state_publisher') or flag(context, 'use_rviz')) else 'false',
+        'use_rviz': arg('use_rviz'),
+        'display_model': PathJoinSubstitution([
+            FindPackageShare('humanoid_leg_description'), 'urdf',
+            'human_offset_corrected_with_head.urdf']).perform(context) if head_model else '',
+        'display_extra_source_topic': '/head/joint_states' if head_model else '',
+        'supervisor_prefix': control_prefix(context) or '',
+    }))
+    if head_model and head_state_source == 'command':
+        # Open-loop head joint states from yaw/pitch commands until the STS3215 MCU
+        # publishes measured /head/joint_states (head_state_source:=mcu).
+        stack.append(Node(
+            package='humanoid_vision', executable='head_state_node', output='screen',
+            ros_arguments=['--log-level', arg('log_level')]))
+    stack.append(include('humanoid_vision', 'head_tracking.launch.py', {
+        'log_level': arg('log_level'),
+        'start_camera': arg('start_camera'),
+        'start_agent': arg('start_agent'),
+        'serial_port': arg('head_serial_port'),
+        'start_detector': arg('start_detector'),
+        'start_tracker': 'true',
+        'use_cuda': arg('use_cuda'),
+        'target_timeout_s': arg('vision_target_timeout_s'),
+        'target_topic': arg('head_target_topic'),
+        'fallback_topic': arg('head_fallback_topic'),
+        'control_rate_hz': '50.0',
+    }, condition=IfCondition(arg('enable_head_tracking'))))
+    return stack
+
+
+def generate_launch_description():
+    arg = LaunchConfiguration
+    share = FindPackageShare
+    defaults = [
+        ('log_level', 'warn', 'ROS log severity'),
+        ('robot', 'legs', 'Robot registry: legs or full_body_arms'),
+        ('model_paths', '[]', 'YAML list of extra preloaded tracking models'),
+        ('can_backend', 'cpp', 'CAN owner: cpp, python or none'),
+        ('can_command_timeout_s', '0.5', 'CAN command timeout; expiry disables motors'),
+        ('can_feedback_timeout_s', '0.1', 'CAN feedback freshness timeout'),
+        ('can_tx_rt_priority', '20', 'CAN TX real-time priority'),
+        ('can_rx_rt_priority', '21', 'CAN RX real-time priority'),
+        ('cmd_timeout_s', '0.5', 'C++ policy command timeout'),
+        ('pd_profile', 'tuned', 'tuned or original policy/C++ rate defaults'),
+        ('control_rate_hz', 'auto', 'C++ scheduler rate or auto'),
+        ('enable_policy', 'true', 'Start tracking_policy_node'),
+        ('connect_policy', 'true', 'Connect policy output to cpp_control_node'),
+        ('policy_output_lifetime_s', '0.15', 'Policy MotorCommand validity from publication'),
+        ('policy_joint_phase_lock', 'true', 'Lock policy ticks to joint feedback'),
+        ('policy_wait_for_release', 'auto', 'auto, true or false'),
+        ('reference_end_behavior', 'auto', 'auto, loop or hold_last_frame'),
+        ('reference_loop_start_frame', '50', 'Loop start frame'),
+        ('reference_loop_end_frame', '251', 'Exclusive loop end frame'),
+        ('orientation_source', 'message', 'message or complementary gravity source'),
+        ('hold_first_frame', 'false', 'Hold policy reference frame zero'),
+        ('calibration_seconds', '2.0', 'Stationary gyro calibration duration'),
+        ('policy_imu_accel_outlier', 'auto', 'auto, skip or latch'),
+        ('realtime', 'false', 'Enable control-chain real-time scheduling'),
+        ('dds_realtime', 'true', 'Apply real-time scheduling to CycloneDDS data threads'),
+        ('policy_rt_priority', '15', 'Policy SCHED_FIFO priority'),
+        ('control_rt_priority', '18', 'C++ control SCHED_RR priority'),
+        ('cpu_pinning', 'false', 'Pin control and application processes'),
+        ('control_cpus', '4,5', 'Control-chain CPUs'),
+        ('app_cpus', '0-3', 'Application CPUs'),
+        ('mode_manager', 'false', 'Start humanoid_mode_manager'),
+        ('mode_manager_dry_run', 'true', 'Publish mode without executing actions'),
+        ('mode_manager_gate_cmd_vel', 'false', 'Gate task velocity in mode manager'),
+        ('fall_detection_enabled', '', 'Override safety fall detection; empty keeps YAML'),
+        ('trip_on_imu_timeout', '', 'Override safety IMU-timeout trip; empty keeps YAML'),
+        ('fall_predictor', 'false', 'Start advisory-only learned fall predictor'),
+        ('fall_predictor_log', '', 'Optional advisory predictor JSONL log'),
+        ('start_joint_state_monitor', 'false', 'Start visualization relay'),
+        ('start_robot_state_publisher', 'true', 'Publish URDF kinematics TF via robot_state_publisher even when headless'),
+        ('use_rviz', 'false', 'Start RViz visualization'),
+        ('web_port', '8080', 'Read-only motor Web monitor port'),
+        ('enable_head_tracking', 'false', 'Start the physical head-tracking stack'),
+        ('start_camera', 'false', 'Start the camera driver in head stack'),
+        ('start_agent', 'false', 'Start the head micro-ROS agent'),
+        ('head_serial_port', '/dev/ttyACM0', 'Head MCU serial device; use /dev/serial/by-id when running both agents'),
+        ('start_body_imu_agent', 'false', 'Start body BNO085 micro-ROS Agent (/imu/data_raw, /imu/status)'),
+        ('body_imu_agent_mode', 'native', 'Body IMU micro-ROS Agent mode: native or docker'),
+        ('body_imu_agent_image', 'microros/micro-ros-agent:jazzy', 'Docker image for body IMU micro-ROS Agent'),
+        ('body_imu_serial_port', '/dev/ttyACM0', 'Body BNO085 ESP32-S3 device; prefer /dev/serial/by-id'),
+        ('body_imu_baud', '460800', 'Body IMU UART baud rate (must match policy_imu_microros firmware)'),
+        ('start_detector', 'true', 'Start detector in head stack'),
+        ('use_cuda', 'false', 'Use CUDA detector backend'),
+        ('vision_target_timeout_s', '0.15', 'Head target freshness limit'),
+        ('head_target_topic', '/vision/target_center', 'Head tracker target topic'),
+        ('head_state_source', 'command',
+         'Head joint-state TF source (robot:=legs): command (head_state_node), mcu, or none'),
+        ('head_fallback_topic', '',
+         'Optional lower-priority yaw angle topic (Float32) followed when no fresh target exists'),
+        ('ros_domain_id', EnvironmentVariable('ROS_DOMAIN_ID', default_value='0'), 'ROS domain'),
+        ('localhost_only', '1', 'Confine DDS discovery to this host'),
+        ('blas_threads', EnvironmentVariable('OPENBLAS_NUM_THREADS', default_value='1'),
+         'OpenBLAS thread count for launched processes'),
+    ]
+    paths = [
+        ('motor_config_file', [share('motor_control_hybrid'), 'config', 'motors.yaml']),
+        ('safety_config_file', [share('humanoid_safety'), 'config', 'safety.yaml']),
+        ('model_path', [share('motor_control_hybrid'), 'models', '20260914_170827',
+                        '20260914_170827.onnx']),
+    ]
+    return LaunchDescription(
+        [DeclareLaunchArgument(name, default_value=value, description=description)
+         for name, value, description in defaults]
+        + [DeclareLaunchArgument(name, default_value=PathJoinSubstitution(parts))
+           for name, parts in paths]
+        + [
+            SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
+            SetEnvironmentVariable('ROS_LOCALHOST_ONLY', arg('localhost_only')),
+            SetEnvironmentVariable('OPENBLAS_NUM_THREADS', arg('blas_threads')),
+            OpaqueFunction(function=app_pinning),
+            OpaqueFunction(function=robot_stack),
+        ])

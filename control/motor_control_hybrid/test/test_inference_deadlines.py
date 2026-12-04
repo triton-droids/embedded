@@ -38,7 +38,7 @@ def node(monkeypatch):
     n.joints = (10.0, 99.985, np.zeros(10), np.zeros(10))
     n.feedback_mode = 'joint_states'
     n.hold_first_frame = False
-    n.wait_for_sim_release, n.reference_started = False, None
+    n.wait_for_release, n.reference_started = False, None
     n.reference_end_behavior = 'hold_last'
     n.estop, n.fault, n.started = False, None, None
     n.state = 'waiting_for_imu'

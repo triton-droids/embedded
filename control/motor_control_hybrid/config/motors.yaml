@@ -83,8 +83,8 @@ motor_control_node:
     MAX_VEL_RAD_S: 4.5
     # Coarse guard: a position frame may not ask for more than this
     # |target - measured| (motor coordinates). The tracking policy uses large
-    # errors on purpose (MuJoCo closed loop: ankles p99
-    # 1.1 rad, max 1.2 rad; a 0.5 rad or torque-budget clamp makes it fall),
+    # errors on purpose (closed-loop ankle tracking errors reach
+    # 1.1-1.2 rad; a 0.5 rad or torque-budget clamp destabilizes tracking),
     # so this only stops grossly wrong targets.
     MAX_POSITION_ERROR_RAD: 2.0
     FIRMWARE_CAN_TIMEOUT_S: 1.0

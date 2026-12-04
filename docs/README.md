@@ -1,25 +1,20 @@
-# Simulation documentation
+# Real-Port Documentation
 
 ## Latest checkpoint
 
+- [Real-port alignment record (de-simulation & physical bring-up)](real_port_alignment.md)
 - [2026-11-13 goal-shot tests, successful video and publication scope](reports/2026-11-13-goal-shot.md)
 - [Goal-shot / learned-motion continuation handoff](handoff-goal-shot-2026-11-13.md)
-
-These records were measured on the Jetson `vio-test` tree; its goal-shot code is
-merged into this branch in `f15528ca`.
 
 ## Run and inspect
 
 - [Workspace overview](../README.md)
-- [MuJoCo setup, launch options, controls and limitations](../simulation/humanoid_sim/README.md)
 - [Launch shortcuts](../launch/README.md)
 - [Development container](devcontainer.md)
 - [Remote RViz and fake-motor visualization](remote_rviz.md)
 - [Safety, Web monitoring and ROS visualization](../safety/humanoid_safety/README.md)
-- [Ball chase: camera, football detection, Isaac ROS detector, A*](../simulation/humanoid_ball_chase/README.md)
-- [Model-based walking controller package](../control/walking_controller/README.md)
+- [Ball chase: camera, football detection, Isaac ROS detector, A*](../perception/humanoid_ball_chase/README.md)
 - [Localization: body IMU + cuVSLAM stereo VO](../perception/humanoid_localization/README.md)
-- [VIO and Isaac ROS detection trials](../evaluation/vio_isaac_trials/README.md)
 
 ## Shared control and models
 

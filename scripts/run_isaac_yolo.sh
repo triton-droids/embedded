@@ -6,5 +6,5 @@
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ISAAC_CONTAINER_NAME=humanoid_isaac_yolo \
-ISAAC_LAUNCH=/workspaces/humanoid/simulation/humanoid_ball_chase/launch/isaac_yolo.launch.py \
+ISAAC_LAUNCH=/workspaces/humanoid/perception/humanoid_ball_chase/launch/isaac_yolo.launch.py \
   exec "$repo_dir/scripts/run_cuvslam.sh" "$@"

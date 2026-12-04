@@ -75,8 +75,10 @@ Window Geometry:
 
 def _launch_setup(context, *args, **kwargs):
     model_path = LaunchConfiguration("model").perform(context)
+    use_rviz = LaunchConfiguration("use_rviz").perform(context).lower() == "true"
     rviz_config_path = Path(tempfile.gettempdir()) / "humanoid_leg_description_display.rviz"
-    rviz_config_path.write_text(_build_rviz_config(), encoding="utf-8")
+    if use_rviz:
+        rviz_config_path.write_text(_build_rviz_config(), encoding="utf-8")
 
     robot_description = {
         "robot_description": ParameterValue(Command(["cat ", model_path]), value_type=str)

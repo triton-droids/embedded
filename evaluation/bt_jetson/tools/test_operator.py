@@ -8,10 +8,8 @@
    start-up load lets cpp_control abort the enable on stale feedback), then
    watches /control_core/abstract_command_status for its request: COMPLETED
    means the enable is verified; FAILED/CANCELLED/REJECTED means it is retried.
-2. Release the gantry release_delay_s after the enable is verified: publish
-   /sim/status {"base_held": false} at 2 Hz. sim.launch.py fixes the mode
-   manager to gantry:=sim and the tracking policy to wait for that release;
-   with no simulator this stands in for the operator.
+2. Call /mode_manager/release through std_srvs/Trigger release_delay_s after
+   ENABLE is verified. Retry at 2 Hz until the mode manager accepts the release.
 
 wait_for_ready:=false and verify_enable:=false restore the first rounds'
 behaviour (enable as soon as the service accepts, release 3 s after acceptance).
@@ -26,6 +24,7 @@ from motor_control_interfaces.srv import SubmitAbstractCommand
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 NOT_READY = (None, 'calibrating')
 GIVE_UP = (AbstractCommandStatus.FAILED, AbstractCommandStatus.CANCELLED, AbstractCommandStatus.REJECTED)
@@ -39,7 +38,9 @@ class Operator(Node):
         self.wait_for_ready = bool(self.declare_parameter('wait_for_ready', True).value)
         self.verify = bool(self.declare_parameter('verify_enable', True).value)
         self.client = self.create_client(SubmitAbstractCommand, '/control_core/submit_abstract_command')
-        self.status_pub = self.create_publisher(String, '/sim/status', 2)
+        self.release_client = self.create_client(Trigger, '/mode_manager/release')
+        self.release_pending = None
+        self.released = False
         self.create_subscription(String, '/policy/status', self.on_policy, QoSProfile(
             depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(AbstractCommandStatus, '/control_core/abstract_command_status',
@@ -109,9 +110,24 @@ class Operator(Node):
             self.request_id = None
 
     def release(self):
-        if self.enabled_at is not None and time.monotonic() - self.enabled_at >= self.release_delay:
-            self.status_pub.publish(String(data=json.dumps(
-                {'base_held': False, 'operator_release': True})))
+        if self.released or self.release_pending is not None or self.enabled_at is None:
+            return
+        if time.monotonic() - self.enabled_at < self.release_delay:
+            return
+        if not self.release_client.service_is_ready():
+            self.get_logger().info('waiting for /mode_manager/release')
+            return
+        self.release_pending = self.release_client.call_async(Trigger.Request())
+        self.release_pending.add_done_callback(self.on_release)
+
+    def on_release(self, future):
+        self.release_pending = None
+        response = future.result()
+        if response.success:
+            self.released = True
+            self.get_logger().info(f't={self.t()} operator release accepted: {response.message!r}')
+        else:
+            self.get_logger().warning(f't={self.t()} operator release rejected: {response.message!r}; retrying')
 
 
 def main():

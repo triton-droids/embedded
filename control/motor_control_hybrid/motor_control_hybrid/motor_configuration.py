@@ -3,8 +3,7 @@ from dataclasses import dataclass
 import math
 from .ankle_mapping import AnkleMapper
 
-# RobStride product pages (48 V), same numbers as humanoid_sim/motor_model.py:
-# peak torque (N.m) and output no-load speed (rad/s).
+# RobStride product pages (48 V): peak torque (N.m) and output no-load speed (rad/s).
 MODEL_LIMITS = {
     'rs-02': (17.0, 410 * 2 * math.pi / 60),
     'rs-03': (60.0, 195 * 2 * math.pi / 60),

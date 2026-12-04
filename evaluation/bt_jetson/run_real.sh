@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Test 2: the robot-side stack without MuJoCo, on real time, motors on vcan.
+# Hardware-free verification of the real robot stack with motors on vcan.
 #   evaluation/bt_jetson/run_real.sh <run_name> <wall_seconds> <camera_bag> [ball_chase args...]
 #
-#   ball_chase.launch.py role:=robot   control, tracking policy, mode manager, safety + web,
-#                                      ball-chase vision/world model, behavior tree, head tracker
-#   robstride_can_node (real-port-from-sim, C++ CAN backend) on the vcan link
-#   fake_robstride_motors (real-port-from-sim) answering as the 10 leg motors on that link
-#   fake_imu        body/head IMU at rest + operator gantry release
-#   camera_replay   D435 color/depth/CameraInfo replayed from a recording at 30 Hz
-# test_operator.py enables the motors (the control service the Web console calls) and releases the gantry.
+# humanoid_bringup supplies control, policy, mode manager and safety.
+# ball_chase.launch.py adds perception, behavior tree and head tracking.
+# fake_robstride_motors answers as the ten leg motors on the vcan link.
+# fake_imu publishes a standing body/head IMU; test_operator enables motors and
+# calls /mode_manager/release after control readiness.
+# test_operator.py enables the motors (the control service the Web console calls) and calls mode-manager release.
 set -o pipefail   # no -u: ROS setup scripts read unset variables
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 name="$1"; wall="$2"; bag="$3"; shift 3
@@ -28,7 +27,7 @@ cd "$repo"
 source scripts/activate_rosenv.sh || exit 1
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-188}" ROS_LOCALHOST_ONLY=1
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export CYCLONEDDS_URI="file://$(ros2 pkg prefix humanoid_sim)/share/humanoid_sim/config/cyclonedds_sim.xml"
+export CYCLONEDDS_URI="file://$repo/config/dds/cyclonedds_local.xml"
 pidstat_bin="$(command -v pidstat || echo "$HOME/bin/pidstat")"
 
 # Temporary registry for the CAN backend: the tracked file stays hardware_verified: false.
@@ -70,12 +69,12 @@ tool_pin=(); ctl_pin=(); pin_args=()
 if [[ "${CPU_PIN:-0}" == 1 ]]; then
   tool_pin=(taskset -c 0-3); ctl_pin=(taskset -c 4,5); pin_args=(cpu_pinning:=true)
 fi
-# System python3-can (apt); the simulation rosenv does not see system site-packages.
+# System python3-can (apt); the isolated ROS environment does not see system site-packages.
 can_python="${CAN_PYTHON:-/usr/bin/python3}"
 start fake_motors "${tool_pin[@]}" "$can_python" "$tools/fake_motors_runner.py" \
   "$mch/test" "$vcan" "$out/motors_vcan.yaml"
 # RT=1: its CycloneDDS data threads at SCHED_FIFO 20 (its CAN TX priority), as
-# sim.launch.py's dds_realtime does for cpp_control_node and the policy.
+# humanoid_bringup's dds_realtime does for cpp_control_node and the policy.
 can_dds_uri="$CYCLONEDDS_URI"
 if [[ "${RT:-0}" == 1 && "${DDS_RT:-1}" == 1 ]]; then
   dds_threads=""
@@ -84,10 +83,9 @@ if [[ "${RT:-0}" == 1 && "${DDS_RT:-1}" == 1 ]]; then
   done
   can_dds_uri+=",<CycloneDDS><Domain Id=\"any\"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads></Internal><Threads>$dds_threads</Threads></Domain></CycloneDDS>"
 fi
-# CAN_IN_LAUNCH=1: the launch starts the CAN backend itself (sim.launch.py
-# role:=robot, from this workspace) with the same registry; CAN_BACKEND=python
-# picks python_can_node (needs robstride-dynamics) instead of robstride_can_node.
-can_args=()
+# CAN_IN_LAUNCH=1 lets humanoid_bringup start the selected CAN backend.
+# Otherwise the external robstride_can_node below is the single CAN writer.
+can_args=(can_backend:=none motor_config_file:="$out/motors_vcan.yaml" can_feedback_timeout_s:=0.3)
 if [[ "${CAN_IN_LAUNCH:-0}" == 1 ]]; then
   can_args=(can_backend:="${CAN_BACKEND:-cpp}" motor_config_file:="$out/motors_vcan.yaml" can_feedback_timeout_s:=0.3)
 else
@@ -111,8 +109,7 @@ sleep 3
 rt_args=()
 [[ "${RT:-0}" == 1 ]] && rt_args=(realtime:=true)
 [[ "${RT:-0}" == 1 && "${DDS_RT:-1}" == 0 ]] && rt_args+=(dds_realtime:=false)
-start launch ros2 launch humanoid_ball_chase ball_chase.launch.py role:=robot sim_time:=false \
-  controller:=policy auto_start:=false use_viewer:=false "${rt_args[@]}" \
+start launch ros2 launch humanoid_ball_chase ball_chase.launch.py "${rt_args[@]}" \
   use_bt:=true bt_web:=true mode_manager:=true ros_domain_id:="$ROS_DOMAIN_ID" \
   web_port:="$web_port" bt_web_port:=8092 "${pin_args[@]}" "${can_args[@]}" "$@"
 

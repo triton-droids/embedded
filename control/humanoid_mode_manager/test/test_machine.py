@@ -11,7 +11,7 @@ from humanoid_mode_manager.core.observation import (ControllerStatus, Observatio
 from humanoid_mode_manager.core.states import Mode, NavMode
 
 HEALTHY = Observation(now=0.0, estop=False, supervisor_ok=True, inputs_fresh=True,
-                      controller=ControllerStatus(state='ss'), base_held=True, tilt_rad=0.05,
+                      controller=ControllerStatus(state='ss'), tilt_rad=0.05,
                       angular_speed=0.0)
 
 
@@ -51,6 +51,7 @@ class Run:
 
 def standing(**params):
     """A machine taken BOOT -> DISABLED -> ENABLING -> HOMING -> GANTRY -> STAND."""
+    params.setdefault('controller', 'walk')
     r = Run(**params)
     assert r.step() == Mode.DISABLED
     r.m.request('enable')
@@ -60,7 +61,8 @@ def standing(**params):
     assert r.submitted('home')
     assert r.complete_pending() == Mode.GANTRY
     assert SelectSource(r.m.p.controller) in r.actions
-    assert r.step(base_held=False) == Mode.STAND
+    r.m.request('release')
+    assert r.step() == Mode.STAND
     return r
 
 
@@ -99,13 +101,12 @@ def test_enable_failure_damps_then_faults():
     assert r.submitted('disable')
 
 
-def test_without_homing_and_with_operator_gantry():
-    r = Run(home_on_enable=False, gantry='operator')
+def test_without_homing_and_with_operator_release():
+    r = Run(home_on_enable=False, controller='walk')
     r.step()
     r.m.request('enable')
     r.step()
     assert r.complete_pending() == Mode.GANTRY
-    assert r.step(base_held=None) == Mode.GANTRY
     r.m.request('release')
     assert r.step() == Mode.STAND
 
@@ -161,7 +162,7 @@ def test_disable_request_soft_stops_to_disabled():
 
 
 def test_fall_with_walking_controller_recovery():
-    r = standing()
+    r = standing(getup='walking_controller')
     r.step(cmd_vel_active=True)
     # The controller faults on tilt and starts its own get-up: no FAULT, straight to GETUP.
     rising = ControllerStatus(state='ss', recovery='rise')
@@ -244,6 +245,8 @@ def test_nav_submode_from_localization():
 
 
 def test_unknown_request_and_bad_params():
+    assert MachineParams().controller == 'policy'
+    assert MachineParams().getup == 'none'
     m = ModeMachine(MachineParams())
     assert not m.request('fly')
     with pytest.raises(ValueError):
@@ -273,11 +276,25 @@ def test_external_enable_follows_gantry_release_once():
     r = Run(external_enable=True)
     assert r.step() == Mode.DISABLED
     assert r.step() == Mode.DISABLED          # Still on the gantry.
-    assert r.step(base_held=False) == Mode.GANTRY
+    r.m.request('release')
+    assert r.step() == Mode.GANTRY
     assert r.step() == Mode.STAND
     r.step(estop=True)
     assert r.step(estop=False) == Mode.DISABLED
     assert r.hold(0.5) == Mode.DISABLED       # Not again after an estop.
+
+
+def test_external_enable_boot_does_not_disable_and_later_disables_do():
+    r = Run(external_enable=True)
+    assert r.step() == Mode.DISABLED
+    assert not r.submitted('disable') and SelectSource('none') not in r.actions
+    r.m.request('release')
+    assert r.step() == Mode.GANTRY
+    assert SelectSource(r.m.p.controller) in r.actions
+    assert r.step() == Mode.STAND
+    r.step(estop=True)
+    assert r.step(estop=False) == Mode.DISABLED
+    assert r.submitted('disable') and SelectSource('none') in r.actions
 
 
 def test_supervisor_warning_blocks_enable_but_not_motion():

@@ -6,7 +6,6 @@ Inputs
   /joint_states                         sensor_msgs/JointState (freshness only)
   /imu/data_raw                         sensor_msgs/Imu (tilt, |gyro|)
   controller_status_topic               std_msgs/String JSON (/walk/status or /policy/status)
-  /sim/status                           std_msgs/String JSON 'base_held' (simulation gantry)
   /safety/fall_warning                  std_msgs/Bool (learned fall predictor; optional)
   cmd_vel_in_topic                      geometry_msgs/TwistStamped (task layer, e.g. /ball_chase/cmd_vel)
   /control_core/abstract_command_status motor_control_interfaces/AbstractCommandStatus
@@ -67,7 +66,7 @@ except ImportError:  # pragma: no cover - depends on the built interfaces
 from ..core.actions import (Damp, Kick, ResetController, ResetLocalization, ResetSafety, SelectSource,
                       SubmitCommand, SwitchModel)
 from ..core.machine import MachineParams, ModeMachine
-from ..core.observation import (Observation, parse_base_held, parse_controller_status,
+from ..core.observation import (Observation, parse_controller_status,
                           parse_localization_status, tilt_from_quaternion)
 
 OPERATIONS = {'enable': AbstractCommand.ENABLE, 'disable': AbstractCommand.DISABLE,
@@ -127,13 +126,12 @@ class ModeManagerNode(Node):
         status_topic = self.cfg['controller_status_topic'] or (
             '/walk/status' if self.machine.p.controller == 'walk' else '/policy/status')
 
-        # Latest inputs: value plus receipt time on the node clock (simulated time with use_sim_time).
+        # Latest inputs: value plus receipt time on the node clock.
         self.estop = None
         self.supervisor = (None, '', False)
         self.joints_at = self.imu_at = self.status_at = self.cmd_vel_at = None
         self.tilt = self.angular_speed = None
         self.controller = None
-        self.base_held = None
         self.fall_warning = False
         self.cmd_vel = None
         self.command_stages = {}
@@ -146,7 +144,6 @@ class ModeManagerNode(Node):
         self.create_subscription(JointState, '/joint_states', self._on_joints, qos_profile_sensor_data)
         self.create_subscription(Imu, '/imu/data_raw', self._on_imu, qos_profile_sensor_data)
         self.create_subscription(String, status_topic, self._on_controller, BEST_EFFORT)
-        self.create_subscription(String, '/sim/status', self._on_sim, 10)
         self.create_subscription(Bool, '/safety/fall_warning', self._on_fall_warning, LATCHED)
         self.create_subscription(TwistStamped, self.cfg['cmd_vel_in_topic'], self._on_cmd_vel, BEST_EFFORT)
         self.create_subscription(AbstractCommandStatus, '/control_core/abstract_command_status',
@@ -209,11 +206,6 @@ class ModeManagerNode(Node):
         if status is not None:
             self.controller, self.status_at = status, self._now()
 
-    def _on_sim(self, msg):
-        held = parse_base_held(msg.data)
-        if held is not None:
-            self.base_held = held
-
     def _on_fall_warning(self, msg):
         self.fall_warning = bool(msg.data)
 
@@ -259,7 +251,7 @@ class ModeManagerNode(Node):
         return Observation(
             now=now, estop=self.estop, supervisor_ok=self.supervisor[0],
             supervisor_reason=self.supervisor[1], supervisor_warn=self.supervisor[2], inputs_fresh=not stale, stale_inputs=stale,
-            controller=self.controller, base_held=self.base_held, tilt_rad=self.tilt,
+            controller=self.controller, tilt_rad=self.tilt,
             angular_speed=self.angular_speed, fall_warning=self.fall_warning, cmd_vel_active=moving,
             command_stages=dict(self.command_stages), localization=self.localization)
 

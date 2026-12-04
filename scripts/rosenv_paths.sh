@@ -4,10 +4,8 @@ _expose_workspace_rosenv() {
   local site_dir cmeel_dir package_dir path
   [[ -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python" ]] || return 1
   site_dir="$("$VIRTUAL_ENV/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" || return 1
-  # cmeel wheels (Pinocchio 2.7, TSID) live in a nested site dir that cmeel.pth
-  # appends after PYTHONPATH. A ROS package of the same name (e.g. Humble's
-  # ros-humble-pinocchio 4.x in /opt/ros) would then win and TSID fails to load
-  # (libpinocchio.so not found), so put the rosenv dirs first explicitly.
+  # cmeel wheels (including Pinocchio) live in a nested site dir that cmeel.pth
+  # appends after PYTHONPATH; put these directories first to avoid ABI-mismatched ROS copies.
   cmeel_dir="$("$VIRTUAL_ENV/bin/python" -c 'import sys; print(f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages")')" || return 1
   cmeel_dir="$site_dir/cmeel.prefix/$cmeel_dir"
   if [[ ! ${_ROSENV_SAVED_PYTHONPATH_SET+x} ]]; then
@@ -27,7 +25,7 @@ _expose_workspace_rosenv() {
   # Same for the shared libraries: LD_LIBRARY_PATH (with /opt/ros/<distro>/lib
   # from the ROS setup) is searched before the wheels' RUNPATH, so ROS's
   # libeigenpy.so 3.13 was loaded under Pinocchio 2.7 and crashed it. This also
-  # lets `import tsid` load libpinocchio.so without importing pinocchio first.
+  # keeps the matching Pinocchio shared libraries ahead of ROS system copies.
   # Not restored on `deactivate`.
   package_dir="$site_dir/cmeel.prefix/lib"
   if [[ -d "$package_dir" ]]; then

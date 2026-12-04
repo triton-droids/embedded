@@ -16,6 +16,6 @@ case "${1:-}" in
 esac
 ISAAC_USB=1 \
 ISAAC_CONTAINER_NAME="${ISAAC_CONTAINER_NAME:-humanoid_real_perception}" \
-ISAAC_LAUNCH=/workspaces/humanoid/simulation/humanoid_ball_chase/launch/isaac_yolo.launch.py \
+ISAAC_LAUNCH=/workspaces/humanoid/perception/humanoid_ball_chase/launch/isaac_yolo.launch.py \
   exec "$repo_dir/scripts/run_cuvslam.sh" \
     enable_realsense:=true with_cuvslam:=true "$@"

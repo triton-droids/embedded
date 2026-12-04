@@ -215,9 +215,9 @@ def test_default_reference_still_holds_last_frame(node):
     assert node.reference_frame(node.policy.frames + 100) == (node.policy.frames - 1, 0)
 
 
-def test_sim_reference_clock_waits_for_release_without_stopping_policy(node):
+def test_mode_reference_clock_waits_for_release_without_stopping_policy(node):
     from std_msgs.msg import String
-    node.wait_for_sim_release = True
+    node.wait_for_release = True
     node.previous = np.ones(10, dtype=np.float32)
     node.policy.observation = Mock(wraps=node.policy.observation)
     node.started = time.monotonic() - 1.
@@ -225,12 +225,12 @@ def test_sim_reference_clock_waits_for_release_without_stopping_policy(node):
     node.tick()
     assert node.frame == 0 and len(node.command_pub.messages) == 1
     np.testing.assert_array_equal(node.policy.observation.call_args.args[5], 0.)
-    node.on_sim_status(String(data='{"base_held": true}'))
+    node.on_mode_state(String(data='{"mode": "gantry"}'))
     assert node.reference_started is None
-    node.on_sim_status(String(data='{"base_held": false}'))
+    node.on_mode_state(String(data='{"mode": "stand"}'))
     assert node.reference_started is not None
     first = node.reference_started
-    node.on_sim_status(String(data='{"base_held": false}'))
+    node.on_mode_state(String(data='{"mode": "stand"}'))
     assert node.reference_started == first
     node.reference_started -= .5
     node.on_imu(imu_sample(node))

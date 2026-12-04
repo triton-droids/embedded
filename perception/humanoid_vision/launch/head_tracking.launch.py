@@ -117,7 +117,7 @@ def setup(context):
             'initial_angle_rad', 'max_speed_rad_s', 'max_accel_rad_s2',
             'target_timeout_s', 'control_rate_hz')}
         parameters.update({name: value(name) for name in (
-            'axis', 'camera_info_topic', 'target_topic', 'command_topic')})
+            'axis', 'camera_info_topic', 'target_topic', 'command_topic', 'fallback_topic')})
         actions.append(Node(
             package='humanoid_vision', executable='track_node',
             ros_arguments=['--log-level', value('log_level')],
@@ -149,6 +149,9 @@ def generate_launch_description():
         ('depth_topic', '/camera/camera/aligned_depth_to_color/image_raw', 'Aligned depth'),
         ('target_topic', '/vision/target_center', 'Pixel center connecting detector/tracker'),
         ('command_topic', '/head/servo_target_rad', 'MCU target radians'),
+        ('fallback_topic', '',
+         'Optional lower-priority absolute angle (Float32), followed while no fresh target exists; '
+         'keeps the tracker the only publisher on command_topic'),
         ('show_image', 'false', 'Display box and image centers (requires GUI)'),
         ('use_cuda', 'auto', 'auto uses detector build default; or true/false'),
         ('target_class_id', '-1', 'Only this class becomes the target; -1 any (face), 0 ball (td-perception)'),

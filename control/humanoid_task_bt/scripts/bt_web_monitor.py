@@ -431,7 +431,7 @@ def main(argv=None):
             snap = self.store.payload().get('snapshot') or {}
             topics = snap.get('topics') or {}
             if topics and not topics.get('allow_test_override', False):
-                return False, 'allow_test_override is false on task_bt_node (set use_sim_time:=false or allow_test_override:=true)'
+                return False, 'allow_test_override is false on task_bt_node (set allow_test_override:=true explicitly)'
             self.override_pub.publish(String(data=json.dumps(payload, allow_nan=False)))
             return True, ('override applied' if payload.get('active') else 'override cleared')
 

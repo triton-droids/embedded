@@ -129,10 +129,39 @@ def test_supervisor_death_preserves_last_estop_but_not_current_health():
 def test_replayed_supervisor_and_bool_do_not_renew_health():
     cache = MotorStatusCache()
     cache.observe_supervisor(diagnostic(), 10, 100)
-    assert not cache.observe_supervisor(diagnostic(), 10.4, 100.4)
-    cache.observe_estop(False, 10.6)
-    assert not cache.snapshot(10.6, 100.6)['supervisor_online']
-    assert cache.snapshot(10.6, 100.6)['estop'] is None
+    assert not cache.observe_supervisor(diagnostic(), 11.0, 101.0)
+    cache.observe_estop(False, 12.6)
+    assert not cache.snapshot(12.6, 102.6)['supervisor_online']
+    assert cache.snapshot(12.6, 102.6)['estop'] is None
+
+
+def test_latched_estop_stays_released_across_1hz_supervisor_heartbeats():
+    cache = MotorStatusCache()
+    cache.observe_estop(False, 10.0)
+    assert cache.observe_supervisor(diagnostic(100.0, level=0), 10.0, 100.0)
+    # No repeated /safety/estop messages; only 1 Hz /safety/status heartbeats arrive.
+    for step in (1.0, 2.0, 3.0):
+        assert cache.observe_supervisor(diagnostic(100.0 + step, level=0), 10.0 + step, 100.0 + step)
+        snap = cache.snapshot(10.0 + step + 0.8, 100.0 + step + 0.8)
+        assert snap['supervisor_online'] is True
+        assert snap['estop'] is False
+    # Once supervisor heartbeats stop past supervisor_timeout, estop fails closed to None.
+    stale = cache.snapshot(16.0, 106.0)
+    assert stale['supervisor_online'] is False
+    assert stale['estop'] is None
+    assert stale['last_reported_estop'] is False
+
+
+def test_supervisor_error_or_latched_diagnostic_overrides_stale_false_estop():
+    from diagnostic_msgs.msg import KeyValue
+    cache = MotorStatusCache()
+    cache.observe_estop(False, 10.0)
+    msg = diagnostic(100.0, level=2)
+    msg.status[0].values = [KeyValue(key='latched', value='True')]
+    assert cache.observe_supervisor(msg, 10.0, 100.0)
+    snap = cache.snapshot(10.1, 100.1)
+    assert snap['supervisor_online'] is True
+    assert snap['estop'] is None
 
 
 def test_paused_clock_and_diagnostic_warning_are_separate_from_liveness():
@@ -142,10 +171,10 @@ def test_paused_clock_and_diagnostic_warning_are_separate_from_liveness():
     live = cache.snapshot(10, 100)
     assert live['supervisor_online'] and live['supervisor_level'] == 1
     assert live['estop'] is True
-    assert not cache.snapshot(11, 100)['supervisor_online']
+    assert not cache.snapshot(13.0, 100)['supervisor_online']
 
 
-@pytest.mark.parametrize('stamp', [0, 99, 101])
+@pytest.mark.parametrize('stamp', [0, 97, 101])
 def test_invalid_supervisor_source_stamp_does_not_renew_health(stamp):
     cache = MotorStatusCache()
     assert not cache.observe_supervisor(diagnostic(stamp), 10, 100)

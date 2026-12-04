@@ -40,14 +40,9 @@ if [[ "$mode" == build ]]; then
     "$repo_dir/perception/humanoid_localization/docker"
 fi
 docker image inspect "$image" >/dev/null 2>&1 || { echo "Run '$0 build' first" >&2; exit 1; }
-config=cyclonedds_sim.xml localhost_only=1 split_env=()
-if [[ -n "${DDS_PEER_IP:-}" ]]; then  # Two-host split (scripts/ball_chase_split.sh).
-  : "${DDS_LOCAL_IP:?Set DDS_LOCAL_IP with DDS_PEER_IP}"
-  config=cyclonedds_split.xml localhost_only=0
-  split_env=(-e DDS_LOCAL_IP="$DDS_LOCAL_IP" -e DDS_PEER_IP="$DDS_PEER_IP")
-fi
+localhost_only="${ROS_LOCALHOST_ONLY:-1}"
 name="${ISAAC_CONTAINER_NAME:-humanoid_cuvslam}"
-launch="${ISAAC_LAUNCH:-/workspaces/humanoid/perception/humanoid_localization/launch/cuvslam.launch.py}"
+launch="${ISAAC_LAUNCH:-/workspaces/humanoid/perception/humanoid_ball_chase/launch/isaac_yolo.launch.py}"
 cpuset=()
 [[ -n "${ISAAC_CPUSET:-}" ]] && cpuset=(--cpuset-cpus "$ISAAC_CPUSET")
 usb_args=()
@@ -58,8 +53,8 @@ exec docker run --rm --name "$name" --runtime nvidia "${cpuset[@]}" "${usb_args[
   --network host --ipc host --pid host \
   -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all \
   -v "$repo_dir":/workspaces/humanoid:ro \
-  -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" -e ROS_LOCALHOST_ONLY="$localhost_only" "${split_env[@]}" \
+  -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" -e ROS_LOCALHOST_ONLY="$localhost_only" \
   -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
-  -e CYCLONEDDS_URI="file:///workspaces/humanoid/simulation/humanoid_sim/config/$config" \
+  -e CYCLONEDDS_URI="file:///workspaces/humanoid/config/dds/cyclonedds_local.xml" \
   --entrypoint /bin/bash "$image" -c \
   'source /opt/ros/jazzy/setup.bash && exec ros2 launch "$@"' bash "$launch" "$@"

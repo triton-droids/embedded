@@ -905,10 +905,8 @@ private:
       minimum_command_source_ = now().seconds();
     }
     damp_active_ = true;
-    damp_use_sim_time_ = this->has_parameter("use_sim_time") && this->get_parameter("use_sim_time").as_bool();
     damp_deadline_ = Steady::now() + std::chrono::duration_cast<Steady::duration>(
       std::chrono::duration<double>(req->duration_s));
-    damp_ros_deadline_s_ = now().seconds() + req->duration_s + 0.25;
     damp_current_kd_ = req->kd > 0.0 ? req->kd : damp_kd_;
     res->accepted = true;
     res->message = "Damping soft stop accepted";
@@ -1137,8 +1135,7 @@ private:
     }
 
     if (damp_active_) {
-      const bool expired = damp_use_sim_time_ ?
-        (now().seconds() >= damp_ros_deadline_s_) : (Steady::now() >= damp_deadline_);
+      const bool expired = Steady::now() >= damp_deadline_;
       if (expired) {
         damp_active_ = false;
         publish_disable_all(joint_order);
@@ -1439,8 +1436,8 @@ private:
   rclcpp::Service<DampService>::SharedPtr damp_service_;
 
   std::string active_source_{"default"};
-  bool damp_active_{false}, damp_use_sim_time_{false};
-  double damp_kd_{2.0}, damp_max_duration_s_{10.0}, damp_current_kd_{2.0}, damp_ros_deadline_s_{0.0};
+  bool damp_active_{false};
+  double damp_kd_{2.0}, damp_max_duration_s_{10.0}, damp_current_kd_{2.0};
   Steady::time_point damp_deadline_{};
 
   rclcpp::Publisher<motor_control_interfaces::msg::MotorCommand>::SharedPtr cmd_pub_;

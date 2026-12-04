@@ -13,11 +13,10 @@ setup(
     ],
     install_requires=['setuptools'], zip_safe=True,
     maintainer='Triton Droids', maintainer_email='rul039@ucsd.edu', license='MIT',
-    description='Body IMU attitude plus stereo visual odometry (cuVSLAM) base pose estimate',
+    description='Body IMU, visual and leg-kinematic localization',
     entry_points={'console_scripts': [
         'vio_localizer = humanoid_localization.node:main',
-        'localization_eval = humanoid_localization.evaluate:main',
-        'route_driver = humanoid_localization.route_driver:main',
         'field_localizer = humanoid_localization.field_node:main',
+        'leg_odometry = humanoid_localization.leg_odometry_node:main',
     ]},
 )

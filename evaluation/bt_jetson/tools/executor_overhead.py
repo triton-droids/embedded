@@ -50,7 +50,7 @@ def build(name, imu=True, others=True):
         node.create_subscription(DiagnosticArray, '/safety/status', counter('/safety/status'), BEST_EFFORT)
         node.create_subscription(JointState, '/joint_states', counter('/joint_states'), qos_profile_sensor_data)
         node.create_subscription(String, '/policy/status', counter('/policy/status'), BEST_EFFORT)
-        node.create_subscription(String, '/sim/status', counter('/sim/status'), 10)
+        node.create_subscription(String, '/mode_manager/state', counter('/mode_manager/state'), 10)
         node.create_subscription(Bool, '/safety/fall_warning', counter('/safety/fall_warning'), LATCHED)
         node.create_subscription(TwistStamped, '/cmd_vel', counter('/cmd_vel'), BEST_EFFORT)
         node.create_subscription(String, '/localization/status', counter('/localization/status'), 10)

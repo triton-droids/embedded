@@ -1,9 +1,0 @@
-run=sim2_clean wall_s=600 start=2026-12-02T02:55:54-08:00 host=jetson
-args: kick:=true scene:=clean
-domain=187 rmw=rmw_cyclonedds_cpp
- 02:55:54 up 4 days,  2:02, 19 users,  load average: 4.76, 5.17, 4.40
-               total        used        free      shared  buff/cache   available
-Mem:            7485        3465        1193          51        3008        4020
-shutdown=2026-12-02T03:06:17-08:00
-end=2026-12-02T03:06:23-08:00
-process_died_lines=4

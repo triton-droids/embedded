@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Closed-loop kinematic stand-in for every input task_bt_node reads.
 
-Replaces MuJoCo, the vision pipeline, the walking controller, the mode
+Replaces the vision pipeline, locomotion status publisher, mode
 manager and humanoid_safety with a 2D model, so the behavior tree can be
 exercised (and its CPU cost measured) on the robot computer without the
 rest of the stack.
@@ -9,7 +9,7 @@ rest of the stack.
 Publishes                    (what normally publishes it)
   /safety/estop       Bool   latched   humanoid_safety
   /mode_manager/state String latched   humanoid_mode_manager  {"mode","nav"}
-  /walk/status        String 50 Hz     walking_controller     {"standing","kick","kicks"}
+  /walk/status        String 50 Hz     /walk/status publisher (none on this branch) {"standing","kick","kicks"}
   /ball_chase/status  String 30 Hz     ball_chase world model {"world_model":{...}}
   /ball_chase/goal    PoseStamped 1 Hz ball_chase planner
   TF world -> base_footprint  50 Hz    localization

@@ -26,6 +26,7 @@ from motor_control_interfaces.srv import SubmitAbstractCommand
 from motor_control_interfaces.msg import AbstractCommand, AbstractCommandStatus
 from rclpy.duration import Duration
 from std_msgs.msg import Bool, String
+from std_srvs.srv import Trigger
 import yaml
 
 from .joint_state_monitor_node import valid_joint_state
@@ -33,9 +34,10 @@ from .joint_state_monitor_node import valid_joint_state
 
 class MotorStatusCache:
     """Thread-safe telemetry only. Missing velocity/effort remains unknown."""
-    def __init__(self, registry=None, timeout=0.5):
+    def __init__(self, registry=None, timeout=0.5, supervisor_timeout=2.5):
         self.registry = registry or {}
         self.timeout = timeout
+        self.supervisor_timeout = supervisor_timeout
         self.lock = threading.Lock()
         self.samples = {}
         self.temperatures = {}
@@ -131,14 +133,16 @@ class MotorStatusCache:
         summaries = [s for s in msg.status if s.name == 'humanoid_safety/supervisor'
                      and s.hardware_id == 'humanoid']
         if (len(summaries) != 1 or stamp <= 0
-                or not -0.01 <= ros_now - stamp <= self.timeout):
+                or not -0.01 <= ros_now - stamp <= self.supervisor_timeout):
             return False
         summary = summaries[0]
+        latched = any(kv.key == 'latched' and str(kv.value).strip().lower() == 'true'
+                      for kv in getattr(summary, 'values', ()))
         with self.lock:
             if self.supervisor is not None and stamp <= self.supervisor[1]:
                 return False
             level = summary.level[0] if isinstance(summary.level, bytes) else int(summary.level)
-            self.supervisor = (now, stamp, level, summary.message)
+            self.supervisor = (now, stamp, level, summary.message, latched)
         return True
 
     def snapshot(self, monotonic_now, ros_now):
@@ -165,12 +169,22 @@ class MotorStatusCache:
                     temperature_source_age_ms=None if temp is None else (ros_now - temp[1]) * 1000))
             supervisor = self.supervisor
             supervisor_online = (supervisor is not None and
-                0 <= monotonic_now - supervisor[0] <= self.timeout and
-                -0.01 <= ros_now - supervisor[1] <= self.timeout)
-            estop_fresh = (self.estop_received is not None and
-                0 <= monotonic_now - self.estop_received <= self.timeout)
+                0 <= monotonic_now - supervisor[0] <= self.supervisor_timeout and
+                -0.01 <= ros_now - supervisor[1] <= self.supervisor_timeout)
+            # /safety/estop is latched (TRANSIENT_LOCAL) and only republished on state change;
+            # liveness is proven by /safety/status heartbeats (1 Hz). If diagnostics reports
+            # ERROR or latched=True while the cached estop is False (e.g. safety_node died and
+            # diagnostics_node synthesized a stale latched error), fail closed to unknown.
+            if not supervisor_online or self.estop is None:
+                estop = None
+            elif self.estop is True:
+                estop = True
+            elif supervisor[2] >= 2 or supervisor[4]:
+                estop = None
+            else:
+                estop = False
             return dict(connected=any(m['online'] for m in motors),
-                        estop=self.estop if supervisor_online and estop_fresh else None,
+                        estop=estop,
                         last_reported_estop=self.estop, supervisor_online=supervisor_online,
                         supervisor_level=supervisor[2] if supervisor_online else None,
                         supervisor_message=supervisor[3] if supervisor_online else None,
@@ -464,6 +478,101 @@ class WebActionBridge:
                 self._terminal({6: 'completed', 7: 'failed', 8: 'cancelled', 9: 'rejected'}[msg.stage], msg.message)
 
 
+class ModeReleaseBridge:
+    """Bounded HTTP-to-ROS bridge for operator gantry release (/mode_manager/release)."""
+
+    def __init__(self, client):
+        self.client = client
+        self.lock = threading.Lock()
+        self.pending = queue.Queue(maxsize=1)
+        self.available = False
+        self.busy = False
+        self.deadline = None
+        self.future = None
+        self.sequence = 0
+        self.current_id = None
+        self.result = None
+        self.mode = None
+        self.reason = None
+        self.dry_run = None
+        self.state_received = None
+
+    def on_state(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(data, dict):
+            return
+        with self.lock:
+            mode = data.get('mode')
+            self.mode = str(mode) if isinstance(mode, str) and mode else None
+            reason = data.get('reason')
+            self.reason = str(reason) if isinstance(reason, str) else None
+            dry = data.get('dry_run')
+            self.dry_run = bool(dry) if isinstance(dry, bool) else None
+            self.state_received = time.monotonic()
+
+    def snapshot(self):
+        with self.lock:
+            result = None if self.result is None else dict(self.result)
+            return dict(connected=self.available, mode=self.mode, reason=self.reason,
+                        dry_run=self.dry_run, busy=self.busy, result=result)
+
+    def submit(self, status):
+        if status.get('estop') is not False:
+            raise ValueError('Live, released safety estop is required before gantry release')
+        with self.lock:
+            if not self.available or self.busy:
+                raise ValueError('Mode manager release service unavailable or already pending')
+            request_id = str(uuid.uuid4())
+            self.current_id = request_id
+            self.busy = True
+            self.result = dict(request_id=request_id, action='release', state='queued',
+                               message='Gantry release queued for /mode_manager/release')
+            self.pending.put_nowait(request_id)
+            return dict(self.result)
+
+    def tick(self):
+        with self.lock:
+            self.available = self.client.service_is_ready()
+            if self.busy and self.deadline is not None and time.monotonic() > self.deadline:
+                if self.future is not None:
+                    self.client.remove_pending_request(self.future)
+                self.result.update(state='unknown',
+                                   message='Release service timed out; check /mode_manager/state before retrying.')
+                self.deadline = None
+                self.busy = False
+            try:
+                request_id = self.pending.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self.future = self.client.call_async(Trigger.Request())
+                self.deadline = time.monotonic() + 2.0
+            except Exception as error:
+                self.result.update(state='failed', message=str(error))
+                self.busy = False
+                return
+            self.sequence += 1
+            token = (request_id, self.sequence)
+        self.future.add_done_callback(lambda future, token=token: self.on_response(future, token))
+
+    def on_response(self, future, token=None):
+        with self.lock:
+            if token is not None and token != (self.current_id, self.sequence):
+                return
+            try:
+                response = future.result()
+                state = 'completed' if getattr(response, 'success', False) else 'rejected'
+                message = getattr(response, 'message', '') or ('Release sent' if state == 'completed' else 'Release rejected')
+                self.result.update(state=state, message=message)
+            except Exception as error:
+                self.result.update(state='unknown', message=str(error))
+            self.deadline = None
+            self.busy = False
+
+
 def make_handler(snapshot, static_root, submit=None):
     """Expose status/assets and an optional bounded same-origin action endpoint."""
     class Handler(BaseHTTPRequestHandler):
@@ -535,14 +644,17 @@ class MotorWebNode(Node):
         defaults = dict(source_topic='/joint_states', motor_status_topic='/motor_telemetry',
                         supervisor_status_topic='/safety/status',
                         motor_config_file=default_registry, host='127.0.0.1', port=8080,
-                        state_timeout_s=0.5)
+                        state_timeout_s=0.5, supervisor_timeout_s=2.5)
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         param = lambda key: self.get_parameter(key).value
         timeout = float(param('state_timeout_s'))
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('state_timeout_s must be finite and positive')
-        self.cache = MotorStatusCache(timeout=timeout)
+        supervisor_timeout = float(param('supervisor_timeout_s'))
+        if not math.isfinite(supervisor_timeout) or supervisor_timeout <= 0:
+            raise ValueError('supervisor_timeout_s must be finite and positive')
+        self.cache = MotorStatusCache(timeout=timeout, supervisor_timeout=supervisor_timeout)
         self.live_config = LiveMotorConfig(str(param('motor_config_file')), self.cache)
         self.live_config.refresh(time.monotonic())
         self.source_topic = str(param('source_topic'))
@@ -558,17 +670,31 @@ class MotorWebNode(Node):
                 self.get_clock().now().nanoseconds * 1e-9), QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.action_client = self.create_client(SubmitAbstractCommand, '/control_core/submit_abstract_command')
         self.actions = WebActionBridge(self.action_client, self.get_clock())
-        self.create_timer(0.05, self.actions.tick)
+        self.release_client = self.create_client(Trigger, '/mode_manager/release')
+        self.mode_release = ModeReleaseBridge(self.release_client)
+        self.create_timer(0.05, self._tick_bridges)
         self.create_subscription(AbstractCommandStatus, '/control_core/abstract_command_status',
                                  self.actions.on_status, qos)
+        self.create_subscription(String, '/mode_manager/state',
+                                 self.mode_release.on_state, qos)
         root = Path(get_package_share_directory('humanoid_safety')) / 'web_ui'
         self.server = MonitorHTTPServer((str(param('host')), int(param('port'))),
-                                       make_handler(self.snapshot, root, lambda body: self.actions.submit(body, self.snapshot())))
+                                       make_handler(self.snapshot, root, self._submit_action))
         self.http_thread = threading.Thread(target=self.server.serve_forever,
                                             name='motor-status-http', daemon=True)
         self.http_thread.start()
         self.get_logger().info(f'Motor UI with ROS admission: http://{param("host")}:{self.server.server_port}; '
                                f'DDS source={self.source_topic}, domain={os.getenv("ROS_DOMAIN_ID", "0")}')
+
+    def _tick_bridges(self):
+        self.actions.tick()
+        self.mode_release.tick()
+
+    def _submit_action(self, body):
+        status = self.snapshot()
+        if isinstance(body, dict) and body.get('action') == 'release' and set(body) <= {'action', 'joint_name'}:
+            return self.mode_release.submit(status)
+        return self.actions.submit(body, status)
 
     def on_state(self, msg):
         self.cache.observe(msg, time.monotonic(), self.get_clock().now().nanoseconds * 1e-9)
@@ -580,7 +706,8 @@ class MotorWebNode(Node):
         self.live_config.refresh(time.monotonic())
         result = self.cache.snapshot(time.monotonic(), self.get_clock().now().nanoseconds * 1e-9)
         return dict(result, domain_id=os.getenv('ROS_DOMAIN_ID', '0'), source_topic=self.source_topic,
-                    config=self.live_config.snapshot(), control=self.actions.snapshot())
+                    config=self.live_config.snapshot(), control=self.actions.snapshot(),
+                    mode_manager=self.mode_release.snapshot())
 
     def destroy_node(self):
         self.server.shutdown()

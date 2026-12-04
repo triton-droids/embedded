@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """Passive ROS 2 monitor for a behavior-tree system run; writes one JSON summary.
 
-Subscribes only (never publishes) to the task, safety, mode, walking, vision,
-motor and simulator topics, and records rates, state changes and faults
-against both the wall clock and the ROS clock (simulated time when the run
-uses /clock).
+Subscribes only (never publishes) to task, safety, mode, policy, vision and
+motor topics, and records rates, state changes and faults against wall and ROS clocks.
 
   python3 system_monitor.py --ros-args -p duration_s:=300.0 -p out:=summary.json \
-      [-p use_sim_time:=true] [-p clock_source:=sim]
 """
 
 import json
@@ -18,7 +15,6 @@ from collections import Counter, defaultdict
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from motor_control_interfaces.msg import MotorCommand
-from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
@@ -45,8 +41,6 @@ class Monitor(Node):
         self.duration = float(self.declare_parameter(
             'duration_s', 300.0, ParameterDescriptor(dynamic_typing=True)).value)
         self.out = self.declare_parameter('out', 'summary.json').value
-        self.fall_z = float(self.declare_parameter(
-            'fall_base_z_m', 0.30, ParameterDescriptor(dynamic_typing=True)).value)
         self.wall0 = time.monotonic()
         self.ros0 = None
         self.rx = defaultdict(list)       # topic -> wall receipt times
@@ -70,12 +64,6 @@ class Monitor(Node):
         self.walk_faults = Counter()
         self.ball_wm = Counter()
         self.ball_state = Counter()
-        self.sim_rtf = []
-        self.sim_overruns = None
-        self.sim_faults = Counter()
-        self.sim_time_first = None
-        self.sim_time_last = None
-        self.base_z = []
         self.motor_cmd_modes = Counter()
         self.joint_names = None
         self.snap_n = 0
@@ -109,7 +97,6 @@ class Monitor(Node):
         sub(String, '/walk/status', self.on_walk)
         sub(String, '/policy/status', self.on_policy, qos_profile_sensor_data)  # published best effort
         sub(String, '/ball_chase/status', self.on_ball)
-        sub(String, '/sim/status', self.on_sim)
         sub(String, '/walk/kick', self.on_kick)
         # High-rate topics (100-650 Hz) cost a Python executor a whole core: subscribe
         # them only in a short window in the middle of the run, for their rates.
@@ -118,8 +105,7 @@ class Monitor(Node):
         self.window_at = self.duration * 0.5
         self.window = None          # (start, end, subscriptions)
         self.window_rates = {}
-        # Steady clock, not the node's (simulated) clock: the simulation pauses its
-        # clock on a safety estop, which would otherwise stop the run from ending.
+        # Steady wall clock: monitoring must terminate even if ROS time stalls.
         self.create_timer(1.0, self.check_done, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info(f'monitoring for {self.duration:.0f} s wall -> {self.out}')
 
@@ -259,26 +245,6 @@ class Monitor(Node):
         self.ball_wm[wm.get('status', 'none')] += 1
         self.ball_state[str(st.get('state'))] += 1
 
-    def on_sim(self, msg):
-        try:
-            st = json.loads(msg.data)
-        except ValueError:
-            return
-        t = st.get('sim_time_s')
-        if t is not None:
-            self.sim_time_first = t if self.sim_time_first is None else self.sim_time_first
-            self.sim_time_last = t
-        if st.get('real_time_factor'):
-            self.sim_rtf.append(float(st['real_time_factor']))
-        self.sim_overruns = st.get('physics_overruns', self.sim_overruns)
-        if st.get('control_fault'):
-            self.sim_faults[str(st['control_fault'])[:120]] += 1
-        if st.get('estop_active'):
-            self.sim_faults['estop_active'] += 1
-
-    def on_odom(self, msg):
-        self.base_z.append(msg.pose.pose.position.z)
-
     def on_joints(self, msg):
         if self.joint_names is None:
             self.joint_names = list(msg.name)
@@ -294,7 +260,7 @@ class Monitor(Node):
         if self.window is None and el >= self.window_at:
             subs = [self._sub(t, n, None, qos_profile_sensor_data) for t, n in (
                 (JointState, '/joint_states'), (MotorCommand, '/motor_commands'),
-                (Imu, '/imu/data_raw'), (Odometry, '/sim/ground_truth/odom'),
+                (Imu, '/imu/data_raw'),
                 (Image, '/camera/camera/color/image_raw'),
                 (Image, '/camera/camera/aligned_depth_to_color/image_raw'))]
             self.window = [time.monotonic(), None, subs]
@@ -303,8 +269,7 @@ class Monitor(Node):
             for sub in self.window[2]:
                 self.destroy_subscription(sub)
             span = self.window[1] - self.window[0]
-            for topic in ('/joint_states', '/motor_commands', '/imu/data_raw',
-                          '/sim/ground_truth/odom', '/camera/camera/color/image_raw',
+            for topic in ('/joint_states', '/motor_commands', '/imu/data_raw', '/camera/camera/color/image_raw',
                           '/camera/camera/aligned_depth_to_color/image_raw'):
                 ts = [x for x in self.rx.pop(topic, []) if x >= self.window[0] + 1.0]
                 gaps = [b - a for a, b in zip(ts, ts[1:])]
@@ -328,18 +293,9 @@ class Monitor(Node):
                 'max_gap_wall_s': round(max(gaps), 3) if gaps else None,
             }
         total = sum(self.bt_state.values()) or 1
-        fallen = None
-        if self.base_z:
-            z0 = pct(self.base_z, 0.5)
-            fallen = {'base_z_median_m': z0, 'base_z_min_m': round(min(self.base_z), 3),
-                      'fell': min(self.base_z) < self.fall_z}
         summary = {
             'wall_s': round(wall, 1),
             'ros_clock_s': round(ros_span, 1) if ros_span else None,
-            'sim': {'sim_time_s': [self.sim_time_first, self.sim_time_last],
-                    'rtf_median': pct(self.sim_rtf, 0.5), 'rtf_min': pct(self.sim_rtf, 0.0),
-                    'physics_overruns': self.sim_overruns, 'faults': dict(self.sim_faults)},
-            'base': fallen,
             'bt': {'state_share': {k: round(v / total, 3) for k, v in self.bt_state.most_common()},
                    'ball_state_share': {k: round(v / total, 3)
                                         for k, v in self.bt_ball_state.most_common()},

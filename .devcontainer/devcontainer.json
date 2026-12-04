@@ -1,6 +1,6 @@
 // ROS 2 Humble dev container for Linux hosts. See docs/devcontainer.md.
 {
-  "name": "Humanoid MuJoCo Simulation",
+  "name": "Humanoid Real-Robot Dev",
   "build": { "dockerfile": "Dockerfile" },
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/embedded,type=bind",
   "workspaceFolder": "/workspaces/embedded",

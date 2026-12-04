@@ -5,7 +5,7 @@ Run against a live move_group, e.g.:
   ros2 launch humanoid_full_body_moveit_config inspect.launch.py use_rviz:=false joint_sliders:=false
   ros2 run humanoid_full_body_moveit_config test_plan.py --state preview
 
-With the MuJoCo backend (backend:=mujoco) add --execute to also run each plan.
+Use --execute only when an external FollowJointTrajectory controller is available.
 
 Exit code 0 only if every group produced a plan (and, with --execute, executed it).
 """
@@ -68,7 +68,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--state", default="preview", help="SRDF group_state name to plan to")
     parser.add_argument("--groups", nargs="*", help="subset of groups (default: all with that state)")
-    parser.add_argument("--execute", action="store_true", help="execute each plan (needs backend:=mujoco)")
+    parser.add_argument("--execute", action="store_true", help="execute each plan through an external trajectory controller")
     parser.add_argument("--planning-time", type=float, default=5.0, help="seconds per group")
     args = parser.parse_args()
 

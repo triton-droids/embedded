@@ -98,7 +98,6 @@ def launch_inspection(context):
         "ompl": read_yaml("ompl_planning.yaml"),
     }
     sliders = LaunchConfiguration("joint_sliders")
-    mujoco = LaunchConfiguration("backend").perform(context) == "mujoco"
     use_rviz = LaunchConfiguration("use_rviz").perform(context) == "true"
     rviz = Node(
         package="rviz2", executable="rviz2", name="full_body_rviz", output="screen",
@@ -111,30 +110,21 @@ def launch_inspection(context):
              output="screen", parameters=[description]),
         Node(package="moveit_ros_move_group", executable="move_group", output="screen",
              parameters=[model_parameters, {
-                 "allow_trajectory_execution": mujoco,
+                 "allow_trajectory_execution": False,
                  "moveit_manage_controllers": False,
                  "publish_robot_description_semantic": True,
                  "publish_planning_scene": True,
                  "publish_geometry_updates": True,
                  "publish_state_updates": True,
                  "publish_transforms_updates": True,
-             }, *([read_yaml("moveit_controllers.yaml")] if mujoco else [])]),
+             }]),
     ]
-    if mujoco:
-        # MuJoCo owns /joint_states and executes trajectories; no joint sliders.
-        sim = Node(
-            package="humanoid_full_body_moveit_config", executable="mujoco_sim.py", output="screen",
-            parameters=[{"viewer": LaunchConfiguration("mujoco_viewer").perform(context) == "true",
-                         "urdf": urdf_name}])
-        # Closing the MuJoCo viewer also ends the session.
-        actions += [sim, RegisterEventHandler(OnProcessExit(target_action=sim, on_exit=[Shutdown()]))]
-    else:
-        actions += [
+    actions += [
             Node(package="joint_state_publisher", executable="joint_state_publisher",
                  condition=UnlessCondition(sliders), output="screen", parameters=[description]),
             Node(package="joint_state_publisher_gui", executable="joint_state_publisher_gui",
                  condition=IfCondition(sliders), output="screen", parameters=[description]),
-        ]
+    ]
     if use_rviz:
         # Closing RViz ends the whole inspection session.
         actions += [rviz, RegisterEventHandler(OnProcessExit(target_action=rviz, on_exit=[Shutdown()]))]
@@ -142,7 +132,7 @@ def launch_inspection(context):
 
 
 # simplified: one decimated visual + one per-part convex collision mesh per link (about 1 GB for the stack).
-# detailed: the original 1,086 CAD part meshes (several GB per process; MuJoCo needs about 3 GB).
+# detailed: the original 1,086 CAD part meshes (several GB per process).
 URDF_FILES = {"simplified": "full_body.urdf", "detailed": "full_body_detailed.urdf"}
 
 
@@ -152,9 +142,6 @@ def generate_launch_description():
                               description="simplified meshes, or the detailed per-part CAD meshes"),
         DeclareLaunchArgument("geometry", default_value="auto", choices=["auto", "cad", "skeleton"]),
         DeclareLaunchArgument("joint_sliders", default_value="true", choices=["true", "false"]),
-        DeclareLaunchArgument("backend", default_value="fake", choices=["fake", "mujoco"],
-                              description="fake: joint sliders, plan only; mujoco: MuJoCo executes plans"),
-        DeclareLaunchArgument("mujoco_viewer", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("use_rviz", default_value="true", choices=["true", "false"],
                               description="false runs move_group headless, e.g. for test_plan.py"),
         OpaqueFunction(function=launch_inspection),

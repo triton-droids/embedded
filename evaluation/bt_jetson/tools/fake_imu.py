@@ -4,18 +4,12 @@
 Publishes sensor_msgs/Imu on /imu/data_raw at rate_hz: gravity on +z,
 white noise and a constant gyro bias like the real board, identity
 orientation. Optional /head/imu with the same model.
-
-release_gantry:=true also stands in for the operator's gantry release:
-sim.launch.py fixes humanoid_mode_manager to gantry:=sim, which waits for
-/sim/status base_held=false; there is no simulator in the real-stack test.
 """
-import json
 import random
 
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
-from std_msgs.msg import String
 
 
 class FakeImu(Node):
@@ -31,10 +25,6 @@ class FakeImu(Node):
         if head:
             self.pubs.append(self.create_publisher(Imu, '/head/imu', 10))
         self.create_timer(1.0 / self.rate, self.tick)
-        if bool(self.declare_parameter('release_gantry', False).value):
-            self.sim_pub = self.create_publisher(String, '/sim/status', 2)
-            self.create_timer(0.5, lambda: self.sim_pub.publish(
-                String(data=json.dumps({'base_held': False, 'operator_release': True}))))
 
     def tick(self):
         g = self.rng.gauss
