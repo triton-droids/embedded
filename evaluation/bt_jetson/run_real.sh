@@ -84,11 +84,12 @@ if [[ "${RT:-0}" == 1 && "${DDS_RT:-1}" == 1 ]]; then
   done
   can_dds_uri+=",<CycloneDDS><Domain Id=\"any\"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads></Internal><Threads>$dds_threads</Threads></Domain></CycloneDDS>"
 fi
-# CAN_IN_LAUNCH=1: the launch starts robstride_can_node itself (sim.launch.py
-# role:=robot can_backend:=cpp, from this workspace) with the same registry.
+# CAN_IN_LAUNCH=1: the launch starts the CAN backend itself (sim.launch.py
+# role:=robot, from this workspace) with the same registry; CAN_BACKEND=python
+# picks python_can_node (needs robstride-dynamics) instead of robstride_can_node.
 can_args=()
 if [[ "${CAN_IN_LAUNCH:-0}" == 1 ]]; then
-  can_args=(can_backend:=cpp motor_config_file:="$out/motors_vcan.yaml" can_feedback_timeout_s:=0.3)
+  can_args=(can_backend:="${CAN_BACKEND:-cpp}" motor_config_file:="$out/motors_vcan.yaml" can_feedback_timeout_s:=0.3)
 else
 start robstride_can_node "${ctl_pin[@]}" env -i HOME="$HOME" PATH=/usr/bin:/bin ROS_DOMAIN_ID="$ROS_DOMAIN_ID" \
   ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION="$RMW_IMPLEMENTATION" CYCLONEDDS_URI="$can_dds_uri" \
@@ -123,14 +124,14 @@ if [[ "${PIN:-0}" == 1 ]]; then
       for p in $(pgrep -f "bt-verify|ros2 launch|fake_motors_runner|camera_replay|fake_imu|test_operator"); do
         cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
         case "$cmd" in
-          *tracking_policy_node*|*cpp_control_node*|*robstride_can_node*|*fake_motors_runner*) cores=4,5 ;;
+          *tracking_policy_node*|*cpp_control_node*|*robstride_can_node*|*python_can_node*|*fake_motors_runner*) cores=4,5 ;;
           *) cores=0-3 ;;
         esac
         taskset -a -cp "$cores" "$p" >/dev/null 2>&1
       done
       sleep 0.5
     done
-    for p in $(pgrep -f "tracking_policy_node|cpp_control_node|robstride_can_node|ball_chase_vision"); do
+    for p in $(pgrep -f "tracking_policy_node|cpp_control_node|robstride_can_node|python_can_node|ball_chase_vision"); do
       echo "$(tr '\0' ' ' < /proc/$p/cmdline | cut -c1-90) -> $(taskset -cp $p 2>/dev/null)"
     done > "$out/affinity.txt"
   ) &
@@ -154,7 +155,7 @@ if [[ "${RT:-0}" == 1 || "${RT_CHRT:-0}" == 1 || "${FAKE_RT:-0}" == 1 ]]; then
       done
       sleep 0.5
     done
-    for p in $(pgrep -f "tracking_policy_node|cpp_control_node|fake_motors_runner|robstride_can_node"); do
+    for p in $(pgrep -f "tracking_policy_node|cpp_control_node|fake_motors_runner|robstride_can_node|python_can_node"); do
       echo "== $(tr '\0' ' ' < /proc/$p/cmdline | cut -c1-90)"
       for tid in $(ls /proc/$p/task 2>/dev/null); do
         echo "  $(cat /proc/$p/task/$tid/comm 2>/dev/null): $(chrt -p $tid 2>/dev/null | tr '\n' ' ')"

@@ -525,6 +525,21 @@ r17：第一版绑核，每种配置 300 s 长跑 + 10 次启动试验。r18 / r
 
 和合并前的 r24 / r25 在同一范围，合并没有带来退化；全程 `safety OK`，模式 disabled → gantry → stand → walk。
 
+### Python CAN 后端（m7，`CAN_BACKEND=python`）
+
+`python_can_node` 需要 `robstride-dynamics`（已装进 Jetson 的 rosenv，连同 python-can 4.6.1）。装好后 Jetson 上 `motor_control_hybrid` 的测试 192 通过、10 跳过。端到端（其他同 m5）：
+
+| 组 | 首次 ENABLE 成功 | CAN / JointState 超时 | 安全 | 策略跳拍 /s | 节拍 p99 / max (ms) | CAN 后端 CPU |
+|---|---|---|---|---|---|---|
+| `m7_rt_long`（实时，300 s） | 是 | 0 / 0 | 全程 OK | 2.54 | 40.9 / 82.3 | 97% |
+| `m7_rt_1..3`（实时，75 s） | 3 / 3 | 0 / 0 | OK | 约 4 | 约 42 / 84 | — |
+| `m7_nort_1`（不开实时，75 s） | 是 | 0 / 0 | OK | 4.5 | 60 / 118 | 63% |
+| 对照 `m5_rt_1`（C++ 后端） | 是 | 0 / 0 | OK | 0.19 | 21.2 / 40.5 | 17% |
+
+cpp_control 收到指令的最大时龄：`m7_rt_long` 130 ms，`m5_rt_long` 49 ms。`m7_reset`：IMU 掉线 5 s 触发急停，恢复后第一次 `/safety/reset` 就成功，Python 后端的急停轮询修复也生效。
+
+结论：Python 后端功能上完整（使能、模式切换、急停与复位都正常，没有超时），但一个后端就占约一个核，策略节拍明显变差（每秒跳 2.5–4.5 拍，C++ 约 0.2），开不开实时都一样。部署用 C++ 后端（`can_backend:=cpp`）；Python 后端适合调试和标定。
+
 ### MuJoCo 仿真
 
 合并后 `safety.yaml` 打开的关节位置检查会让仿真急停：`m5_sim_clean` 开始行走约 18 s（仿真时间，还没踢球）左踝到 +0.651 rad，超出训练范围 ±0.6 加 0.05 裕量，安全节点锁定急停，仿真暂停物理时钟。这说明当前行走策略正常走路时踝关节就会超出训练范围约 0.05 rad，上真机同样会急停；踝关节在 CAD 上没有硬限位。策略侧由 sim-locomotion 的 RL 工作处理，这里不改限位。

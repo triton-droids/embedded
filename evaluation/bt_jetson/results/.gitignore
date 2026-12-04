@@ -19,3 +19,4 @@
 # Merge verification: safety reset replies before / after the estop polling fix.
 !real/m3_reset_before/reset.log
 !real/m4_reset_after/reset.log
+!real/m7_reset/reset.log
