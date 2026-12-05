@@ -1,0 +1,61 @@
+# Production Nav2 STVL local costmap for Route B robot-obstacle avoidance.
+# Validated on Jetson Orin Nano 8 GB (JetPack 7.2.1 / ROS 2 Jazzy / Isaac ROS 4.6)
+# with passive RealSense D435 depth (emitter_enabled=0) and ball-masked PointCloud2.
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      use_sim_time: false
+      update_frequency: 10.0
+      publish_frequency: 10.0
+      global_frame: odom
+      robot_base_frame: base_footprint
+      rolling_window: true
+      width: 6
+      height: 6
+      resolution: 0.05
+      robot_radius: 0.22
+      always_send_full_costmap: true
+      plugins: ["stvl_layer"]
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 2.5
+        decay_model: 0               # 0 = linear temporal decay
+        voxel_size: 0.06
+        track_unknown_space: true
+        unknown_threshold: 15
+        mark_threshold: 2
+        update_footprint_enabled: true
+        combination_method: 1
+        origin_z: 0.0
+        publish_voxel_map: false     # Keep false to avoid CPU/DDS overhead
+        transform_tolerance: 0.25
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: rgbd_mark rgbd_clear
+        rgbd_mark:
+          data_type: PointCloud2
+          topic: /obstacles/depth_points
+          marking: true
+          clearing: false
+          obstacle_range: 3.0
+          min_obstacle_height: 0.08
+          max_obstacle_height: 0.95
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "voxel"
+          voxel_min_points: 1
+          clear_after_reading: true
+        rgbd_clear:
+          enabled: true
+          data_type: PointCloud2
+          topic: /obstacles/depth_points
+          marking: false
+          clearing: true
+          max_z: 3.2
+          min_z: 0.35
+          vertical_fov_angle: 0.742
+          horizontal_fov_angle: 0.957
+          decay_acceleration: 5.0
+          model_type: 0

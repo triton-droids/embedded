@@ -2,10 +2,12 @@
 # Real-robot Isaac ROS perception container (Jetson + physical RealSense D435):
 #   realsense2_camera (D435, passive stereo infra1/2 + RGB + aligned depth, emitter off)
 #   + cuVSLAM (stereo VO) + YOLO11n TensorRT (/isaac_yolo/detections)
+#   + optional Nav2 STVL local costmap (with_stvl:=true)
 # all inside one component_container_mt for NITROS zero-copy.
 # Usage:
 #   scripts/run_real_perception.sh check
 #   scripts/run_real_perception.sh
+#   scripts/run_real_perception.sh with_stvl:=true
 #   scripts/run_real_perception.sh realsense_color_profile:=640x480x30 realsense_infra_profile:=640x480x30
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"

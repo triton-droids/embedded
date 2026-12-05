@@ -1,8 +1,11 @@
 """Physical-robot ball perception, world model, task BT and pursuit planning."""
+import os
+
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDescription,
                             OpaqueFunction, SetEnvironmentVariable, SetLaunchConfiguration)
-from launch.conditions import IfCondition, UnlessCondition
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (EnvironmentVariable, LaunchConfiguration,
                                   PathJoinSubstitution, PythonExpression)
@@ -39,6 +42,154 @@ def app_pinning(context):
     return [SetLaunchConfiguration(
         'launch-prefix', f"taskset -c {LaunchConfiguration('app_cpus').perform(context)}")]
 
+
+def _resolve_stvl_backend(requested: str) -> str:
+    """Select nav2 STVL when installed, otherwise fall back to the Python voxel node."""
+    mode = requested.strip().lower()
+    if mode in ('nav2', 'python', 'external'):
+        return mode
+    if mode != 'auto':
+        raise ValueError(f'stvl_backend must be auto, nav2, python or external, got {requested!r}')
+    try:
+        get_package_share_directory('nav2_costmap_2d')
+        get_package_share_directory('spatio_temporal_voxel_layer')
+        return 'nav2'
+    except PackageNotFoundError:
+        return 'python'
+
+
+def _resolve_avoidance_backend(requested: str) -> str:
+    """Select the C++ obstacle backend when installed, with Python fallback."""
+    mode = requested.strip().lower()
+    if mode in ('cpp', 'python'):
+        return mode
+    if mode != 'auto':
+        raise ValueError(
+            f'avoidance_backend must be auto, cpp or python, got {requested!r}')
+    try:
+        get_package_share_directory('humanoid_obstacle_cpp')
+        return 'cpp'
+    except PackageNotFoundError:
+        return 'python'
+
+
+def _resolve_localization_backend(requested: str) -> str:
+    """Select the C++ localization backend when installed, with Python fallback."""
+    mode = requested.strip().lower()
+    if mode in ('cpp', 'python'):
+        return mode
+    if mode != 'auto':
+        raise ValueError(
+            f'localization_backend must be auto, cpp or python, got {requested!r}')
+    try:
+        get_package_share_directory('humanoid_localization_cpp')
+        return 'cpp'
+    except PackageNotFoundError:
+        return 'python'
+
+
+def _build_localization_actions(context):
+    """Start vio_localizer and/or leg_odometry using the selected localization backend."""
+    enable_vio = LaunchConfiguration('enable_vio').perform(context).strip().lower() == 'true'
+    enable_leg = LaunchConfiguration('enable_leg_odometry').perform(context).strip().lower() == 'true'
+    if not enable_vio and not enable_leg:
+        return []
+    backend = _resolve_localization_backend(
+        LaunchConfiguration('localization_backend').perform(context))
+    pkg = 'humanoid_localization_cpp' if backend == 'cpp' else 'humanoid_localization'
+    actions = []
+    if enable_vio:
+        actions.append(Node(
+            package=pkg, executable='vio_localizer', output='screen',
+            parameters=[{'base_frame': 'base_link', 'rig_frame': 'camera_link',
+                         'odom_frame': 'odom', 'publish_tf': True,
+                         'initial_x': 0.0, 'initial_y': 0.0, 'initial_yaw': 0.0}]))
+    if enable_leg:
+        actions.append(Node(
+            package=pkg, executable='leg_odometry', output='screen',
+            parameters=[{'base_forward_axis': 'positive_y', 'odom_topic': '/odom'}]))
+    return actions
+
+
+def _stvl_config_path() -> str:
+    try:
+        share = get_package_share_directory('humanoid_ball_chase')
+        installed = os.path.join(share, 'config', 'stvl_local_costmap.yaml')
+        if os.path.exists(installed):
+            return installed
+    except PackageNotFoundError:
+        pass
+    return os.path.normpath(os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), '..', 'config', 'stvl_local_costmap.yaml'))
+
+
+def _build_depth_obstacle_actions(context):
+    """Start depth ball-mask preprocessing and (when selected) local Nav2 STVL."""
+    avoidance = LaunchConfiguration('avoidance').perform(context).strip().lower()
+    if avoidance not in ('b', 'stvl'):
+        return []
+    backend = _resolve_stvl_backend(LaunchConfiguration('stvl_backend').perform(context))
+    avoidance_backend = _resolve_avoidance_backend(
+        LaunchConfiguration('avoidance_backend').perform(context))
+    depth_package = ('humanoid_obstacle_cpp' if avoidance_backend == 'cpp'
+                     else 'humanoid_ball_chase')
+    depth_executable = ('depth_obstacle_node' if avoidance_backend == 'cpp'
+                        else 'ball_chase_depth_obstacles')
+    actions = [
+        Node(
+            package=depth_package,
+            executable=depth_executable,
+            output='screen',
+            parameters=[{
+                'odom_frame': 'odom',
+                'base_frame': 'base_footprint',
+                'publish_cloud': backend != 'python',
+                'publish_local_costmap': backend == 'python',
+            }],
+        )
+    ]
+    if backend == 'nav2':
+        actions.extend([
+            Node(
+                package='nav2_costmap_2d',
+                executable='nav2_costmap_2d',
+                name='local_costmap',
+                namespace='local_costmap',
+                output='screen',
+                parameters=[_stvl_config_path(), {'use_sim_time': False}],
+            ),
+            Node(
+                package='nav2_lifecycle_manager',
+                executable='lifecycle_manager',
+                name='lifecycle_manager_obstacles',
+                output='screen',
+                parameters=[{
+                    'use_sim_time': False,
+                    'autostart': True,
+                    'node_names': ['/local_costmap/local_costmap'],
+                }],
+            ),
+        ])
+    return actions
+
+
+def _build_avoidance_actions(context):
+    """Start the selected final avoidance backend whenever avoidance is enabled."""
+    avoidance = LaunchConfiguration('avoidance').perform(context).strip().lower()
+    if avoidance == 'off':
+        return []
+    backend = _resolve_avoidance_backend(
+        LaunchConfiguration('avoidance_backend').perform(context))
+    return [Node(
+        package='humanoid_obstacle_cpp' if backend == 'cpp' else 'humanoid_ball_chase',
+        executable='avoidance_node' if backend == 'cpp' else 'ball_chase_avoidance',
+        output='screen',
+        parameters=[{
+            'mode': LaunchConfiguration('avoidance'),
+            'odom_topic': '/odom',
+            'odom_frame': 'odom',
+        }],
+    )]
 
 def generate_launch_description():
     arg = LaunchConfiguration
@@ -130,11 +281,7 @@ def generate_launch_description():
         launch_arguments=robot_args.items())
 
     perception = GroupAction(actions=[
-        Node(package='humanoid_localization', executable='vio_localizer', output='screen',
-             condition=IfCondition(arg('enable_vio')),
-             parameters=[{'base_frame': 'base_link', 'rig_frame': 'camera_link',
-                          'odom_frame': 'odom', 'publish_tf': True,
-                          'initial_x': 0.0, 'initial_y': 0.0, 'initial_yaw': 0.0}]),
+        OpaqueFunction(function=_build_localization_actions),
         Node(package='humanoid_localization', executable='field_localizer', output='screen',
              condition=IfCondition(arg('enable_field_loc')),
              parameters=[{'initial_mode': arg('field_loc_init'),
@@ -143,14 +290,25 @@ def generate_launch_description():
                           'base_yaw_offset': 0.0,
                           'base_height_m': 0.63}]),
         Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
-             condition=UnlessCondition(arg('use_bt')), parameters=vision_params),
+             condition=IfCondition(PythonExpression([
+                 "'", arg('use_bt'), "'.lower() not in ('true', '1') and '", arg('avoidance'), "' == 'off'"
+             ])),
+             parameters=vision_params),
+        Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
+             condition=IfCondition(PythonExpression([
+                 "'", arg('use_bt'), "'.lower() not in ('true', '1') and '", arg('avoidance'), "' != 'off'"
+             ])),
+             parameters=vision_params,
+             remappings=[('/ball_chase/cmd_vel', '/ball_chase/cmd_vel_direct')]),
         Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
              condition=IfCondition(arg('use_bt')), parameters=vision_params,
              remappings=[('/ball_chase/cmd_vel', '/ball_chase/legacy_cmd_vel'),
                          ('/walk/kick', '/ball_chase/legacy_kick')]),
         Node(package='humanoid_task_bt', executable='task_bt_node', name='task_bt_node',
              condition=IfCondition(arg('use_bt')), output='screen', parameters=[{
-                 'cmd_vel_topic': '/ball_chase/cmd_vel',
+                 'cmd_vel_topic': PythonExpression([
+                     "'/ball_chase/cmd_vel_direct' if '", arg('avoidance'), "' != 'off' else '/ball_chase/cmd_vel'"
+                 ]),
                  # Never /head/servo_target_rad directly: the yaw tracker forwards this
                  # angle only while it has no fresh target (bt_head_search:=true).
                  'head_yaw_topic': '/task_bt/head_yaw_rad',
@@ -165,6 +323,11 @@ def generate_launch_description():
                  'goal_y_m': ParameterValue(arg('shoot_goal_y_m'), value_type=float),
                  'allow_test_override': False,
              }]),
+        OpaqueFunction(function=_build_depth_obstacle_actions),
+        # Local avoidance stays in REP-105 odom (shared with vision_node,
+        # ball_chase_depth_obstacles and Nav2 STVL) so it never depends on a
+        # world -> odom transform even when enable_vio:=true.
+        OpaqueFunction(function=_build_avoidance_actions),
         Node(package='humanoid_task_bt', executable='bt_web_monitor', name='bt_web_monitor',
              condition=IfCondition(PythonExpression([
                  "'", arg('use_bt'), "' == 'true' and '", arg('bt_web'), "' == 'true'"])),
@@ -175,9 +338,6 @@ def generate_launch_description():
              condition=IfCondition(arg('enable_astar')), output='screen',
              parameters=[{'odom_topic': PythonExpression([
                  "'/localization/odom' if '", arg('enable_vio'), "' == 'true' else '/odom'"])}]),
-        Node(package='humanoid_localization', executable='leg_odometry', output='screen',
-             condition=IfCondition(arg('enable_leg_odometry')),
-             parameters=[{'base_forward_axis': 'positive_y', 'odom_topic': '/odom'}]),
         Node(package='humanoid_vision', executable='track_node', name='pitch_tracker',
              condition=IfCondition(arg('enable_pitch_tracking')), output='screen', parameters=[{
                  'axis': 'pitch', 'command_topic': '/head/tilt_target_rad',
@@ -190,6 +350,26 @@ def generate_launch_description():
     return LaunchDescription(
         [DeclareLaunchArgument(name, default_value=value) for name, value in robot_defaults]
         + [DeclareLaunchArgument(name, default_value=value) for name, value in perception_defaults]
+        + [DeclareLaunchArgument(
+               'avoidance', default_value='off',
+               choices=['off', 'A', 'B', 'stvl'],
+               description='Robot obstacle avoidance mode: off (legacy), A (YOLO tracks), '
+                           'B (recommended: YOLO + STVL + ball mask), or stvl (depth STVL + ball mask)'),
+           DeclareLaunchArgument(
+               'avoidance_backend', default_value='auto',
+               choices=['auto', 'cpp', 'python'],
+               description='Obstacle processing backend: auto picks C++ when installed, '
+                           'otherwise Python'),
+           DeclareLaunchArgument(
+               'localization_backend', default_value='auto',
+               choices=['auto', 'cpp', 'python'],
+               description='VIO and leg odometry backend: auto picks C++ when installed, '
+                           'otherwise Python'),
+           DeclareLaunchArgument(
+               'stvl_backend', default_value='auto',
+               choices=['auto', 'nav2', 'python', 'external'],
+               description='With avoidance:=B|stvl: auto picks nav2 STVL if installed else '
+                           'python voxel fallback; external assumes a perception container runs Nav2 STVL')]
         + [DeclareLaunchArgument(name, default_value=PathJoinSubstitution(parts))
            for name, parts in paths]
         + [SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),

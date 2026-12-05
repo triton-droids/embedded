@@ -20,7 +20,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 
 
 def engine_path(onnx_path):
@@ -236,6 +235,7 @@ class FootballDetector:
         path=Path(model_path) if model_path else assets_directory()/'td-perception.onnx'
         if device not in ('cpu', 'gpu'):
             raise ValueError("device must be 'cpu' or 'gpu'")
+        import onnxruntime as ort
         options=ort.SessionOptions();options.intra_op_num_threads=1;options.inter_op_num_threads=1
         self.session=ort.InferenceSession(str(path),sess_options=options,providers=['CPUExecutionProvider'])
         model_input=self.session.get_inputs()[0]
