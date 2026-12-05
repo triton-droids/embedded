@@ -1,0 +1,544 @@
+<mxfile host="app.diagrams.net" type="device">
+  <diagram id="df" name="Data flow (sensors to state)">
+    <mxGraphModel dx="1600" dy="1050" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1520" pageHeight="1040" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="df-title" value="Real-Robot Data Flow (real-port-from-sim)" style="text;html=1;fontSize=18;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="24" y="6" width="1472" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="df-sub" value="real-port-from-sim (d54f25b7): run_real_perception.sh with_stvl:=true + ball_chase.launch.py use_bt:=true mode_manager:=true enable_vio:=true avoidance:=B (C++17 obstacle &amp; localization)" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=11;spacing=4;fillColor=#ffffff;strokeColor=#cbd5e1;" vertex="1" parent="1">
+          <mxGeometry x="24" y="36" width="1472" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="df-g_hw" value="1. Physical Hardware" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;dashed=1;strokeColor=#b3b3b3;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="24" y="92" width="248" height="868" as="geometry" />
+        </mxCell>
+        <mxCell id="df-g_drv" value="2. Drivers &amp; Isaac NITROS Container" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;dashed=1;strokeColor=#b3b3b3;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="330" y="92" width="316" height="868" as="geometry" />
+        </mxCell>
+        <mxCell id="df-g_proc" value="3. Perception, Localization &amp; STVL" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;dashed=1;strokeColor=#b3b3b3;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="748" y="92" width="336" height="868" as="geometry" />
+        </mxCell>
+        <mxCell id="df-g_use" value="4. State, Supervision &amp; Control" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;dashed=1;strokeColor=#b3b3b3;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1188" y="92" width="308" height="868" as="geometry" />
+        </mxCell>
+        <mxCell id="df-g_isaac" value="Isaac ROS 4.6 Container (NITROS)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f8fbff;dashed=1;strokeColor=#3b82f6;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#1d4ed8;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="342" y="412" width="292" height="368" as="geometry" />
+        </mxCell>
+        <mxCell id="df-M" value="&lt;b&gt;RobStride Leg Motors ×10&lt;/b&gt;&lt;br&gt;can1 (hip1/hip2/thigh/knee/ankle)&lt;br&gt;MIT commands in, feedback out&lt;br&gt;hardware_verified: false" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="128" width="216" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="df-IMU" value="&lt;b&gt;Body IMU (ESP32-S3 + BNO085)&lt;/b&gt;&lt;br&gt;policy_imu_microros (HWCDC)&lt;br&gt;publishes /imu/data_raw @ 100 Hz" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="276" width="216" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="df-CAM" value="&lt;b&gt;RealSense D435 (USB 3.2)&lt;/b&gt;&lt;br&gt;Color + Aligned Depth + Infra1/2&lt;br&gt;640×480 @ 15 or 30 Hz, emitter=0" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="448" width="216" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="df-HMCU" value="&lt;b&gt;Head MCU (ESP32-S3 + MPU6500)&lt;/b&gt;&lt;br&gt;humanoid_vision_microros (HWCDC)&lt;br&gt;yaw in: /head/servo_target_rad&lt;br&gt;out: /head/imu (~86 Hz) +&lt;br&gt;/head/mcu_status (1 Hz)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="816" width="216" height="114" as="geometry" />
+        </mxCell>
+        <mxCell id="df-CAN" value="&lt;b&gt;robstride_can_node (C++, default)&lt;/b&gt;&lt;br&gt;fallback: python_can_node&lt;br&gt;RT RX/TX SCHED_RR 21/20 (cores 4–5)&lt;br&gt;pub: /joint_states, /motor_telemetry" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="348" y="128" width="280" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="df-BAGENT" value="&lt;b&gt;micro_ros_agent (body IMU)&lt;/b&gt;&lt;br&gt;robot.launch.py start_body_imu_agent&lt;br&gt;native or Docker (FastDDS loopback)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="348" y="276" width="280" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="df-RS" value="&lt;b&gt;realsense2_camera (Composable)&lt;/b&gt;&lt;br&gt;Color, Aligned Depth, Infra1/2, TF&lt;br&gt;zero-copy NITROS in container" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="356" y="442" width="264" height="68" as="geometry" />
+        </mxCell>
+        <mxCell id="df-YOLO" value="&lt;b&gt;DnnEncoder + TRT + YOLOv8Decoder&lt;/b&gt;&lt;br&gt;YOLO11n FP16 (td-perception)&lt;br&gt;pub: /isaac_yolo/detections (~28 Hz)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="356" y="526" width="264" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="df-VSLAM" value="&lt;b&gt;cuVSLAM (VisualSlamNode)&lt;/b&gt;&lt;br&gt;Infra1/2 stereo (+ opt. /head/imu)&lt;br&gt;pub: /visual_slam/tracking/odometry" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="356" y="608" width="264" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="df-STVL" value="&lt;b&gt;Nav2 STVL (nav2_costmap_2d, C++)&lt;/b&gt;&lt;br&gt;with_stvl:=true · 6×6m @ 0.05m odom&lt;br&gt;pub: /local_costmap/costmap (4% CPU)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1f5fe;strokeColor=#0284c7;fontColor=#0c4a6e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="356" y="696" width="264" height="68" as="geometry" />
+        </mxCell>
+        <mxCell id="df-HAGENT" value="&lt;b&gt;micro_ros_agent (head MCU)&lt;/b&gt;&lt;br&gt;head_agent_mode:=docker|native&lt;br&gt;FastDDS loopback XML · ROS_DOMAIN=0" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="348" y="834" width="280" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="df-LEG" value="&lt;b&gt;leg_odometry (C++17, URDF FK)&lt;/b&gt;&lt;br&gt;humanoid_localization_cpp (4% CPU)&lt;br&gt;pub: /odom + TF odom→base_footprint&lt;br&gt;→base_link (STVL ground height z)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1f5fe;strokeColor=#0284c7;fontColor=#0c4a6e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="766" y="128" width="300" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="df-VIO" value="&lt;b&gt;vio_localizer (C++17, 50 Hz)&lt;/b&gt;&lt;br&gt;humanoid_localization_cpp (7% CPU)&lt;br&gt;fuses /imu/data_raw + cuVSLAM + TF&lt;br&gt;pub: /localization/odom + TF world→odom" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1f5fe;strokeColor=#0284c7;fontColor=#0c4a6e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="766" y="222" width="300" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="df-FIELD" value="&lt;b&gt;field_localizer (MCL, opt. enable_field_loc)&lt;/b&gt;&lt;br&gt;fuses /localization/odom + YOLO landmarks&lt;br&gt;pub: TF field→world" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#6c8ebf;fontColor=#334155;fontSize=11;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="766" y="316" width="300" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="df-VIS" value="&lt;b&gt;ball_chase_vision (world model)&lt;/b&gt;&lt;br&gt;Isaac YOLO + Aligned Depth + TF odom&lt;br&gt;pub: /ball_chase/status, /ball_chase/head_target&lt;br&gt;/vision/ball_3d_position, /vision/target_center" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="766" y="396" width="300" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="df-DEPTH" value="&lt;b&gt;depth_obstacle_node (C++17, 9% CPU)&lt;/b&gt;&lt;br&gt;humanoid_obstacle_cpp (Route-B STVL)&lt;br&gt;ball-masked depth → /obstacles/depth_points&lt;br&gt;(pre-throttled 10 Hz, zero-copy cache)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1f5fe;strokeColor=#0284c7;fontColor=#0c4a6e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="766" y="498" width="300" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="df-AVOID" value="&lt;b&gt;avoidance_node (C++17, 9% CPU)&lt;/b&gt;&lt;br&gt;humanoid_obstacle_cpp · fail-closed&lt;br&gt;fuses STVL costmap + YOLO robots + /odom&lt;br&gt;pub: /ball_chase/cmd_vel, /obstacles/track_grid" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1f5fe;strokeColor=#0284c7;fontColor=#0c4a6e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="766" y="598" width="300" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="df-HEAD" value="&lt;b&gt;track_node (yaw) + pitch_tracker (C++)&lt;/b&gt;&lt;br&gt;yaw sole writer → /head/servo_target_rad&lt;br&gt;visual target wins; BT yaw as fallback&lt;br&gt;pitch → /head/tilt_target_rad" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="766" y="706" width="300" height="88" as="geometry" />
+        </mxCell>
+        <mxCell id="df-HSTATE" value="&lt;b&gt;head_state_node (C++)&lt;/b&gt;&lt;br&gt;pub: /head/joint_states (neck yaw/pitch)&lt;br&gt;head_state_source:=command (or mcu)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="766" y="822" width="300" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="df-CPP" value="&lt;b&gt;cpp_control_node (C++, RT)&lt;/b&gt;&lt;br&gt;cores 4–5 · SCHED_RR 18&lt;br&gt;sole /motor_commands arbiter" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1206" y="128" width="272" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="df-POL" value="&lt;b&gt;tracking_policy_node (50 Hz ONNX)&lt;/b&gt;&lt;br&gt;cores 4–5 · SCHED_FIFO 15&lt;br&gt;phase-locked to /joint_states + IMU" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1206" y="222" width="272" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="df-SAFE" value="&lt;b&gt;safety_node + motor_web_node&lt;/b&gt;&lt;br&gt;independent latched /safety/estop&lt;br&gt;watchdogs (always on) + WebUI (:8080)&lt;br&gt;+ advisory fall_predictor_node" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1206" y="316" width="272" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="df-MM" value="&lt;b&gt;mode_manager&lt;/b&gt;&lt;br&gt;BOOT→DISABLED→GANTRY→STAND&lt;br&gt;reads /imu/data_raw, /joint_states" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1206" y="422" width="272" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="df-BT" value="&lt;b&gt;task_bt_node (BehaviorTree.CPP)&lt;/b&gt;&lt;br&gt;20 Hz soccer FSM + bt_web_monitor&lt;br&gt;pub: /ball_chase/cmd_vel_direct&lt;br&gt;and /task_bt/head_yaw_rad" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1206" y="518" width="272" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="df-RSP" value="&lt;b&gt;robot_state_publisher&lt;/b&gt;&lt;br&gt;with-head URDF (STS3215 rev_i)&lt;br&gt;Unified REP-105 TF tree:&lt;br&gt;field→world→odom→base_footprint&lt;br&gt;→base_link→torso→head_base_link&lt;br&gt;→neck_yaw→neck_pitch→camera_link" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1206" y="650" width="272" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="df-ASTAR" value="&lt;b&gt;ball_chase_astar (opt. enable_astar)&lt;/b&gt;&lt;br&gt;global A* on /ball_chase/map +&lt;br&gt;extra_grid_topics → global_path" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#6c8ebf;fontColor=#334155;fontSize=11;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="1206" y="822" width="272" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e1" value="CAN" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=2.0;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.0;entryY=0.5;entryDx=0;entryDy=0;startArrow=block;startFill=1;" edge="1" parent="1" source="df-M" target="df-CAN">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e2" value="USB" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.6;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-IMU" target="df-BAGENT">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e3" value="USB 3.2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.8;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-CAM" target="df-RS">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e4" value="USB" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=2.0;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.0;entryY=0.5;entryDx=0;entryDy=0;startArrow=block;startFill=1;" edge="1" parent="1" source="df-HMCU" target="df-HAGENT">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e5" value="Color (NITROS)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#1d4ed8;fontColor=#1d4ed8;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-RS" target="df-YOLO">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e6" value="Infra1/2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#1d4ed8;fontColor=#1d4ed8;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.0;exitY=0.8;exitDx=0;exitDy=0;entryX=0.0;entryY=0.3;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-RS" target="df-VSLAM">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="346" y="496" />
+              <mxPoint x="346" y="629" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e7" value="/joint_states" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.38;exitDx=0;exitDy=0;entryX=0.0;entryY=0.45;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-CAN" target="df-LEG">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e8" value="/joint_states" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.14;exitDx=0;exitDy=0;entryX=0.0;entryY=0.28;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-CAN" target="df-CPP">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="664" y="141" />
+              <mxPoint x="664" y="78" />
+              <mxPoint x="1120" y="78" />
+              <mxPoint x="1120" y="149" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e9" value="/joint_states" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.62;exitDx=0;exitDy=0;entryX=0.0;entryY=0.3;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-CAN" target="df-POL">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="664" y="185" />
+              <mxPoint x="664" y="211" />
+              <mxPoint x="1112" y="211" />
+              <mxPoint x="1112" y="244" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e10" value="/motor_telemetry, /can_timing" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.85;exitDx=0;exitDy=0;entryX=0.0;entryY=0.25;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-CAN" target="df-SAFE">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="656" y="206" />
+              <mxPoint x="656" y="307" />
+              <mxPoint x="1124" y="307" />
+              <mxPoint x="1124" y="338" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e11" value="/imu/data_raw" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.3;exitDx=0;exitDy=0;entryX=0.0;entryY=0.65;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-BAGENT" target="df-VIO">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="678" y="299" />
+              <mxPoint x="678" y="273" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e12" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.15;exitDx=0;exitDy=0;entryX=0.0;entryY=0.78;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-BAGENT" target="df-LEG">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="672" y="287" />
+              <mxPoint x="672" y="189" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e13" value="/imu/data_raw" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.7;exitDx=0;exitDy=0;entryX=0.0;entryY=0.65;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-BAGENT" target="df-SAFE">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="670" y="329" />
+              <mxPoint x="670" y="384" />
+              <mxPoint x="1118" y="384" />
+              <mxPoint x="1118" y="372" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e14" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.48;exitDx=0;exitDy=0;entryX=0.0;entryY=0.72;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-BAGENT" target="df-POL">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="684" y="312" />
+              <mxPoint x="684" y="308" />
+              <mxPoint x="1106" y="308" />
+              <mxPoint x="1106" y="275" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e15" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.86;exitDx=0;exitDy=0;entryX=0.0;entryY=0.45;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-BAGENT" target="df-MM">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="664" y="341" />
+              <mxPoint x="664" y="388" />
+              <mxPoint x="1100" y="388" />
+              <mxPoint x="1100" y="455" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e16" value="RGB+Depth+Info" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.35;exitDx=0;exitDy=0;entryX=0.0;entryY=0.62;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-RS" target="df-VIS">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="694" y="466" />
+              <mxPoint x="694" y="448" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e17" value="Aligned Depth" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.78;exitDx=0;exitDy=0;entryX=0.0;entryY=0.32;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-RS" target="df-DEPTH">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="694" y="495" />
+              <mxPoint x="694" y="524" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e18" value="/isaac_yolo/detections" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.22;exitDx=0;exitDy=0;entryX=0.0;entryY=0.85;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-YOLO" target="df-VIS">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="724" y="540" />
+              <mxPoint x="724" y="467" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e19" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.52;exitDx=0;exitDy=0;entryX=0.0;entryY=0.6;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-YOLO" target="df-DEPTH">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="724" y="560" />
+              <mxPoint x="724" y="547" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e20" value="robot boxes" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.84;exitDx=0;exitDy=0;entryX=0.0;entryY=0.22;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-YOLO" target="df-AVOID">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="712" y="581" />
+              <mxPoint x="712" y="616" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e21" value="/visual_slam/tracking/odometry" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#0284c7;fontColor=#0284c7;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.3;exitDx=0;exitDy=0;entryX=0.0;entryY=0.88;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-VSLAM" target="df-VIO">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="736" y="629" />
+              <mxPoint x="736" y="291" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e22" value="/obstacles/depth_points" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#0284c7;fontColor=#0284c7;strokeWidth=1.8;endArrow=block;endFill=1;exitX=0.0;exitY=0.88;exitDx=0;exitDy=0;entryX=1.0;entryY=0.25;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-DEPTH" target="df-STVL">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="684" y="570" />
+              <mxPoint x="684" y="713" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e23" value="/local_costmap/costmap" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#0284c7;fontColor=#0284c7;strokeWidth=1.8;endArrow=block;endFill=1;exitX=1.0;exitY=0.68;exitDx=0;exitDy=0;entryX=0.0;entryY=0.78;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-STVL" target="df-AVOID">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="712" y="742" />
+              <mxPoint x="712" y="664" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e24" value="/head/imu (opt. imu_fusion)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#64748b;fontColor=#64748b;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.12;exitY=0.0;exitDx=0;exitDy=0;entryX=0.0;entryY=0.75;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="df-HAGENT" target="df-VSLAM">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="382" y="796" />
+              <mxPoint x="336" y="796" />
+              <mxPoint x="336" y="661" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e25" value="/ball_chase/status" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.0;entryY=0.22;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-VIS" target="df-BT">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1134" y="438" />
+              <mxPoint x="1134" y="538" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e26" value="/ball_chase/head_target" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#7e22ce;fontColor=#7e22ce;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.82;exitDx=0;exitDy=0;entryX=1.0;entryY=0.22;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-VIS" target="df-HEAD">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1098" y="465" />
+              <mxPoint x="1098" y="725" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e27" value="/ball_chase/cmd_vel_direct" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#0284c7;fontColor=#0284c7;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.0;exitY=0.55;exitDx=0;exitDy=0;entryX=1.0;entryY=0.55;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-BT" target="df-AVOID">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1148" y="569" />
+              <mxPoint x="1148" y="644" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e28" value="/task_bt/head_yaw_rad" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#7e22ce;fontColor=#7e22ce;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.0;exitY=0.82;exitDx=0;exitDy=0;entryX=1.0;entryY=0.55;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-BT" target="df-HEAD">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1162" y="593" />
+              <mxPoint x="1162" y="754" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e29" value="/head/servo_target_rad" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#7e22ce;fontColor=#7e22ce;strokeWidth=1.6;endArrow=block;endFill=1;exitX=0.0;exitY=0.75;exitDx=0;exitDy=0;entryX=1.0;entryY=0.35;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-HEAD" target="df-HAGENT">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="694" y="772" />
+              <mxPoint x="694" y="862" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e30" value="yaw / pitch cmds" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#7e22ce;fontColor=#7e22ce;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-HEAD" target="df-HSTATE">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e31" value="/head/joint_states" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.4;exitDx=0;exitDy=0;entryX=0.0;entryY=0.82;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-HSTATE" target="df-RSP">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1140" y="852" />
+              <mxPoint x="1140" y="760" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e32" value="/odom + TF odom→base_link" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#0284c7;fontColor=#0284c7;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.55;exitDx=0;exitDy=0;entryX=0.0;entryY=0.16;entryDx=0;entryDy=0;" edge="1" parent="1" source="df-LEG" target="df-RSP">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1176" y="171" />
+              <mxPoint x="1176" y="671" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-e33" value="/localization/odom" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.72;exitY=1.0;exitDx=0;exitDy=0;entryX=0.72;entryY=0.0;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="df-VIO" target="df-FIELD">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="df-e34" value="/obstacles/track_grid" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.85;exitDx=0;exitDy=0;entryX=0.0;entryY=0.55;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="df-AVOID" target="df-ASTAR">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1124" y="669" />
+              <mxPoint x="1124" y="864" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="df-legend" value="Legend: green = physical hardware · blue = drivers / Isaac NITROS / control · cyan = C++17 perception / localization / STVL · purple = vision &amp;amp; head · orange = safety · yellow = mode · dashed = optional.&lt;br&gt;REP-105 TF tree: field (field_localizer) → world (vio_localizer) → odom (leg_odometry) → base_footprint → base_link → torso → head_base_link → neck_yaw_link → neck_pitch_link → camera_link." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=10.5;spacing=6;fillColor=#ffffff;strokeColor=#cbd5e1;" vertex="1" parent="1">
+          <mxGeometry x="24" y="980" width="1472" height="48" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="cf" name="Control flow (intent to motors)">
+    <mxGraphModel dx="1600" dy="1050" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1360" pageHeight="1020" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="cf-title" value="Real-Robot Control Flow &amp; Safety Gates (real-port-from-sim)" style="text;html=1;fontSize=18;fontStyle=1;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="24" y="6" width="1312" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-sub" value="Single-writer motor ownership (cpp_control_node) + independent latched /safety/estop + operator gantry release (/mode_manager/release) · motors.yaml: hardware_verified=false" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;fontSize=11;spacing=4;fillColor=#ffffff;strokeColor=#cbd5e1;" vertex="1" parent="1">
+          <mxGeometry x="24" y="36" width="1312" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-g_high" value="1. Mission, Obstacle Avoidance &amp; Mode Orchestration (cores 0–3)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;dashed=1;strokeColor=#b3b3b3;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="24" y="102" width="956" height="266" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-g_rt" value="2. Real-Time Control &amp; Actuator Path (cores 4–5 · SCHED_FIFO / SCHED_RR)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;dashed=1;strokeColor=#b3b3b3;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="24" y="392" width="956" height="540" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-g_safe" value="3. Independent Safety &amp; Operator" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;dashed=1;strokeColor=#b3b3b3;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;fontColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1012" y="102" width="324" height="830" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-BT" value="&lt;b&gt;task_bt_node (BehaviorTree.CPP)&lt;/b&gt;&lt;br&gt;20 Hz soccer FSM · bt_web_monitor&lt;br&gt;require_mode_manager: true&lt;br&gt;pub: /ball_chase/cmd_vel_direct&lt;br&gt;and /task_bt/head_yaw_rad" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="44" y="138" width="240" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-AVOID" value="&lt;b&gt;avoidance_node (C++17 Route-B)&lt;/b&gt;&lt;br&gt;fail-closed watchdogs (odom + STVL)&lt;br&gt;caps direct cmd_vel, A* detour&lt;br&gt;pub: /ball_chase/cmd_vel (20 Hz)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1f5fe;strokeColor=#0284c7;fontColor=#0c4a6e;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="44" y="260" width="240" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-MM" value="&lt;b&gt;mode_manager (FSM)&lt;/b&gt;&lt;br&gt;BOOT → DISABLED → GANTRY → STAND&lt;br&gt;dry_run: true (default) · controller: policy&lt;br&gt;leaves GANTRY only via /mode_manager/release&lt;br&gt;pub: latched /mode_manager/state" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="396" y="138" width="290" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-YAW" value="&lt;b&gt;yaw track_node (C++, sole writer)&lt;/b&gt;&lt;br&gt;visual target wins; BT yaw fallback&lt;br&gt;pub: /head/servo_target_rad →&lt;br&gt;Head MCU (ESP32-S3, 0.3s watchdog)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="396" y="260" width="250" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-WALK" value="&lt;b&gt;Future Walk Controller Interface&lt;/b&gt;&lt;br&gt;consumes /ball_chase/cmd_vel (or&lt;br&gt;/mode_manager/cmd_vel) &amp;amp; /walk/kick&lt;br&gt;(walking_controller stripped on real-port)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;fontColor=#555555;fontSize=11;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="696" y="260" width="264" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-POL" value="&lt;b&gt;tracking_policy_node (50 Hz ONNX · SCHED_FIFO 15)&lt;/b&gt;&lt;br&gt;phase-locked to /joint_states · hot /policy/switch_model&lt;br&gt;waits for latched /mode_manager/state == stand (wait_for_release)&lt;br&gt;output lifetime 0.15 s from publication · max 1.1 ms on Jetson" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="170" y="428" width="430" height="88" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-CPP" value="&lt;b&gt;cpp_control_node → control_core (C++ · SCHED_RR 18 · single motor-command writer)&lt;/b&gt;&lt;br&gt;sources: default / policy / walk / getup / none (only one active source)&lt;br&gt;Gates every tick (any failure → DISABLE all):&lt;br&gt;1 publish fault latched · 2 /safety/estop · 3 joint list unconfigured · 4 stale feedback&lt;br&gt;5 steady-clock damp (kp=0) · 6 HOME trajectory · 7 set-zero FSM · 8 supervisor health&lt;br&gt;9 no upstream cmd (poll disabled) · 10 cmd_timeout_s=0.5 / valid_until · 11 core.step()" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="90" y="550" width="590" height="128" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-CAN" value="&lt;b&gt;robstride_can_node (C++, default · SCHED_RR 21/20) / python_can_node&lt;/b&gt;&lt;br&gt;hardware_verified gate (refuses real CAN until commissioned)&lt;br&gt;bounded latest-cmd mailbox · 0.5 s lifetime · ankle 4-bar mapping&lt;br&gt;polls disabled motors (also during estop so /safety/reset can recover)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="130" y="720" width="510" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-M" value="&lt;b&gt;RobStride Leg Motors ×10 (can1, MIT mode)&lt;/b&gt;&lt;br&gt;RS02 / RS03 / RS04 · motors.yaml: hardware_verified: false" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="170" y="852" width="430" height="62" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-OP" value="&lt;b&gt;Operator: motor_web_node (:8080)&lt;/b&gt;&lt;br&gt;WebUI: ENABLE / HOME / Set-Zero&lt;br&gt;two-step Release gantry button →&lt;br&gt;/mode_manager/release (Trigger)&lt;br&gt;gated on live released /safety/estop" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1036" y="138" width="276" height="114" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-SAFE" value="&lt;b&gt;safety_node (independent)&lt;/b&gt;&lt;br&gt;steady-clock watchdogs (always active):&lt;br&gt;IMU tilt/timeout, joint pos/vel,&lt;br&gt;motor fault/temp/torque, CAN link&lt;br&gt;latches /safety/estop · /safety/status 1 Hz&lt;br&gt;cleared only via /safety/reset" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontColor=#1f2937;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1036" y="428" width="276" height="132" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-ADV" value="&lt;b&gt;Advisory Monitors (shadow-only)&lt;/b&gt;&lt;br&gt;fall_predictor_node → /safety/fall_warning&lt;br&gt;self_collision_monitor_node&lt;br&gt;NEVER write motor cmds or clear estop" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#999999;fontColor=#555555;fontSize=11;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="1036" y="616" width="276" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e1" value="/ball_chase/cmd_vel_direct" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#0284c7;fontColor=#0284c7;strokeWidth=1.6;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-BT" target="cf-AVOID">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e2" value="/task_bt/head_yaw_rad" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#7e22ce;fontColor=#7e22ce;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.85;exitY=1.0;exitDx=0;exitDy=0;entryX=0.25;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-BT" target="cf-YAW">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="248" y="248" />
+              <mxPoint x="458" y="248" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e3" value="/ball_chase/cmd_vel" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#64748b;fontColor=#64748b;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=1.0;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="cf-AVOID" target="cf-WALK">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="164" y="358" />
+              <mxPoint x="828" y="358" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e4" value="/mode_manager/state" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#b45309;fontColor=#b45309;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.0;exitY=0.32;exitDx=0;exitDy=0;entryX=1.0;entryY=0.32;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-MM" target="cf-BT">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e5" value="/mode_manager/request" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#64748b;fontColor=#64748b;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.72;exitDx=0;exitDy=0;entryX=0.0;entryY=0.72;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="cf-BT" target="cf-MM">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e6" value="/mode_manager/release (Trigger)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#2563eb;fontColor=#2563eb;strokeWidth=1.6;endArrow=block;endFill=1;exitX=0.0;exitY=0.44;exitDx=0;exitDy=0;entryX=1.0;entryY=0.44;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="cf-OP" target="cf-MM">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e7" value="/mode_manager/state (stand) &amp;amp; /policy/switch_model" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#b45309;fontColor=#b45309;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.82;exitY=1.0;exitDx=0;exitDy=0;entryX=0.65;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-MM" target="cf-POL">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="634" y="248" />
+              <mxPoint x="668" y="248" />
+              <mxPoint x="668" y="382" />
+              <mxPoint x="450" y="382" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e8" value="select_source · damp · ENABLE (dry_run=false)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#2563eb;fontColor=#2563eb;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.94;exitY=1.0;exitDx=0;exitDy=0;entryX=0.82;entryY=0.0;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="cf-MM" target="cf-CPP">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="669" y="244" />
+              <mxPoint x="678" y="244" />
+              <mxPoint x="678" y="534" />
+              <mxPoint x="574" y="534" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e9" value="/control_core/submit_abstract_command (ENABLE/HOME/Zero)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#2563eb;fontColor=#2563eb;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.0;exitY=0.84;exitDx=0;exitDy=0;entryX=0.92;entryY=0.0;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="cf-OP" target="cf-CPP">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="994" y="234" />
+              <mxPoint x="994" y="536" />
+              <mxPoint x="633" y="536" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e10" value="/policy/desired_motor_subset" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.8;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-POL" target="cf-CPP">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e11" value="/motor_commands" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=2.0;endArrow=block;endFill=1;exitX=0.32;exitY=1.0;exitDx=0;exitDy=0;entryX=0.32;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-CPP" target="cf-CAN">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e12" value="/motor_backend/execute_operation &amp;amp; get_feedback" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#2563eb;fontColor=#2563eb;strokeWidth=1.4;endArrow=block;endFill=1;exitX=0.72;exitY=1.0;exitDx=0;exitDy=0;entryX=0.72;entryY=0.0;entryDx=0;entryDy=0;dashed=1;" edge="1" parent="1" source="cf-CPP" target="cf-CAN">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e13" value="SocketCAN: MIT command frames down, feedback frames up" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=2.2;endArrow=block;endFill=1;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;startArrow=block;startFill=1;" edge="1" parent="1" source="cf-CAN" target="cf-M">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-e14" value="/safety/estop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#b91c1c;fontColor=#b91c1c;strokeWidth=2.0;endArrow=block;endFill=1;exitX=0.0;exitY=0.25;exitDx=0;exitDy=0;entryX=1.0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-SAFE" target="cf-POL">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="968" y="461" />
+              <mxPoint x="968" y="472" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e15" value="/safety/estop, /safety/status" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#b91c1c;fontColor=#b91c1c;strokeWidth=2.0;endArrow=block;endFill=1;exitX=0.0;exitY=0.65;exitDx=0;exitDy=0;entryX=1.0;entryY=0.58;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-SAFE" target="cf-CPP">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="960" y="514" />
+              <mxPoint x="960" y="624" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e16" value="/safety/estop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#b91c1c;fontColor=#b91c1c;strokeWidth=2.0;endArrow=block;endFill=1;exitX=0.28;exitY=1.0;exitDx=0;exitDy=0;entryX=1.0;entryY=0.45;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-SAFE" target="cf-CAN">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1113" y="586" />
+              <mxPoint x="952" y="586" />
+              <mxPoint x="952" y="761" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e17" value="/safety/estop, /safety/status" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#b91c1c;fontColor=#b91c1c;strokeWidth=1.8;endArrow=block;endFill=1;exitX=0.45;exitY=0.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-SAFE" target="cf-MM">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1160" y="384" />
+              <mxPoint x="998" y="384" />
+              <mxPoint x="998" y="92" />
+              <mxPoint x="541" y="92" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e18" value="/safety/estop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#b91c1c;fontColor=#b91c1c;strokeWidth=1.8;endArrow=block;endFill=1;exitX=0.68;exitY=0.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-SAFE" target="cf-BT">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1224" y="376" />
+              <mxPoint x="1346" y="376" />
+              <mxPoint x="1346" y="76" />
+              <mxPoint x="164" y="76" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e19" value="/joint_states, /motor_telemetry, /can_timing" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#334155;fontColor=#334155;strokeWidth=1.4;endArrow=block;endFill=1;exitX=1.0;exitY=0.8;exitDx=0;exitDy=0;entryX=0.0;entryY=0.9;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-CAN" target="cf-SAFE">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="996" y="794" />
+              <mxPoint x="996" y="547" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cf-e20" value="status &amp;amp; estop" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#d97706;fontColor=#d97706;strokeWidth=1.5;endArrow=block;endFill=1;exitX=0.86;exitY=0.0;exitDx=0;exitDy=0;entryX=0.86;entryY=1.0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cf-SAFE" target="cf-OP">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cf-legend" value="Legend: solid = topic · blue dashed = ROS service · thick red = /safety/estop · grey dashed = future / shadow-only (never drives motors) · thick double arrow = bidirectional bus.&lt;br&gt;Invariants: no disable_timeouts flag exists on real-port-from-sim; C++ control &amp;amp; CAN never renew command expiry; advisory fall_predictor_node never stops or commands motors." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=10.5;spacing=6;fillColor=#ffffff;strokeColor=#cbd5e1;" vertex="1" parent="1">
+          <mxGeometry x="24" y="960" width="1312" height="48" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

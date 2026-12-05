@@ -1,32 +1,110 @@
-# Humanoid ROS 2 Real-Robot Staging Stack
+# Humanoid ROS 2 Real-Robot Staging Stack (`real-port-from-sim`)
 
 > [!WARNING]
-> **UNTESTED ON THE PHYSICAL ROBOT.** Nothing in this repository has been
-> validated on the assembled robot with motors powered. What *has* been run:
-> unit and ROS integration tests, virtual-CAN (vcan) tests with emulated
-> RobStride motors, synthetic-IMU and camera-replay benches on a Jetson Orin Nano
-> ([evaluation/bt_jetson](evaluation/bt_jetson/README.md)). The shipped motor
-> registry is deliberately `hardware_verified: false`, so real CAN startup is
-> refused until motor IDs, zero, polarity, limits and stop behaviour are
-> commissioned on hardware. Treat every launch that can reach motors as a first
-> bring-up, with the robot supported and a physical power cut-off within reach.
+> **UNTESTED ON THE ASSEMBLED PHYSICAL ROBOT WITH MOTORS POWERED.** What *has*
+> been verified: unit and GTest/pytest suites, virtual-CAN (`vcan`) tests with
+> emulated RobStride motors, and full 30 Hz Jetson Orin Nano 8 GB benches with a
+> physical RealSense D435 and physical ESP32-S3 + MPU6500 head IMU
+> ([evaluation/bt_jetson](evaluation/bt_jetson/README.md)). The tracked motor
+> registry intentionally keeps `hardware_verified: false` in
+> `control/motor_control_hybrid/config/motors.yaml`, so real CAN startup is
+> refused until motor IDs, mechanical zero, polarity, limits, and stop behavior
+> are commissioned on hardware. Treat every launch that can reach motors as a
+> first bring-up, with the robot supported and a physical power cut-off within
+> reach.
 
-Real-robot ROS 2 software stack for the Triton Droids humanoid:
-C++/Python RobStride CAN backends (`motor_control_hybrid`), the C++ single-writer
-command arbiter (`cpp_control_node`), 50 Hz ONNX tracking policy with hot model
-switching (`tracking_policy_node`), mode orchestration (`humanoid_mode_manager`),
-BehaviorTree.CPP soccer task layer (`humanoid_task_bt`), deterministic safety
-supervision and Web monitoring (`humanoid_safety`), and D435 ball perception /
-VIO / field-feature MCL localization (`humanoid_ball_chase`, `humanoid_vision`,
-`humanoid_localization`).
-
-All MuJoCo / simulation runtime packages (`humanoid_sim`, `walking_controller`,
-`wbc_control_node`, `third_party/tsid`) have been stripped from this branch so it
-aligns cleanly with the physical robot deployment target. See
+Real-robot ROS 2 Jazzy software stack for the Triton Droids humanoid (target:
+Jetson Orin Nano 8 GB, JetPack 7.2 / Ubuntu 24.04). All MuJoCo / simulation
+runtimes (`humanoid_sim`, `walking_controller`, `wbc_control_node`,
+`third_party/tsid`, `/sim/status`, and `disable_timeouts`) have been stripped
+from this branch so it aligns strictly with physical hardware deployment. See
 [docs/real_port_alignment.md](docs/real_port_alignment.md) for the complete
-alignment record and before/after package map.
+de-simulation record and before/after package map.
 
-## Quick start (real-robot staging & offline vcan verification)
+---
+
+## Modules & Responsibilities
+
+### Bringup & Transport
+
+| Package / Path | Lang | Key Nodes / Files | Responsibility |
+|---|---|---|---|
+| [`bringup/humanoid_bringup`](bringup/humanoid_bringup/README.md) | Launch / Py | `robot.launch.py` (forwarded by root `launch/robot.launch.py`) | Primary real-robot bringup: CAN backend, C++ arbiter, ONNX policy, mode manager, safety & WebUI, `robot_state_publisher`, head tracking, and optional native/Docker micro-ROS agents for body IMU & head MCU. |
+| `config/dds/` & `scripts/` | XML / Bash | `cyclonedds_local.xml`, `fastdds_localhost.xml`, `run_real_perception.sh`, `run_cuvslam.sh` | Canonical CycloneDDS / FastDDS loopback profiles and Jetson Isaac ROS 4.6 perception container launcher (`D435 + YOLO11n TRT + cuVSLAM + Nav2 STVL` in one NITROS container). |
+
+### Control, Modes & Task Execution
+
+| Package / Path | Lang | Key Nodes / Files | Responsibility |
+|---|---|---|---|
+| `control/motor_control_interfaces` | ROS IDL | `MotorCommand`, `MotorFeedback`, `MotorTelemetry`, `CanTiming`, `SubmitAbstractCommand`, `ExecuteOperation` | Shared ROS 2 message and service contracts between policy, command arbiter, CAN drivers, safety supervisor, and operator WebUI. |
+| [`libraries/control_core`](libraries/control_core/README.md) | C++17 | `libcontrol_core` (plain CMake) | Non-ROS real-time command arbitration, source selection, steady-clock expiry checks, damp/HOME/set-zero state machines linked into `cpp_control_node`. |
+| `control/motor_control_hybrid` | C++17 / Py | `robstride_can_node` (C++, default), `python_can_node` (fallback), `cpp_control_node`, `tracking_policy_node`, `fake_motor_node` | Real-time motor path on cores 4–5: `tracking_policy_node` runs 50 Hz ONNX tracking inference (`SCHED_FIFO 15`, phase-locked to `/joint_states`, hot `/policy/switch_model`); `cpp_control_node` (`SCHED_RR 18`) is the **sole writer** to `/motor_commands`; `robstride_can_node` (`SCHED_RR 21/20`) handles SocketCAN MIT framing, ankle 4-bar mapping, `hardware_verified` gating, and disabled-motor polling. |
+| [`control/humanoid_mode_manager`](control/humanoid_mode_manager/README.md) | Python | `mode_manager` | Finite state machine (`BOOT → DISABLED → GANTRY → STAND / WALK / KICK / FALLEN`), defaults to `dry_run:=true`. Transitions `GANTRY → STAND` only upon explicit operator release (`/mode_manager/release`), publishing latched `/mode_manager/state`. |
+| `control/humanoid_task_bt` | C++17 / Py | `task_bt_node` (BehaviorTree.CPP v4), `bt_web_monitor` | 20 Hz soccer task planner (search, approach, align, shoot/kick) + HTTP web workbench. Outputs `/ball_chase/cmd_vel_direct` (when avoidance is active) or `/ball_chase/cmd_vel`, plus head search sweep `/task_bt/head_yaw_rad`. |
+
+### Safety & Operator Interface
+
+| Package / Path | Lang | Key Nodes / Files | Responsibility |
+|---|---|---|---|
+| [`safety/humanoid_safety`](safety/humanoid_safety/README.md) | Python | `safety_node`, `safety_diagnostics_node`, `motor_web_node`, `joint_state_monitor_node`, `fall_predictor_node`, `self_collision_monitor_node` | Independent latched `/safety/estop` and 1 Hz `/safety/status` with always-on steady-clock watchdogs (IMU fall/timeout, joint pos/vel, motor fault/temp/torque, CAN link; cleared only via `/safety/reset`). `motor_web_node` (`:8080`) provides live telemetry, ENABLE/HOME/Set-Zero, and the two-step **Release gantry** button. `fall_predictor_node` and `self_collision_monitor_node` are strictly advisory (never command motors or clear estop). |
+
+### Perception, Localization & Route-B STVL Obstacle Avoidance
+
+| Package / Path | Lang | Key Nodes / Files | Responsibility |
+|---|---|---|---|
+| [`perception/humanoid_ball_chase`](perception/humanoid_ball_chase/README.md) | Python / Launch | `ball_chase.launch.py`, `isaac_yolo.launch.py`, `ball_chase_vision`, `ball_chase_astar`, `stvl_local_costmap.yaml` (+ Python fallbacks) | Full soccer perception/BT/robot launch, Isaac ROS 4.6 container launch (`realsense2_camera + YOLO11n TRT + cuVSLAM + Nav2 STVL`), RGB-D ball 3D estimation & Kalman world model (`ball_chase_vision`), and optional global A* planner (`ball_chase_astar`). |
+| `perception/humanoid_obstacle_cpp` | C++17 | `depth_obstacle_node`, `avoidance_node` (`avoidance_backend:=auto\|cpp\|python`) | Pure C++17 drop-in Route-B STVL obstacle pipeline (zero OpenCV): `depth_obstacle_node` produces TF-reprojected ball-masked `/obstacles/depth_points` for Nav2 STVL (zero-copy depth cache, pre-throttled 10 Hz); `avoidance_node` fuses `/local_costmap/costmap`, YOLO robot boxes, and `/odom` to arbitrate fail-closed `/ball_chase/cmd_vel` and `/obstacles/track_grid`. |
+| `perception/humanoid_localization_cpp` | C++17 | `vio_localizer`, `leg_odometry` (`localization_backend:=auto\|cpp\|python`) | Pure C++17 drop-in localization (zero Pinocchio): `vio_localizer` fuses `/imu/data_raw` + cuVSLAM + head TF at 50 Hz into `/localization/odom` and loop-free `world → odom` TF; `leg_odometry` computes URDF leg FK + IMU attitude to publish `/odom` and `odom → base_footprint → base_link` TF (providing the ground-height reference for STVL). |
+| [`perception/humanoid_localization`](perception/humanoid_localization/README.md) | Python / Docker | `field_localizer`, `Dockerfile.cuvslam`, `cuvslam_d435.yaml` (+ Python VIO/leg fallbacks) | Landmark Monte Carlo Localization (`field_localizer`, optional `enable_field_loc:=true`, publishes `field → world` TF), plus the Jetson Isaac ROS 4.6 + RealSense + Nav2 STVL container definition. |
+| [`perception/humanoid_vision`](perception/humanoid_vision/TRACKING.md) | C++17 | `track_node` (yaw & pitch), `head_state_node`, `head_tracking.launch.py` | Smooth visual-servo head tracking. The yaw `track_node` is the **sole writer** to `/head/servo_target_rad` (visual target wins; BT `/task_bt/head_yaw_rad` acts as fallback). `head_state_node` publishes `/head/joint_states` (`neck_yaw_joint`, `neck_pitch_joint`). |
+
+### Robot Description & Archived Firmware
+
+| Package / Path | Lang | Key Files | Responsibility |
+|---|---|---|---|
+| [`description/humanoid_leg_description`](description/humanoid_leg_description/README.md) | URDF / JSON | `human_offset_corrected.urdf`, `human_offset_corrected_with_head.urdf`, `.dynamics.json` | Leg + STS3215 `rev_i` head kinematic URDFs (re-rooted on ROS `base_link`) and dynamics/sole-contact sidecar used by `robot_state_publisher` and `leg_odometry`. |
+| `description/humanoid_full_body_description` & `humanoid_full_body_moveit_config` | URDF / MoveIt 2 | Full-body URDF, meshes, RViz2 / MoveIt 2 inspection configs | Offline kinematic and visualization models ([MODELS.md](description/humanoid_full_body_description/MODELS.md)). |
+| [`hardware/`](hardware/README.md) & [`legacy/`](legacy/README.md) | Arduino / Archive | `hardware/imu_process/head_mcu/humanoid_vision_microros`, `policy_imu_microros` | Excluded from colcon via `COLCON_IGNORE`. Holds ESP32-S3 micro-ROS firmware (HWCDC-safe USB serial) for the head MPU6500/servo MCU and body BNO085 IMU MCU, plus historical archives. |
+
+---
+
+## Data Flow (Sensors to State)
+
+Editable draw.io source (2 tabs): [docs/architecture/real_robot_dataflow.drawio](docs/architecture/real_robot_dataflow.drawio) ·
+[Scalable SVG](docs/architecture/real_robot_dataflow_data.svg)
+
+![Real-robot data flow](docs/architecture/real_robot_dataflow_data.png)
+
+Key sensor-to-state paths:
+- **Leg motors ↔ CAN (`can1`)**: `robstride_can_node` (C++, default) exchanges MIT frames over SocketCAN and publishes `/joint_states` (50 Hz), `/motor_telemetry`, and `/can_timing` to `cpp_control_node`, `tracking_policy_node`, `leg_odometry`, `safety_node`, and `mode_manager`.
+- **Body IMU (ESP32-S3 + BNO085)**: `micro_ros_agent` publishes `/imu/data_raw` (100 Hz) to `tracking_policy_node`, `safety_node`, `mode_manager`, `leg_odometry`, and `vio_localizer`.
+- **D435 + Isaac ROS 4.6 NITROS container** (`scripts/run_real_perception.sh with_stvl:=true`): `realsense2_camera` streams 640×480 Color, Aligned Depth, and passive stereo Infra1/2 (`emitter_enabled=0`) zero-copy to `YOLO11n TensorRT` (`/isaac_yolo/detections`) and `cuVSLAM` (`/visual_slam/tracking/odometry`, optionally fusing `/head/imu` with `imu_fusion:=true`). `nav2_costmap_2d` (STVL) runs in the same container, consuming `/obstacles/depth_points` and publishing `/local_costmap/costmap` (`odom`, 6×6 m @ 0.05 m).
+- **C++17 Localization & Obstacle Processing**:
+  - `leg_odometry` (C++17 URDF FK) publishes `/odom` and `odom → base_footprint → base_link` TF (supplying STVL's floor-height reference and visual-dropout fallback).
+  - `vio_localizer` (C++17) fuses `/imu/data_raw` + `cuVSLAM` + head TF at 50 Hz into `/localization/odom` and loop-free `world → odom` TF.
+  - `depth_obstacle_node` (C++17) masks out the ball in depth and publishes `/obstacles/depth_points` (10 Hz); `avoidance_node` (C++17) fuses `/local_costmap/costmap` + YOLO robot detections + `/odom` to publish `/obstacles/track_grid` and arbitrated `/ball_chase/cmd_vel`.
+- **Head MCU (ESP32-S3 + MPU6500) & Unified REP-105 TF**: Yaw `track_node` arbitrates `/ball_chase/head_target` (priority) vs `/task_bt/head_yaw_rad` (fallback) as sole writer on `/head/servo_target_rad`; `head_state_node` publishes `/head/joint_states`; `robot_state_publisher` completes the unbroken REP-105 TF tree:
+  `field → world → odom → base_footprint → base_link → torso → head_base_link → neck_yaw_link → neck_pitch_link → camera_link → camera_*_optical_frame`.
+
+---
+
+## Control Flow & Safety Gates (Intent to Motors)
+
+Editable draw.io source (tab 2): [docs/architecture/real_robot_dataflow.drawio](docs/architecture/real_robot_dataflow.drawio) ·
+[Scalable SVG](docs/architecture/real_robot_dataflow_control.svg)
+
+![Real-robot control flow](docs/architecture/real_robot_dataflow_control.png)
+
+Deterministic safety & timing invariants:
+- **CPU isolation (`cpu_pinning:=true realtime:=true`)**: Real-time control (`tracking_policy_node` `SCHED_FIFO 15`, `cpp_control_node` `SCHED_RR 18`, `robstride_can_node` RX/TX `SCHED_RR 21/20`) is pinned to dedicated cores `4,5`; perception, STVL, localization, BT, safety, and WebUI run on app cores `0-3`.
+- **Single motor-command writer**: Only `cpp_control_node` publishes `/motor_commands`, selecting one active source (`policy` / `walk` / `getup` / `none`) and running 11 per-tick safety gates (any failure immediately commands `DISABLE` to all joints). Command source timestamps and `valid_until` deadlines are never renewed downstream.
+- **Explicit gantry release**: `mode_manager` starts in `BOOT → DISABLED → GANTRY` and transitions `GANTRY → STAND` only via `/mode_manager/release` (triggered from the `motor_web_node` two-step **Release gantry** button or CLI), releasing `tracking_policy_node` via latched `/mode_manager/state`.
+- **Independent latched estop**: `safety_node` monitors IMU, joints, motors, and CAN freshness with always-on steady-clock watchdogs (no `disable_timeouts` flag exists) and latches `/safety/estop` directly into `cpp_control_node`, `robstride_can_node`, `tracking_policy_node`, `mode_manager`, and `task_bt_node`. Clearing requires `/safety/reset` after all checks recover.
+- **Fail-closed obstacle avoidance**: When `avoidance:=B` (or `stvl`) is enabled, `task_bt_node` writes `/ball_chase/cmd_vel_direct` and `avoidance_node` is the sole writer to `/ball_chase/cmd_vel`, failing closed to zero velocity whenever `/odom` or `/local_costmap/costmap` is absent or stale.
+
+---
+
+## Quick Start
 
 ROS 2 Jazzy (target: JetPack 7.2 / Ubuntu 24.04) from the repository root:
 
@@ -37,36 +115,58 @@ CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1 colcon build --symlink-install --exec
 source install/setup.bash
 ```
 
-Real-robot bringup entry points (remember `motors.yaml` keeps `hardware_verified: false` until commissioned):
+Real-robot bringup entry points (`motors.yaml` keeps `hardware_verified: false` until commissioned):
 
 ```bash
-# Control + CAN + ONNX policy + mode_manager + safety stack
+# 1. Jetson single-container NITROS perception (D435 + YOLO11n TRT + cuVSLAM + Nav2 STVL)
+scripts/run_real_perception.sh with_stvl:=true \
+  realsense_color_profile:=640x480x30 realsense_depth_profile:=640x480x30 realsense_infra_profile:=640x480x30
+
+# 2. Control + CAN + ONNX policy + mode_manager + safety stack only
 ros2 launch humanoid_bringup robot.launch.py
 # Or via root forwarder:
 ros2 launch launch/robot.launch.py
 
-# Full soccer perception + BehaviorTree + localization + robot stack
-ros2 launch humanoid_ball_chase ball_chase.launch.py use_bt:=true mode_manager:=true
+# 3. Full soccer perception + BehaviorTree + C++17 VIO/leg_odometry + C++17 Route-B STVL avoidance + robot stack
+ros2 launch humanoid_ball_chase ball_chase.launch.py \
+  can_backend:=cpp realtime:=true cpu_pinning:=true control_cpus:=4,5 app_cpus:=0-3 \
+  use_bt:=true mode_manager:=true enable_vio:=true vision_detector:=isaac \
+  avoidance:=B stvl_backend:=external avoidance_backend:=auto localization_backend:=auto
 
-# Operator gantry release (transitions mode_manager GANTRY -> STAND and releases tracking policy)
+# 4. Operator gantry release (GANTRY -> STAND, releases tracking_policy_node)
 ros2 service call /mode_manager/release std_srvs/srv/Trigger
 
-# Hardware-free vcan verification on Jetson (with emulated RobStride motors & camera replay)
+# 5. Hardware-free vcan verification on Jetson
 evaluation/bt_jetson/run_real.sh smoke 60 <camera_bag>
 ```
 
-Jetson perception container extras: `scripts/build_ball_chase_engines.sh` for the
-TensorRT ball detector, `scripts/run_real_perception.sh` for the combined D435 +
-cuVSLAM + Isaac YOLO11n NITROS container, and `scripts/run_isaac_yolo.sh` for
-standalone Isaac ROS detection.
+Jetson perception container extras: `scripts/build_ball_chase_engines.sh` for
+TensorRT engine builds, `scripts/run_real_perception.sh` for the combined D435
++ cuVSLAM + Isaac YOLO11n + Nav2 STVL NITROS container, and
+`scripts/run_isaac_yolo.sh` for standalone Isaac ROS detection.
+
+---
+
+## Robot Mode State Machine
+
+`humanoid_mode_manager` decides the robot mode and which controller owns the
+motors. By default it runs in `dry_run:=true` (`robot.launch.py mode_manager:=true`).
+Operators release the robot from `gantry` to `stand` via `/mode_manager/release`;
+details in [its README](control/humanoid_mode_manager/README.md) and
+[docs/states.md](control/humanoid_mode_manager/docs/states.md).
+
+![humanoid_mode_manager state machine](control/humanoid_mode_manager/docs/state_machine.png)
+
+---
 
 ## Guides
 
-| Topic | README |
+| Topic | Document |
 |---|---|
 | Real-robot de-simulation alignment record | [docs/real_port_alignment.md](docs/real_port_alignment.md) |
+| Data flow & control flow editable diagrams | [docs/architecture/real_robot_dataflow.drawio](docs/architecture/real_robot_dataflow.drawio) |
 | Robot bringup (`robot.launch.py`, RT/pinning/DDS/CAN) | [bringup/humanoid_bringup](bringup/humanoid_bringup/README.md) |
-| Ball perception, world model, A*, BT launch | [perception/humanoid_ball_chase](perception/humanoid_ball_chase/README.md) |
+| Ball perception, world model, STVL avoidance, BT launch | [perception/humanoid_ball_chase](perception/humanoid_ball_chase/README.md) |
 | Mode manager (state machine & operator release) | [control/humanoid_mode_manager](control/humanoid_mode_manager/README.md) |
 | Localization: body IMU + cuVSLAM D435 VIO + field MCL + leg odometry | [perception/humanoid_localization](perception/humanoid_localization/README.md) |
 | Safety, Web monitoring, advisory fall predictor | [safety/humanoid_safety](safety/humanoid_safety/README.md) |
@@ -76,19 +176,9 @@ standalone Isaac ROS detection.
 | Full-body URDF, MoveIt 2 + RViz2 inspection | [humanoid_full_body_moveit_config](description/humanoid_full_body_moveit_config/README.md); [MODELS.md](description/humanoid_full_body_description/MODELS.md) |
 | Jetson vcan & real-time evaluations | [evaluation/bt_jetson](evaluation/bt_jetson/README.md), [fall predictor](evaluation/fall_predictor/README.md) |
 | Documentation index, architecture, build boundaries | [docs](docs/README.md) |
-| Legacy / archived references | [hardware](hardware/README.md), [legacy](legacy/README.md) |
+| Legacy / archived references & MCU firmware | [hardware](hardware/README.md), [legacy](legacy/README.md) |
 
-## Robot mode state machine
-
-`humanoid_mode_manager` decides the robot mode and which controller owns the motors.
-By default it runs in `dry_run:=true` (`robot.launch.py mode_manager:=true`).
-Operators release the robot from `gantry` to `stand` via `/mode_manager/release`;
-details in [its README](control/humanoid_mode_manager/README.md) and
-[docs/states.md](control/humanoid_mode_manager/docs/states.md).
-
-![humanoid_mode_manager state machine](control/humanoid_mode_manager/docs/state_machine.png)
-
-## Repository layout
+## Repository Layout
 
 | Directory | Packages |
 |---|---|
@@ -96,7 +186,8 @@ details in [its README](control/humanoid_mode_manager/README.md) and
 | `description/` | `humanoid_leg_description`, `humanoid_full_body_description`, `humanoid_full_body_moveit_config` |
 | `control/` | `motor_control_interfaces`, `motor_control_hybrid`, `humanoid_mode_manager`, `humanoid_task_bt` |
 | `safety/` | `humanoid_safety` |
-| `perception/` | `humanoid_vision`, `humanoid_localization`, `humanoid_ball_chase` |
+| `perception/` | `humanoid_vision`, `humanoid_localization`, `humanoid_localization_cpp`, `humanoid_ball_chase`, `humanoid_obstacle_cpp` |
 | `libraries/` | `control_core` (plain CMake, used by `motor_control_hybrid`) |
-| `config/dds/` | Canonical CycloneDDS / FastDDS profiles (`cyclonedds_local.xml`, `cyclonedds_lan.xml`) |
-| `hardware/`, `legacy/` | Archived/historical sources, excluded with `COLCON_IGNORE` |
+| `config/dds/` | Canonical CycloneDDS / FastDDS profiles (`cyclonedds_local.xml`, `cyclonedds_lan.xml`, `fastdds_localhost.xml`) |
+| `docs/architecture/` | Editable draw.io & rendered SVG/PNG data-flow and control-flow diagrams |
+| `hardware/`, `legacy/` | ESP32-S3 micro-ROS firmware & archived/historical sources (`COLCON_IGNORE`) |
