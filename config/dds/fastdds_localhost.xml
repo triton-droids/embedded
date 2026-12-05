@@ -10,7 +10,8 @@
      can reach on loopback. This profile puts Fast DDS on loopback as well:
      UDPv4 on 127.0.0.1 only (no shared-memory transport), unicast discovery
      to 127.0.0.1 and loopback locators for discovery and user data. -->
-<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+<profiles>
   <transport_descriptors>
     <transport_descriptor>
       <transport_id>humanoid_udp_loopback</transport_id>
@@ -52,3 +53,4 @@
     </rtps>
   </participant>
 </profiles>
+</dds>

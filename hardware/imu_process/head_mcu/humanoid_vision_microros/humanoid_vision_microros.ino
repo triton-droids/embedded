@@ -64,14 +64,27 @@ constexpr uint8_t PCA_FULL_OFF = 0x10;
 /** @brief Open the UART transport at the baud rate configured on the host Agent. */
 extern "C" bool arduino_transport_open(struct uxrCustomTransport *transport) {
   (void)transport;
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+  // Native ESP32-S3 USB-Serial/JTAG (HWCDC): initialize once and keep writes
+  // bounded; calling Serial.end() calls HWCDC::deinit() and pulls USB D+/D- low.
+  static bool serial_started = false;
+  if (!serial_started) {
+    Serial.setTxTimeoutMs(10);
+    Serial.begin(TRANSPORT_BAUD);
+    serial_started = true;
+  }
+#else
   Serial.begin(TRANSPORT_BAUD);
+#endif
   return true;
 }
 
 /** @brief Close UART when the transport lifecycle requests it. */
 extern "C" bool arduino_transport_close(struct uxrCustomTransport *transport) {
   (void)transport;
+#if !(defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT)
   Serial.end();
+#endif
   return true;
 }
 

@@ -52,17 +52,27 @@ def setup(context):
         port = value('serial_port')
         baud = value('baud')
         if mode == 'docker':
-            # Device mapping also accepts a stable host /dev/serial/by-id path.
-            # Host IPC lets Fast DDS share memory with host-side ROS processes.
-            # Pass an argv list: no shell quoting or interactive sudo is involved.
+            # Resolve symlinks (e.g. /dev/serial/by-id/...) before passing to
+            # docker --device: ESP32-S3 native USB by-id paths contain MAC colons
+            # that otherwise break docker's host:container device parser.
+            device_path = os.path.realpath(port)
+            cmd = ['docker', 'run', '--rm', '--init',
+                   '--name', 'head-tracking-agent', '--network', 'host',
+                   '--ipc', 'host', '--device', f'{device_path}:/dev/head_mcu',
+                   '--env', f'ROS_DOMAIN_ID={os.environ.get("ROS_DOMAIN_ID", "0")}']
+            fastdds_profile = (os.environ.get('FASTDDS_DEFAULT_PROFILES_FILE')
+                               or os.environ.get('FASTRTPS_DEFAULT_PROFILES_FILE', '')).strip()
+            if fastdds_profile and os.path.isfile(fastdds_profile):
+                cmd.extend([
+                    '-v', f'{os.path.realpath(fastdds_profile)}:/tmp/DEFAULT_FASTRTPS_PROFILES.xml:ro',
+                    '-w', '/tmp',
+                    '--env', 'FASTRTPS_DEFAULT_PROFILES_FILE=/tmp/DEFAULT_FASTRTPS_PROFILES.xml',
+                    '--env', 'FASTDDS_DEFAULT_PROFILES_FILE=/tmp/DEFAULT_FASTRTPS_PROFILES.xml',
+                ])
+            cmd.extend([value('agent_image'), 'serial', '--dev', '/dev/head_mcu',
+                        '-b', baud, '-v4'])
             actions.append(ExecuteProcess(
-                cmd=['docker', 'run', '--rm', '--init',
-                     '--name', 'head-tracking-agent', '--network', 'host',
-                     '--ipc', 'host', '--device', f'{port}:/dev/head_mcu',
-                     '--env', f'ROS_DOMAIN_ID={os.environ.get("ROS_DOMAIN_ID", "0")}',
-                     value('agent_image'), 'serial', '--dev', '/dev/head_mcu',
-                     '-b', baud, '-v4'],
-                output='screen', on_exit=stop_with('micro-ROS Agent')))
+                cmd=cmd, output='screen', on_exit=stop_with('micro-ROS Agent')))
         elif mode == 'native':
             actions.append(Node(
                 package='micro_ros_agent', executable='micro_ros_agent',

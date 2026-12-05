@@ -131,15 +131,29 @@ def body_imu_agent_nodes(context):
     if mode == 'docker':
         domain_id = arg('ros_domain_id').perform(context).strip()
         localhost_only = arg('localhost_only').perform(context).strip()
-        return [ExecuteProcess(
-            cmd=['docker', 'run', '--rm', '--init',
-                 '--name', 'body-imu-micro-ros-agent', '--network', 'host',
-                 '--ipc', 'host', '--device', f'{port}:/dev/body_imu_mcu',
-                 '--env', f'ROS_DOMAIN_ID={domain_id}',
-                 '--env', f'ROS_LOCALHOST_ONLY={localhost_only}',
-                 arg('body_imu_agent_image').perform(context).strip(),
-                 'serial', '--dev', '/dev/body_imu_mcu', '-b', baud, '-v4'],
-            output='screen')]
+        # Resolve symlinks before docker --device so by-id paths containing MAC
+        # colons (e.g. ESP32-S3 native USB) do not break docker device parsing.
+        device_path = os.path.realpath(port)
+        cmd = ['docker', 'run', '--rm', '--init',
+               '--name', 'body-imu-micro-ros-agent', '--network', 'host',
+               '--ipc', 'host', '--device', f'{device_path}:/dev/body_imu_mcu',
+               '--env', f'ROS_DOMAIN_ID={domain_id}',
+               '--env', f'ROS_LOCALHOST_ONLY={localhost_only}']
+        if flag(context, 'cpu_pinning'):
+            cmd.extend(['--cpuset-cpus', arg('control_cpus').perform(context).strip()])
+        environment = getattr(context, 'environment', None) or os.environ
+        fastdds_profile = (environment.get('FASTDDS_DEFAULT_PROFILES_FILE')
+                           or environment.get('FASTRTPS_DEFAULT_PROFILES_FILE', '')).strip()
+        if fastdds_profile and os.path.isfile(fastdds_profile):
+            cmd.extend([
+                '-v', f'{os.path.realpath(fastdds_profile)}:/tmp/DEFAULT_FASTRTPS_PROFILES.xml:ro',
+                '-w', '/tmp',
+                '--env', 'FASTRTPS_DEFAULT_PROFILES_FILE=/tmp/DEFAULT_FASTRTPS_PROFILES.xml',
+                '--env', 'FASTDDS_DEFAULT_PROFILES_FILE=/tmp/DEFAULT_FASTRTPS_PROFILES.xml',
+            ])
+        cmd.extend([arg('body_imu_agent_image').perform(context).strip(),
+                    'serial', '--dev', '/dev/body_imu_mcu', '-b', baud, '-v4'])
+        return [ExecuteProcess(cmd=cmd, output='screen')]
     raise ValueError('body_imu_agent_mode must be native or docker')
 
 
@@ -295,6 +309,8 @@ def robot_stack(context):
         'log_level': arg('log_level'),
         'start_camera': arg('start_camera'),
         'start_agent': arg('start_agent'),
+        'agent_mode': arg('head_agent_mode'),
+        'agent_image': arg('head_agent_image'),
         'serial_port': arg('head_serial_port'),
         'start_detector': arg('start_detector'),
         'start_tracker': 'true',
@@ -355,6 +371,8 @@ def generate_launch_description():
         ('enable_head_tracking', 'false', 'Start the physical head-tracking stack'),
         ('start_camera', 'false', 'Start the camera driver in head stack'),
         ('start_agent', 'false', 'Start the head micro-ROS agent'),
+        ('head_agent_mode', 'native', 'Head micro-ROS agent mode: native or docker'),
+        ('head_agent_image', 'microros/micro-ros-agent:jazzy', 'Docker image for head micro-ROS agent'),
         ('head_serial_port', '/dev/ttyACM0', 'Head MCU serial device; use /dev/serial/by-id when running both agents'),
         ('start_body_imu_agent', 'false', 'Start body BNO085 micro-ROS Agent (/imu/data_raw, /imu/status)'),
         ('body_imu_agent_mode', 'native', 'Body IMU micro-ROS Agent mode: native or docker'),

@@ -47,7 +47,10 @@ cpuset=()
 [[ -n "${ISAAC_CPUSET:-}" ]] && cpuset=(--cpuset-cpus "$ISAAC_CPUSET")
 usb_args=()
 if [[ "${ISAAC_USB:-0}" == 1 ]]; then
-  usb_args=(-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule='c 189:* rmw' --device-cgroup-rule='c 81:* rmw')
+  # Mount /dev so V4L2 /dev/video* nodes stay visible even after a D435 USB reset,
+  # while cgroup rules still restrict device access to USB (189) and V4L2 (81).
+  usb_args=(-v /dev:/dev --device-cgroup-rule='c 189:* rmw' --device-cgroup-rule='c 81:* rmw')
+  [[ -d /run/udev ]] && usb_args+=(-v /run/udev:/run/udev:ro)
 fi
 exec docker run --rm --name "$name" --runtime nvidia "${cpuset[@]}" "${usb_args[@]}" \
   --network host --ipc host --pid host \

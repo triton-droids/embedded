@@ -30,6 +30,7 @@ import rclpy
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.duration import Duration
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
@@ -154,8 +155,11 @@ class VioLocalizer(Node):
             tf = self.tf_buffer.lookup_transform(
                 self.p['base_frame'], self.p['rig_frame'], stamp,
                 timeout=Duration(seconds=float(self.p['tf_timeout_s'])))
-        except TransformException:
+        except TransformException as exc:
             self.tf_failures += 1
+            self.get_logger().warn(
+                f"VO TF lookup {self.p['base_frame']} -> {self.p['rig_frame']} failed: {exc}",
+                throttle_duration_sec=5.0)
             return
         r, t = tf.transform.rotation, tf.transform.translation
         base_from_rig = transform(quat_to_matrix((r.w, r.x, r.y, r.z)), (t.x, t.y, t.z))
@@ -234,10 +238,16 @@ class VioLocalizer(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = VioLocalizer()
+    # TransformListener places /tf and /tf_static in a ReentrantCallbackGroup;
+    # a 2-thread executor lets TF updates arrive while _on_vo waits on
+    # lookup_transform() without deadlocking VioLocalizer's default group.
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()

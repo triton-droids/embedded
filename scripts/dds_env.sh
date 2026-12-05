@@ -49,8 +49,14 @@ _humanoid_dds_env() {
   # discover each other. On the LAN both sides use multicast discovery.
   if [[ "$profile" == local ]]; then
     export FASTRTPS_DEFAULT_PROFILES_FILE="$repo/config/dds/fastdds_localhost.xml"
-  elif [[ "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" == "$repo/config/dds/fastdds_localhost.xml" ]]; then
-    unset FASTRTPS_DEFAULT_PROFILES_FILE
+    export FASTDDS_DEFAULT_PROFILES_FILE="$repo/config/dds/fastdds_localhost.xml"
+  else
+    if [[ "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" == "$repo/config/dds/fastdds_localhost.xml" ]]; then
+      unset FASTRTPS_DEFAULT_PROFILES_FILE
+    fi
+    if [[ "${FASTDDS_DEFAULT_PROFILES_FILE:-}" == "$repo/config/dds/fastdds_localhost.xml" ]]; then
+      unset FASTDDS_DEFAULT_PROFILES_FILE
+    fi
   fi
   # The profiles pin their interfaces; ROS_LOCALHOST_ONLY would add a second
   # loopback selection (fatal on Humble) and is deprecated on Jazzy.

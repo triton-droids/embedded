@@ -30,14 +30,27 @@ constexpr uint32_t SYNC_PERIOD_MS = 5000;
 constexpr uint32_t SYNC_TTL_MS = 15000;
 extern "C" bool arduino_transport_open(struct uxrCustomTransport *transport) {
   (void)transport;
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+  // Native ESP32-S3 USB-Serial/JTAG (HWCDC): initialize once; Serial.end()
+  // pulls USB D+/D- low via HWCDC::deinit() and drops the device from USB.
+  static bool serial_started = false;
+  if (!serial_started) {
+    Serial.setTxTimeoutMs(10);
+    Serial.begin(TRANSPORT_BAUD);
+    serial_started = true;
+  }
+#else
   Serial.begin(TRANSPORT_BAUD);
+#endif
   return true;
 }
 
 /** @brief Close UART when the transport lifecycle requests it. */
 extern "C" bool arduino_transport_close(struct uxrCustomTransport *transport) {
   (void)transport;
+#if !(defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT)
   Serial.end();
+#endif
   return true;
 }
 
