@@ -291,3 +291,72 @@ def build_scene_field(spec, options):
             _box(world, f'field_board_g{i}_{sx:+.0f}', [wx, wy, 0.25], [0.29, 0.02, 0.25], colors[k % 4],
                  yaw=FIELD_X_AXIS_WORLD + math.pi / 2)
             k += 1
+
+
+class _TranslatedGeomParent:
+    """Place local robot geometry directly in a parent without adding a body."""
+
+    def __init__(self, parent, x, y):
+        self.parent, self.x, self.y = parent, x, y
+
+    def add_geom(self, **kwargs):
+        kwargs = dict(kwargs)
+        if 'pos' in kwargs:
+            pos = list(kwargs['pos'])
+            pos[0] += self.x
+            pos[1] += self.y
+            kwargs['pos'] = pos
+        if 'fromto' in kwargs:
+            points = list(kwargs['fromto'])
+            points[0] += self.x
+            points[1] += self.y
+            points[3] += self.x
+            points[4] += self.y
+            kwargs['fromto'] = points
+        return self.parent.add_geom(**kwargs)
+
+
+def _add_robot_geoms(parent, prefix, jersey, fallen=False):
+    """Add the shared visual-only 0.9 m humanoid geometry in parent coordinates."""
+    metal, dark = [0.28, 0.28, 0.3, 1], [0.08, 0.08, 0.09, 1]
+    for side, dx in (('l', -0.075), ('r', 0.075)):
+        arm_y = 0.02 if fallen else -0.03
+        _box(parent, f'{prefix}_{side}_foot', [dx, -0.02, 0.016], [0.045, 0.075, 0.016], dark)
+        _capsule(parent, f'{prefix}_{side}_shin', [dx, 0, 0.05], [dx, 0, 0.28], 0.032, metal)
+        _box(parent, f'{prefix}_{side}_shin_plate', [dx, -0.035, 0.17], [0.028, 0.006, 0.07], jersey)
+        _capsule(parent, f'{prefix}_{side}_thigh', [dx, 0, 0.30], [dx*0.8, 0, 0.48], 0.045, jersey)
+        _capsule(parent, f'{prefix}_{side}_arm',
+                 [dx*2.1, 0, 0.73], [dx*2.3, arm_y, 0.47], 0.03, metal)
+    _box(parent, f'{prefix}_pelvis', [0, 0, 0.51], [0.11, 0.07, 0.05], dark)
+    _box(parent, f'{prefix}_torso', [0, 0, 0.65], [0.13, 0.08, 0.11], jersey)
+    _box(parent, f'{prefix}_number', [0, -0.0815, 0.67], [0.05, 0.001, 0.05],
+         [0.95, 0.95, 0.95, 1])
+    _box(parent, f'{prefix}_head', [0, 0, 0.83], [0.065, 0.065, 0.065], metal)
+    _box(parent, f'{prefix}_visor', [0, -0.066, 0.84], [0.05, 0.001, 0.025], dark)
+
+
+BENCH_ROBOTS = ('opp_moving_0', 'opp_static_0', 'opp_fallen_0')
+
+
+def bench_robot_footprints():
+    """Local oriented bounding-box dimensions [length, width, height] in metres."""
+    return {
+        'opp_moving_0': [0.36, 0.24, 0.90],
+        'opp_static_0': [0.36, 0.24, 0.90],
+        'opp_fallen_0': [0.90, 0.36, 0.22],
+    }
+
+
+def build_scene_bench(spec, options):
+    """KidSize field plus three visual-only mocap opponents for obstacle scoring."""
+    build_scene_field(spec, options)
+    red, blue = [0.75, 0.08, 0.1, 1], [0.1, 0.2, 0.7, 1]
+    moving = spec.worldbody.add_body(name='opp_moving_0', pos=[0.0, -20.0, 0.0], mocap=True)
+    static = spec.worldbody.add_body(name='opp_static_0', pos=[-0.9, 2.7, 0.0], mocap=True)
+    half_sqrt = math.sqrt(0.5)
+    fallen = spec.worldbody.add_body(
+        name='opp_fallen_0', pos=[0.0, -20.0, 0.10],
+        quat=[half_sqrt, half_sqrt, 0.0, 0.0], mocap=True)
+    _add_robot_geoms(moving, 'opp_moving_0', red)
+    _add_robot_geoms(static, 'opp_static_0', blue)
+    _add_robot_geoms(fallen, 'opp_fallen_0', blue, fallen=True)

@@ -168,3 +168,22 @@ def test_realsense_yolo_only_disables_infra_streams_and_accepts_comma_profile():
 def test_invalid_profile_raises():
     with pytest.raises(ValueError):
         _evaluate({'enable_realsense': 'true', 'realsense_color_profile': 'bad_profile'})
+
+
+def test_with_stvl_spawns_nav2_costmap_and_lifecycle_manager():
+    module = _load_launch_module()
+    description = module.generate_launch_description()
+    context = LaunchContext()
+    for entity in description.entities:
+        if isinstance(entity, DeclareLaunchArgument):
+            entity.visit(context)
+    context.launch_configurations['with_stvl'] = 'true'
+    context.launch_configurations['enable_realsense'] = 'true'
+    opaque = [e for e in description.entities if isinstance(e, OpaqueFunction)]
+    with patch.object(module, 'get_package_share_directory', return_value='/tmp/fake_encoder'):
+        actions = opaque[0].execute(context)
+    from launch_ros.actions import Node
+    nodes = [a for a in actions if isinstance(a, Node)]
+    executables = {(_render(n._Node__package, context), _render(n._Node__node_executable, context)) for n in nodes}
+    assert ('nav2_costmap_2d', 'nav2_costmap_2d') in executables
+    assert ('nav2_lifecycle_manager', 'lifecycle_manager') in executables

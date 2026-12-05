@@ -192,3 +192,34 @@ def test_stereo_rig_to_head_imu_extrinsic_matches_kinematics():
         mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_CAMERA, left, velocity, 1)
         rig_rate = (CAMERA_FROM_OPTICAL @ RIG_FROM_OPTICAL.T).T @ velocity[:3]
         assert rotation @ data.sensor(mb.HEAD_GYRO).data == pytest.approx(rig_rate, abs=1e-9)
+def test_build_scene_bench():
+    from humanoid_ball_chase.scene import bench_robot_footprints
+    hybrid = REPO / 'control/motor_control_hybrid'
+    limits = limits_from_registry(yaml.safe_load(
+        (hybrid/'config/motors.yaml').read_text())['motor_control_node']['ros__parameters'])
+
+    def build(builder):
+        return mb.build_model(mb.WorldOptions(
+            robot_xml=str(hybrid/'models/20260914_170827/chrobot_16kg_candidate.xml'),
+            mesh_dir=str(REPO/'description/humanoid_leg_description/meshes/robot_meshes'),
+            joint_torque_limits={name: lim.max_torque for name, lim in limits.items()},
+            camera_resolution=(424, 240), camera_fovy_deg=58,
+            scene_builder='humanoid_ball_chase.scene:' + builder))
+
+    field, bench = build('build_scene_field'), build('build_scene_bench')
+    names = ('opp_moving_0', 'opp_static_0', 'opp_fallen_0')
+    assert all(bench.body(name).mocapid[0] >= 0 for name in names)
+    assert bench.nmocap == field.nmocap + 3
+    assert (bench.nq, bench.nv, bench.nu) == (field.nq, field.nv, field.nu)
+    added = [bench.geom(i) for i in range(bench.ngeom)
+             if bench.geom(i).bodyid[0] in {bench.body(name).id for name in names}]
+    assert added
+    assert all(g.contype[0] == 0 and g.conaffinity[0] == 0 for g in added)
+    assert sum(bench.body(name).mass[0] for name in names) == pytest.approx(0.0)
+    assert bench_robot_footprints() == {
+        'opp_moving_0': [0.36, 0.24, 0.90],
+        'opp_static_0': [0.36, 0.24, 0.90],
+        'opp_fallen_0': [0.90, 0.36, 0.22],
+    }
+
+

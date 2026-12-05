@@ -30,6 +30,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from . import diag
 from .frames import body_from_base
 from . import model_builder as mb
+from .depth_degradation import DepthDegrader, DepthDegradationSettings
 from .image_degradation import DegradationSettings, ImageDegrader
 from .world import SimWorld
 
@@ -62,6 +63,8 @@ class SimCameraNode(Node):
         self.declare_parameter('camera_info_topic', '/camera/camera/color/camera_info')
         self.declare_parameter('depth_topic', '/camera/camera/aligned_depth_to_color/image_raw')
         self.declare_parameter('publish_tf', False)
+        self.declare_parameter('depth_model', 'ideal')
+        self.declare_parameter('depth_seed', 0)
         # Optional colour-image effects (image_degradation.py); defaults leave it unchanged.
         defaults = DegradationSettings()
         for name in DegradationSettings.names():
@@ -82,9 +85,16 @@ class SimCameraNode(Node):
             name: type(getattr(defaults, name))(self.get_parameter('degrade_' + name).value)
             for name in DegradationSettings.names()})
         self._degrader = ImageDegrader(settings, self._info.k[0])
+        depth_settings = DepthDegradationSettings(
+            model=str(self.get_parameter('depth_model').value),
+            seed=int(self.get_parameter('depth_seed').value))
+        self._depth_degrader = DepthDegrader(depth_settings, self._info.k[0])
+        self._depth_frame = 0
         self._camera_id = camera
         if settings.enabled:
             self.get_logger().warn(f'Colour image degradation enabled: {settings}')
+        if depth_settings.model != 'ideal':
+            self.get_logger().warn(f'Depth degradation enabled: {depth_settings}')
         self.color_pub = self.create_publisher(Image, self.get_parameter('color_topic').value, 2)
         self.info_pub = self.create_publisher(
             CameraInfo, self.get_parameter('camera_info_topic').value, 2)
@@ -149,7 +159,11 @@ class SimCameraNode(Node):
                 diag.record('cam_render_ms', (time.monotonic() - render_begin) * 1e3)
                 self._publish_color(self._degrader.apply(rgb, omega), stamp)
                 if depth is not None:
-                    self._publish_depth(depth.render(), stamp)
+                    depth_m = depth.render()
+                    if self._depth_degrader.s.model != 'ideal':
+                        depth_m = self._depth_degrader.apply(depth_m, rgb, self._depth_frame)
+                    self._publish_depth(depth_m, stamp)
+                    self._depth_frame += 1
                 self._info.header.stamp = stamp
                 self.info_pub.publish(self._info)
             except RCLError:  # Context shut down between the check and publish.

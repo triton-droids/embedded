@@ -23,7 +23,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import ComposableNodeContainer
+from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
 
 ASSETS = '/workspaces/humanoid/simulation/humanoid_ball_chase/assets'
@@ -31,6 +31,9 @@ _CONTAINER_LOCALIZATION_CONFIG = '/workspaces/humanoid/perception/humanoid_local
 _REPO_LOCALIZATION_CONFIG = os.path.normpath(
     os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', '..',
                  'perception', 'humanoid_localization', 'config'))
+_CONTAINER_BALL_CHASE_CONFIG = '/workspaces/humanoid/simulation/humanoid_ball_chase/config'
+_REPO_BALL_CHASE_CONFIG = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'config'))
 
 
 def _parse_bool(text: str, name: str) -> bool:
@@ -73,6 +76,17 @@ def _resolve_cuvslam_params(explicit: str, enable_realsense: bool) -> str:
     return os.path.join(_REPO_LOCALIZATION_CONFIG, filename)
 
 
+def _resolve_stvl_params(explicit: str) -> str:
+    """Pick the Nav2 STVL local costmap YAML for container or repo launch."""
+    if explicit.strip():
+        return explicit
+    filename = 'stvl_local_costmap.yaml'
+    container_path = os.path.join(_CONTAINER_BALL_CHASE_CONFIG, filename)
+    if os.path.exists(container_path):
+        return container_path
+    return os.path.join(_REPO_BALL_CHASE_CONFIG, filename)
+
+
 def _resolve_dimensions(width_arg: str, height_arg: str, enable_realsense: bool,
                         color_profile: str) -> tuple[str, str]:
     """Resolve DnnImageEncoder input dimensions for sim (424x240) or D435."""
@@ -95,6 +109,7 @@ def _build_actions(context):
 
     enable_realsense = _parse_bool(val('enable_realsense'), 'enable_realsense')
     with_cuvslam = _parse_bool(val('with_cuvslam'), 'with_cuvslam')
+    with_stvl = _parse_bool(val('with_stvl'), 'with_stvl')
     imu_fusion = _parse_auto_bool(val('imu_fusion'), not enable_realsense, 'imu_fusion')
     use_sim_time = _parse_auto_bool(val('use_sim_time'), not enable_realsense, 'use_sim_time')
     color_profile = val('realsense_color_profile')
@@ -230,7 +245,31 @@ def _build_actions(context):
             'tensor_name': 'input_tensor',
         }.items(),
     )
-    return [container, encoder]
+    actions = [container, encoder]
+    if with_stvl:
+        stvl_yaml = _resolve_stvl_params(val('stvl_params'))
+        actions.extend([
+            Node(
+                package='nav2_costmap_2d',
+                executable='nav2_costmap_2d',
+                name='local_costmap',
+                namespace='local_costmap',
+                output='screen',
+                parameters=[stvl_yaml, {'use_sim_time': use_sim_time}],
+            ),
+            Node(
+                package='nav2_lifecycle_manager',
+                executable='lifecycle_manager',
+                name='lifecycle_manager_obstacles',
+                output='screen',
+                parameters=[{
+                    'use_sim_time': False,
+                    'autostart': True,
+                    'node_names': ['/local_costmap/local_costmap'],
+                }],
+            ),
+        ])
+    return actions
 
 
 def generate_launch_description():
@@ -272,5 +311,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'cuvslam_params', default_value='',
             description='Optional cuVSLAM YAML override (auto: cuvslam.yaml or cuvslam_d435.yaml)'),
+        DeclareLaunchArgument(
+            'with_stvl', default_value='false',
+            description='Also run Nav2 STVL local_costmap_2d consuming /obstacles/depth_points'),
+        DeclareLaunchArgument(
+            'stvl_params', default_value='',
+            description='Optional Nav2 STVL YAML override (default: stvl_local_costmap.yaml)'),
     ]
     return LaunchDescription(args + [OpaqueFunction(function=_build_actions)])

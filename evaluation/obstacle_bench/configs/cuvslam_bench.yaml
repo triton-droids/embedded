@@ -1,0 +1,16 @@
+visual_slam_node:
+  ros__parameters:
+    use_sim_time: true
+    num_cameras: 2
+    rectified_images: true
+    tracking_mode: 0                 # Pure passive stereo VO (matches physical D435 without head IMU)
+    enable_imu_fusion: false
+    base_frame: stereo_rig
+    camera_optical_frames: [stereo_left_optical, stereo_right_optical]
+    publish_odom_to_base_tf: false
+    publish_map_to_odom_tf: false
+    enable_localization_n_mapping: false
+    enable_slam_visualization: false
+    enable_landmarks_view: false
+    enable_observations_view: false
+    image_jitter_threshold_ms: 100.0

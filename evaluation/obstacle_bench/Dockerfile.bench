@@ -1,0 +1,48 @@
+# Standalone benchmark image for Stage 1 (cuVSLAM + YOLO11n + Nav2 STVL vs isaac_ros_nvblox).
+# Built directly on Jetson (aarch64, JetPack 7.2 / ROS 2 Jazzy / Isaac ROS 4.6) from
+# humanoid_cuvslam:4.6-jp7 without touching the host OS or mutating the base image.
+ARG BASE_IMAGE=humanoid_cuvslam:4.6-jp7
+FROM ${BASE_IMAGE}
+USER root
+
+# Guard: dry-run apt first and abort if any already-installed isaac-ros/nitros/tensorrt
+# package would be upgraded (ABI drift guard).
+RUN rm -rf /var/lib/apt/lists/* && apt-get update -qq \
+    && apt-get install -s --no-install-recommends \
+        ros-jazzy-nvblox-ros \
+        ros-jazzy-nvblox-nav2 \
+        ros-jazzy-spatio-temporal-voxel-layer \
+        ros-jazzy-nav2-costmap-2d \
+        ros-jazzy-nav2-lifecycle-manager \
+        ros-jazzy-depth-image-proc \
+        ros-jazzy-rosbag2-storage-mcap \
+        ros-jazzy-rosbag2-compression-zstd \
+        ros-jazzy-rosbag2-transport \
+        ros-jazzy-ros2bag \
+        ros-jazzy-tf2-ros \
+        ros-jazzy-tf2-tools \
+        sysstat \
+        python3-numpy \
+        python3-scipy \
+        python3-yaml \
+        > /tmp/apt_sim.txt \
+    && ! grep -E '^Inst (ros-jazzy-(isaac-ros|nitros|negotiated)|libnvinfer|tensorrt).*\[' /tmp/apt_sim.txt \
+    && rm -f /tmp/apt_sim.txt \
+    && apt-get install -y --no-install-recommends \
+        ros-jazzy-nvblox-ros \
+        ros-jazzy-nvblox-nav2 \
+        ros-jazzy-spatio-temporal-voxel-layer \
+        ros-jazzy-nav2-costmap-2d \
+        ros-jazzy-nav2-lifecycle-manager \
+        ros-jazzy-depth-image-proc \
+        ros-jazzy-rosbag2-storage-mcap \
+        ros-jazzy-rosbag2-compression-zstd \
+        ros-jazzy-rosbag2-transport \
+        ros-jazzy-ros2bag \
+        ros-jazzy-tf2-ros \
+        ros-jazzy-tf2-tools \
+        sysstat \
+        python3-numpy \
+        python3-scipy \
+        python3-yaml \
+    && rm -rf /var/lib/apt/lists/*

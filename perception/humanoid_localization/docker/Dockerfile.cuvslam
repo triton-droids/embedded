@@ -19,4 +19,6 @@ RUN printf 'Package: libnvinfer* tensorrt* libnvonnxparsers* python3-libnvinfer*
         ros-jazzy-isaac-ros-visual-slam ros-jazzy-rmw-cyclonedds-cpp \
         ros-jazzy-isaac-ros-dnn-image-encoder ros-jazzy-isaac-ros-tensor-rt \
         ros-jazzy-isaac-ros-yolov8 ros-jazzy-realsense2-camera \
+        ros-jazzy-nav2-costmap-2d ros-jazzy-nav2-lifecycle-manager \
+        ros-jazzy-spatio-temporal-voxel-layer \
     && rm -rf /var/lib/apt/lists/*

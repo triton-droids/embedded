@@ -13,4 +13,6 @@ setup(name=name, version='0.1.0', packages=find_packages(),
       description='D435 ball perception and pursuit commands in MuJoCo',
       entry_points={'console_scripts':[
           'ball_chase_vision = humanoid_ball_chase.vision_node:main',
-          'ball_chase_astar = humanoid_ball_chase.planner_node:main']})
+          'ball_chase_astar = humanoid_ball_chase.planner_node:main',
+          'ball_chase_avoidance = humanoid_ball_chase.avoidance_node:main',
+          'ball_chase_depth_obstacles = humanoid_ball_chase.depth_obstacle_node:main']})

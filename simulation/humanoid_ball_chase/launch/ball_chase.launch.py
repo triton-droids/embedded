@@ -4,14 +4,91 @@ controller:=policy (default): the bundled tracking policy does not consume
 velocity commands. controller:=model_walk: the model-based walking controller
 follows /ball_chase/cmd_vel (forward speed and yaw rate, converted per step).
 """
+import os
+
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, SetEnvironmentVariable
+from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDescription,
+                            OpaqueFunction, SetEnvironmentVariable)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node, SetParameter
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+def _resolve_stvl_backend(requested: str) -> str:
+    """Select nav2 STVL when installed, otherwise fall back to the Python voxel node."""
+    mode = requested.strip().lower()
+    if mode in ('nav2', 'python', 'external'):
+        return mode
+    if mode != 'auto':
+        raise ValueError(f'stvl_backend must be auto, nav2, python or external, got {requested!r}')
+    try:
+        get_package_share_directory('nav2_costmap_2d')
+        get_package_share_directory('spatio_temporal_voxel_layer')
+        return 'nav2'
+    except PackageNotFoundError:
+        return 'python'
+
+
+def _stvl_config_path() -> str:
+    try:
+        share = get_package_share_directory('humanoid_ball_chase')
+        installed = os.path.join(share, 'config', 'stvl_local_costmap.yaml')
+        if os.path.exists(installed):
+            return installed
+    except PackageNotFoundError:
+        pass
+    return os.path.normpath(os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), '..', 'config', 'stvl_local_costmap.yaml'))
+
+
+def _build_depth_obstacle_actions(context):
+    """Start depth ball-mask preprocessing and (when selected) local Nav2 STVL."""
+    avoidance = LaunchConfiguration('avoidance').perform(context).strip().lower()
+    role = LaunchConfiguration('role').perform(context).strip().lower()
+    if role in ('sim', 'sim_control') or avoidance not in ('b', 'stvl'):
+        return []
+    backend = _resolve_stvl_backend(LaunchConfiguration('stvl_backend').perform(context))
+    sim_time = LaunchConfiguration('sim_time').perform(context).strip().lower() == 'true'
+    actions = [
+        Node(
+            package='humanoid_ball_chase',
+            executable='ball_chase_depth_obstacles',
+            output='screen',
+            parameters=[{
+                'odom_frame': 'odom',
+                'base_frame': 'base_footprint',
+                'publish_cloud': backend != 'python',
+                'publish_local_costmap': backend == 'python',
+            }],
+        )
+    ]
+    if backend == 'nav2':
+        actions.extend([
+            Node(
+                package='nav2_costmap_2d',
+                executable='nav2_costmap_2d',
+                name='local_costmap',
+                namespace='local_costmap',
+                output='screen',
+                parameters=[_stvl_config_path(), {'use_sim_time': sim_time}],
+            ),
+            Node(
+                package='nav2_lifecycle_manager',
+                executable='lifecycle_manager',
+                name='lifecycle_manager_obstacles',
+                output='screen',
+                parameters=[{
+                    'use_sim_time': False,
+                    'autostart': True,
+                    'node_names': ['/local_costmap/local_costmap'],
+                }],
+            ),
+        ])
+    return actions
 
 
 def generate_launch_description():
@@ -37,6 +114,9 @@ def generate_launch_description():
     }]
     return LaunchDescription([
         DeclareLaunchArgument('use_viewer', default_value='true'),
+        DeclareLaunchArgument('robot', default_value='legs',
+                              choices=['legs', 'full_body', 'full_body_arms'],
+                              description='Robot MJCF model forwarded to sim.launch.py'),
         DeclareLaunchArgument('controller', default_value='policy',
                               description='policy (no pursuit locomotion) or model_walk (follows /ball_chase/cmd_vel)'),
         DeclareLaunchArgument('auto_start', default_value='false',
@@ -51,6 +131,17 @@ def generate_launch_description():
                               description='Publish body IMU from a separate process'),
         DeclareLaunchArgument('enable_astar', default_value='false',
                               description='Plan paths from external OccupancyGrid and PoseStamped goals'),
+        DeclareLaunchArgument('avoidance', default_value='off',
+                              choices=['off', 'A', 'B', 'stvl'],
+                              description='Robot obstacle avoidance mode: off (legacy), A (YOLO tracks), '
+                                          'B (recommended: YOLO + STVL + ball mask), or stvl (depth STVL + ball mask)'),
+        DeclareLaunchArgument('stvl_backend', default_value='auto',
+                              choices=['auto', 'nav2', 'python', 'external'],
+                              description='With avoidance:=B|stvl: auto picks nav2 STVL if installed else '
+                                          'python voxel fallback; external assumes a perception container runs Nav2 STVL'),
+        DeclareLaunchArgument('depth_model', default_value='ideal',
+                              choices=['ideal', 'd435_passive'],
+                              description='Simulated aligned depth model for sim_camera'),
         DeclareLaunchArgument('enable_field_loc', default_value='false',
                               description='Run field_localizer (needs enable_vio and /isaac_yolo/detections): '
                                           'global pose on the field from VIO motion and detected landmarks'),
@@ -99,10 +190,11 @@ def generate_launch_description():
                               description='controller:=model_walk: turn cap per step (rad; node max 0.15)'),
         DeclareLaunchArgument('vision_target_timeout_s', default_value='1.0',
                               description='Maximum image/receipt age for CPU football inference; seconds'),
-        DeclareLaunchArgument('scene', default_value='clean', choices=['clean', 'hard', 'shoot', 'field'],
+        DeclareLaunchArgument('scene', default_value='clean', choices=['clean', 'hard', 'shoot', 'field', 'bench'],
                               description='clean: ball on a plain pitch. hard: visual-only clutter (robots, '
                                           'people, lines, goal, boards, shadows) plus camera blur/noise/'
-                                          'exposure/JPEG; physics unchanged'),
+                                          'exposure/JPEG; physics unchanged. bench: KidSize pitch with standing, '
+                                          'moving and fallen visual-only opponent robots for avoidance testing'),
         DeclareLaunchArgument('vision_detector', default_value='football_yolo',
                               choices=['football_yolo', 'isaac', 'orange_test'],
                               description='isaac: chase vision_target_class from /isaac_yolo/detections '
@@ -149,14 +241,15 @@ def generate_launch_description():
         IncludeLaunchDescription(PythonLaunchDescriptionSource(PathJoinSubstitution([
             FindPackageShare('humanoid_sim'), 'launch', 'sim.launch.py'])), launch_arguments={
                 'scene_builder': PythonExpression(["'humanoid_ball_chase.scene:build_scene' + "
-                                                   "('_hard' if '", arg('scene'), "' == 'hard' else '_shoot' if '", arg('scene'), "' == 'shoot' else '_field' if '", arg('scene'), "' == 'field' else '')"]),
+                                                   "('_hard' if '", arg('scene'), "' == 'hard' else '_shoot' if '", arg('scene'), "' == 'shoot' else '_field' if '", arg('scene'), "' == 'field' else '_bench' if '", arg('scene'), "' == 'bench' else '')"]),
                 'sim_config_file': PathJoinSubstitution([
                     FindPackageShare('humanoid_ball_chase'), 'config',
                     PythonExpression(["'scene_hard.yaml' if '", arg('scene'), "' == 'hard' else 'scene.yaml'"])]),
-                'enable_vision': 'true', 'enable_depth': 'true', 'start_detector': 'false',
+                'enable_vision': 'true', 'enable_depth': 'true', 'depth_model': arg('depth_model'), 'start_detector': 'false',
                 'vision_target_timeout_s': arg('vision_target_timeout_s'),
                 'head_target_topic': head_target,
                 'use_viewer': arg('use_viewer'), 'auto_start': arg('auto_start'),
+                'robot': arg('robot'),
                 'pd_profile': arg('pd_profile'), 'controller': arg('controller'),
                 'walk_cmd_vel_topic': PythonExpression(["'/ball_chase/cmd_vel' if '", arg('controller'),
                                                         "' == 'model_walk' else ''"]),
@@ -193,8 +286,16 @@ def generate_launch_description():
                               # floating_base height when standing in this model (measured 0.632 m).
                               'base_height_m': 0.63}]),
             Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
-                 condition=UnlessCondition(arg('use_bt')),
+                 condition=IfCondition(PythonExpression([
+                     "'", arg('use_bt'), "'.lower() not in ('true', '1') and '", arg('avoidance'), "' == 'off'"
+                 ])),
                  parameters=vision_params),
+            Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
+                 condition=IfCondition(PythonExpression([
+                     "'", arg('use_bt'), "'.lower() not in ('true', '1') and '", arg('avoidance'), "' != 'off'"
+                 ])),
+                 parameters=vision_params,
+                 remappings=[('/ball_chase/cmd_vel', '/ball_chase/cmd_vel_direct')]),
             Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
                  condition=IfCondition(arg('use_bt')),
                  parameters=vision_params,
@@ -203,7 +304,9 @@ def generate_launch_description():
             Node(package='humanoid_task_bt', executable='task_bt_node', name='task_bt_node',
                  condition=IfCondition(arg('use_bt')), output='screen',
                  parameters=[{
-                     'cmd_vel_topic': '/ball_chase/cmd_vel',
+                     'cmd_vel_topic': PythonExpression([
+                         "'/ball_chase/cmd_vel_direct' if '", arg('avoidance'), "' != 'off' else '/ball_chase/cmd_vel'"
+                     ]),
                      'head_yaw_topic': PythonExpression([
                          "'/head/servo_target_rad' if '", arg('bt_head_search'), "' == 'true' else '/task_bt/head_yaw_rad'"
                      ]),
@@ -216,6 +319,17 @@ def generate_launch_description():
                      'goal_x_m': ParameterValue(arg('shoot_goal_x_m'), value_type=float),
                      'goal_y_m': ParameterValue(arg('shoot_goal_y_m'), value_type=float),
                      'allow_test_override': False,
+                 }]),
+            OpaqueFunction(function=_build_depth_obstacle_actions),
+            # Local avoidance stays in REP-105 odom (shared with vision_node,
+            # ball_chase_depth_obstacles and Nav2 STVL) so it never depends on a
+            # world -> odom transform even when enable_vio:=true.
+            Node(package='humanoid_ball_chase', executable='ball_chase_avoidance', output='screen',
+                 condition=IfCondition(PythonExpression(["'", arg('avoidance'), "' != 'off'"])),
+                 parameters=[{
+                     'mode': arg('avoidance'),
+                     'odom_topic': '/odom',
+                     'odom_frame': 'odom',
                  }]),
             Node(package='humanoid_task_bt', executable='bt_web_monitor', name='bt_web_monitor',
                  condition=IfCondition(PythonExpression([
