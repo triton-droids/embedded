@@ -1,0 +1,1184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Triton Droids // Live Cyber-HUD (Read-Only)</title>
+<style>
+  :root {
+    --bg: #0c0f14;
+    --panel: #121720;
+    --card: #0e131b;
+    --border: #243144;
+    --text: #e6eef8;
+    --muted: #7f92ab;
+    --cyan: #22d3ee;
+    --emerald: #34d399;
+    --amber: #f59e0b;
+    --red: #f43f5e;
+    --magenta: #e879f9;
+    --yellow: #fde047;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: hidden;
+    font-size: 12px;
+  }
+  .app {
+    display: flex; flex-direction: column;
+    width: 100vw; height: 100vh;
+  }
+  /* Header */
+  header {
+    height: 54px; min-height: 54px;
+    background: linear-gradient(90deg, #101620 0%, #161d29 100%);
+    border-bottom: 1px solid var(--cyan);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; gap: 10px;
+  }
+  .brand { display: flex; flex-direction: column; min-width: 0; }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: 0.6px; white-space: nowrap; }
+  .brand-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .header-right { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; }
+  .host-box {
+    display: flex; align-items: center; gap: 4px;
+    background: #0a0e14; border: 1px solid var(--border); border-radius: 5px;
+    padding: 3px 6px;
+  }
+  .host-box input {
+    background: transparent; border: none; outline: none; color: var(--cyan);
+    font-family: inherit; font-size: 11px; width: 168px;
+  }
+  .host-box button {
+    background: #1b283a; color: var(--text); border: 1px solid var(--border);
+    border-radius: 3px; padding: 2px 7px; font-family: inherit; font-size: 10px; cursor: pointer;
+  }
+  .host-box button:hover { border-color: var(--cyan); color: var(--cyan); }
+  .pill {
+    padding: 4px 9px; border-radius: 5px; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.3px; white-space: nowrap; background: #1e293b; color: var(--text);
+    border: 1px solid transparent;
+  }
+  .pill.ok { background: var(--emerald); color: #091118; }
+  .pill.err { background: var(--red); color: #fff; }
+  .pill.warn { background: var(--amber); color: #091118; }
+  .pill.mag { background: var(--magenta); color: #091118; }
+  .pill.cyan { background: var(--cyan); color: #091118; }
+  .pill.dim { background: #1d2633; color: var(--text); border-color: var(--border); }
+
+  /* 3x2 Main Grid */
+  main {
+    flex: 1; min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    padding: 10px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: flex; flex-direction: column;
+    min-width: 0; min-height: 0;
+    overflow: hidden;
+    position: relative;
+  }
+  .panel-hdr {
+    height: 30px; min-height: 30px;
+    background: #17202d;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px;
+    font-size: 11.5px; font-weight: 700; letter-spacing: 0.4px;
+  }
+  .panel-hdr .tag { font-size: 10px; color: var(--muted); font-weight: 500; }
+  .panel-hdr button.mini {
+    background: #0d131c; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 3px; padding: 1px 6px; font-family: inherit; font-size: 10px; cursor: pointer;
+  }
+  .panel-hdr button.mini:hover { color: var(--text); border-color: var(--cyan); }
+  .panel-body {
+    flex: 1; min-height: 0; position: relative;
+    display: flex; flex-direction: column;
+    padding: 8px; gap: 6px;
+  }
+  .accent-amber { border-top: 2px solid var(--amber); }
+  .accent-cyan { border-top: 2px solid var(--cyan); }
+  .accent-emerald { border-top: 2px solid var(--emerald); }
+  .accent-magenta { border-top: 2px solid var(--magenta); }
+
+  .canvas-wrap {
+    flex: 1; min-height: 0; position: relative;
+    background: #090c11; border: 1px solid #1d2736; border-radius: 4px;
+    overflow: hidden;
+  }
+  .canvas-wrap canvas, .canvas-wrap img.stream {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  }
+  .canvas-wrap img.stream { object-fit: contain; background: #07090d; }
+  .footer-strip {
+    font-size: 10.5px; color: var(--text); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+    padding: 2px 2px 0;
+  }
+
+  /* Banner overlays inside Panel 01 */
+  .alert-banner {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    padding: 5px 14px; border-radius: 4px; font-weight: 700; font-size: 11.5px;
+    letter-spacing: 0.4px; z-index: 5; display: none; white-space: nowrap;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.55);
+  }
+  .alert-banner.red { background: rgba(159, 18, 57, 0.92); border: 2px solid var(--red); color: #fff; }
+  .alert-banner.mag { background: rgba(112, 26, 117, 0.92); border: 2px solid var(--magenta); color: #fff; }
+  .alert-banner.amber { background: rgba(180, 83, 9, 0.92); border: 2px solid var(--amber); color: #fff; }
+
+  /* Depth PiP in Panel 02 */
+  .depth-pip {
+    position: absolute; right: 8px; bottom: 8px;
+    width: 34%; aspect-ratio: 4 / 3;
+    border: 1px solid var(--cyan); border-radius: 3px;
+    background: #090c11; overflow: hidden; z-index: 4;
+  }
+  .depth-pip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .depth-pip .pip-lbl {
+    position: absolute; top: 0; left: 0; right: 0;
+    background: rgba(9, 12, 17, 0.78); color: var(--cyan);
+    font-size: 9px; padding: 2px 4px; font-weight: 700;
+  }
+
+  /* Panel 03: Behavior Tree */
+  .bt-root {
+    align-self: center;
+    padding: 4px 16px; border: 1.5px solid var(--cyan); background: #102330;
+    border-radius: 4px; font-weight: 700; font-size: 11px; color: var(--text);
+  }
+  .bt-cols {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px;
+    padding-top: 6px;
+  }
+  .bt-col { display: flex; flex-direction: column; gap: 5px; }
+  .bt-head, .bt-node {
+    border: 1px solid var(--border); background: var(--card); border-radius: 4px;
+    padding: 4px 3px; text-align: center; font-size: 9.8px; line-height: 1.25;
+    color: var(--muted); transition: border-color 0.15s, background 0.15s;
+  }
+  .bt-head { font-weight: 700; padding: 5px 3px; }
+  .bt-node .st { display: block; font-size: 8.5px; opacity: 0.85; margin-top: 1px; }
+  .bt-active-emerald { border-color: var(--emerald) !important; background: rgba(16, 185, 129, 0.24) !important; color: #fff !important; }
+  .bt-active-red { border-color: var(--red) !important; background: rgba(244, 63, 94, 0.30) !important; color: #fff !important; }
+  .bt-active-amber { border-color: var(--amber) !important; background: rgba(245, 158, 11, 0.28) !important; color: #fff !important; }
+  .bt-active-cyan { border-color: var(--cyan) !important; background: rgba(34, 211, 238, 0.22) !important; color: #fff !important; }
+  .bt-active-mag { border-color: var(--magenta) !important; background: rgba(232, 121, 249, 0.26) !important; color: #fff !important; }
+  .bt-info {
+    background: var(--card); border: 1px solid var(--border); border-radius: 4px;
+    padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; font-size: 10.5px;
+  }
+  .detour-badge {
+    display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 3px;
+    background: rgba(253, 224, 71, 0.18); border: 1px solid var(--yellow); color: var(--yellow);
+    font-weight: 700; font-size: 9.8px;
+  }
+
+  /* Panel 04: SLAM Map + Side cards */
+  .p4-grid {
+    flex: 1; min-height: 0; display: grid;
+    grid-template-columns: 1.28fr 1fr; gap: 8px;
+  }
+  .p4-cards { display: flex; flex-direction: column; gap: 5px; min-height: 0; overflow: hidden; }
+  .stat-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 4px;
+    padding: 5px 7px; flex: 1; display: flex; flex-direction: column; justify-content: center;
+    min-height: 0;
+  }
+  .stat-card .ttl { font-size: 10px; font-weight: 700; margin-bottom: 2px; }
+  .stat-card .ln { font-size: 10px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Panel 05: FSM & Gates */
+  .fsm-wrap { height: 118px; min-height: 118px; background: var(--card); border: 1px solid var(--border); border-radius: 4px; }
+  .fsm-wrap svg { width: 100%; height: 100%; display: block; }
+  .hist-box {
+    background: var(--card); border: 1px solid var(--border); border-radius: 4px;
+    padding: 5px 8px; height: 96px; min-height: 96px; overflow: hidden;
+  }
+  .hist-box .ttl { font-size: 9.8px; font-weight: 700; color: var(--amber); margin-bottom: 3px; }
+  .hist-lines { font-size: 10px; line-height: 1.4; color: var(--text); }
+  .gates-box {
+    flex: 1; min-height: 0; background: var(--card); border: 1px solid var(--border);
+    border-radius: 4px; padding: 6px 8px; display: flex; flex-direction: column;
+  }
+  .gates-box .ttl { font-size: 10px; font-weight: 700; color: var(--emerald); margin-bottom: 5px; }
+  .gates-grid {
+    flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; align-content: center;
+  }
+  .gate-item { display: flex; align-items: center; gap: 6px; font-size: 10px; white-space: nowrap; overflow: hidden; }
+  .led { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .gate-name { color: var(--muted); }
+  .gate-val { font-weight: 700; margin-left: auto; }
+
+  /* Panel 06: IMU + Radar + Joints */
+  .p6-grid {
+    flex: 1; min-height: 0; display: grid;
+    grid-template-columns: 176px 1fr; gap: 8px;
+  }
+  .p6-left { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .p6-right { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .mini-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 4px;
+    position: relative; overflow: hidden; flex: 1; min-height: 0;
+  }
+  .mini-card canvas { width: 100%; height: 100%; display: block; }
+  .joints-card {
+    flex: 1.9; min-height: 0; background: var(--card); border: 1px solid var(--border);
+    border-radius: 4px; padding: 5px 8px; display: flex; flex-direction: column;
+  }
+  .joints-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10px; font-weight: 700; color: var(--cyan); margin-bottom: 4px;
+  }
+  .joints-list { flex: 1; display: flex; flex-direction: column; justify-content: space-around; min-height: 0; }
+  .j-row { display: grid; grid-template-columns: 62px 1fr 44px; align-items: center; gap: 6px; font-size: 9.8px; }
+  .j-bar-bg { height: 10px; background: #192231; border-radius: 2px; position: relative; overflow: hidden; }
+  .j-bar-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #415570; }
+  .j-bar-fill { position: absolute; top: 1px; bottom: 1px; border-radius: 1px; }
+  .j-val { text-align: right; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div class="brand-title">TRITON DROIDS HUMANOID // LIVE CYBER-HUD (READ-ONLY)</div>
+      <div class="brand-sub" id="subline">CONNECTING TO BRIDGE... | BT.CPP + ROUTE-B STVL SLAM + A* DETOUR + LEG ODOM</div>
+    </div>
+    <div class="header-right">
+      <div class="host-box" title="Bridge URL (works standalone as static HTML)">
+        <input id="hostInput" type="text" spellcheck="false" />
+        <button id="connectBtn">LINK</button>
+      </div>
+      <div class="pill dim" id="pillTime">T+000.0s</div>
+      <div class="pill ok" id="pillEstop">ESTOP: CLEAR</div>
+      <div class="pill cyan" id="pillMode">MODE: BOOT</div>
+      <div class="pill dim" id="pillBt">BT: INIT</div>
+      <div class="pill warn" id="pillSteps">STEPS: 0</div>
+    </div>
+  </header>
+
+  <main>
+    <!-- 01: 3D Digital Twin -->
+    <section class="panel accent-amber">
+      <div class="panel-hdr">
+        <span style="color:var(--amber)">01 // Live 3D Digital Twin (Kinematics + IMU + Pitch)</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <span class="tag">Drag: Orbit · Scroll: Zoom</span>
+          <button class="mini" id="resetCamBtn">Reset Cam</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="canvas-wrap" id="twinWrap">
+          <canvas id="twinCanvas"></canvas>
+          <div class="alert-banner" id="alertBanner"></div>
+        </div>
+        <div class="footer-strip" id="p1Footer">Robot (+0.00, +0.00)m | Ball (--) | Roll +0.0° Pitch +0.0°</div>
+      </div>
+    </section>
+
+    <!-- 02: Head D435 Camera + YOLO + Depth -->
+    <section class="panel accent-cyan">
+      <div class="panel-hdr">
+        <span style="color:var(--cyan)">02 // Head D435 RGB + YOLO11n Overlay + Aligned Depth</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <span class="tag" id="camHzTag">RGB -- Hz</span>
+          <button class="mini" id="toggleDepthBtn">Depth PiP: ON</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="canvas-wrap" id="camWrap">
+          <img class="stream" id="rgbImg" alt="Waiting for camera stream..." />
+          <canvas id="yoloCanvas"></canvas>
+          <div class="depth-pip" id="depthPip">
+            <div class="pip-lbl">ALIGNED DEPTH (0.3–4.0m)</div>
+            <img id="depthImg" alt="" />
+          </div>
+        </div>
+        <div class="footer-strip" id="p2Footer">WorldModel: -- | Chase: -- | YOLO Conf: 0.00</div>
+      </div>
+    </section>
+
+    <!-- 03: BehaviorTree.CPP v4 -->
+    <section class="panel accent-cyan">
+      <div class="panel-hdr">
+        <span style="color:var(--cyan)">03 // BehaviorTree.CPP v4 (SoccerMain | 20 Hz)</span>
+        <span class="tag" id="btHzTag">BT -- Hz</span>
+      </div>
+      <div class="panel-body">
+        <div class="bt-root">RootPriority [ReactiveFallback]</div>
+        <div class="bt-cols" id="btCols">
+          <div class="bt-col">
+            <div class="bt-head" data-branch="safety">1. SafetyBody</div>
+            <div class="bt-node" data-node="HaltAndClearMemory">HaltAndClear<span class="st">IDLE</span></div>
+          </div>
+          <div class="bt-col">
+            <div class="bt-head" data-branch="loc">2. SafetyLoc</div>
+            <div class="bt-node" data-node="HoldAndScan">HoldAndScan<span class="st">IDLE</span></div>
+          </div>
+          <div class="bt-col">
+            <div class="bt-head" data-branch="kick">3. KickBall</div>
+            <div class="bt-node" data-node="SendKick">SendKick<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="HoldSettle">HoldSettle<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="SlowLineUp">SlowLineUp<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="TurnLineUp">TurnLineUp<span class="st">IDLE</span></div>
+          </div>
+          <div class="bt-col">
+            <div class="bt-head" data-branch="chase">4. Chase/Drib</div>
+            <div class="bt-node" data-node="WalkTowardBall">WalkTowardBall<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="DribblePush">DribblePush<span class="st">IDLE</span></div>
+          </div>
+          <div class="bt-col">
+            <div class="bt-head" data-branch="search">5. Search</div>
+            <div class="bt-node" data-node="SweepHeadLastKnown">SweepHead<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="TurnInPlaceSearch">TurnInPlace<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="SearchIdleHold">SearchIdleHold<span class="st">IDLE</span></div>
+          </div>
+        </div>
+        <div class="bt-info">
+          <div style="color:var(--cyan)" id="btLine1">ACTIVE NODE: Init &nbsp;|&nbsp; STATE: INIT &nbsp;|&nbsp; TICK: 0 us</div>
+          <div style="color:var(--muted)" id="btLine2">ball_state: lost &nbsp; nav_mode: unknown &nbsp; kick_cmd: none</div>
+          <div style="color:var(--text)" id="btLine3">BT cmd_vel_direct: vx=+0.00 m/s &nbsp; wz=+0.00 rad/s</div>
+          <div style="color:var(--emerald)" id="btLine4">Route-B A* Avoid: vx=+0.00 m/s &nbsp; wz=+0.00 rad/s</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04: STVL SLAM + A* Detour + Leg Odom -->
+    <section class="panel accent-emerald">
+      <div class="panel-hdr">
+        <span style="color:var(--emerald)">04 // Live STVL SLAM Map | A* Detour | Leg Odom vs GT</span>
+        <span class="tag" id="cmHzTag">SLAM -- Hz</span>
+      </div>
+      <div class="panel-body">
+        <div class="p4-grid">
+          <div class="canvas-wrap"><canvas id="slamCanvas"></canvas></div>
+          <div class="p4-cards">
+            <div class="stat-card">
+              <div class="ttl" style="color:var(--emerald)">Leg Odometry</div>
+              <div class="ln" id="cOdom1">pos: (+0.00, +0.00)m</div>
+              <div class="ln" id="cOdom2">GT drift: --</div>
+              <div class="ln" id="cOdom3">stance: --</div>
+            </div>
+            <div class="stat-card">
+              <div class="ttl" style="color:var(--yellow)">A* Detour Planner</div>
+              <div class="ln" id="cAst1">state: DIRECT</div>
+              <div class="ln" id="cAst2">path: 0 pts</div>
+            </div>
+            <div class="stat-card">
+              <div class="ttl" style="color:var(--magenta)">STVL 3D SLAM</div>
+              <div class="ln" id="cSlam1">live cells: 0</div>
+              <div class="ln" id="cSlam2">persist obs: 0 | 0.0 m²</div>
+            </div>
+            <div class="stat-card">
+              <div class="ttl" style="color:var(--amber)">Ball Tracker &amp; Walk</div>
+              <div class="ln" id="cWalk1">ball: --</div>
+              <div class="ln" id="cWalk2">steps: 0 | rec: off</div>
+            </div>
+          </div>
+        </div>
+        <div class="footer-strip" style="color:var(--muted)">[Yellow] A* Path &nbsp; [Magenta] STVL SLAM &nbsp; [Cyan] GT Trail &nbsp; [Green] LegOdom &nbsp; [Amber] Ball</div>
+      </div>
+    </section>
+
+    <!-- 05: Mode Manager FSM & Safety Gates -->
+    <section class="panel accent-amber">
+      <div class="panel-hdr">
+        <span style="color:var(--amber)">05 // Mode Manager FSM &amp; Safety Supervisor Gates</span>
+        <span class="tag" id="sseTag">SSE: CONNECTING</span>
+      </div>
+      <div class="panel-body">
+        <div class="fsm-wrap">
+          <svg viewBox="0 0 600 120" id="fsmSvg">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#3a4c66"/>
+              </marker>
+            </defs>
+            <g stroke="#3a4c66" stroke-width="1.4" fill="none" marker-end="url(#arr)">
+              <line x1="94" y1="34" x2="122" y2="34"/>
+              <line x1="210" y1="34" x2="238" y2="34"/>
+              <line x1="326" y1="34" x2="354" y2="34"/>
+              <line x1="442" y1="34" x2="472" y2="34"/>
+              <line x1="372" y1="54" x2="312" y2="76"/>
+              <line x1="326" y1="92" x2="354" y2="92"/>
+              <line x1="398" y1="74" x2="398" y2="55"/>
+            </g>
+            <g id="fsmNodes"></g>
+          </svg>
+        </div>
+        <div class="hist-box">
+          <div class="ttl">LIVE MODE TRANSITIONS (/mode_manager/state)</div>
+          <div class="hist-lines" id="modeHistLines">waiting for transitions...</div>
+        </div>
+        <div class="gates-box">
+          <div class="ttl">SAFETY SUPERVISOR &amp; CLOSED-LOOP SYSTEM GATES</div>
+          <div class="gates-grid" id="gatesGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06: Body IMU Attitude | Neck Radar | Joints -->
+    <section class="panel accent-magenta">
+      <div class="panel-hdr">
+        <span style="color:var(--magenta)">06 // Body IMU Attitude | Neck Tracker | Joints</span>
+        <button class="mini" id="jointTabBtn">Show: 10-DOF Legs</button>
+      </div>
+      <div class="panel-body">
+        <div class="p6-grid">
+          <div class="p6-left">
+            <div class="mini-card"><canvas id="imuCanvas"></canvas></div>
+            <div class="mini-card"><canvas id="neckCanvas"></canvas></div>
+          </div>
+          <div class="p6-right">
+            <div class="mini-card"><canvas id="oscCanvas"></canvas></div>
+            <div class="joints-card">
+              <div class="joints-hdr">
+                <span id="jointsTitle">10-DOF LEG JOINTS (/joint_states)</span>
+                <span style="color:var(--muted)" id="jointsHz">-- Hz</span>
+              </div>
+              <div class="joints-list" id="jointsList"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  // ---------------- Connection & Standalone Static HTML Support ----------------
+  const params = new URLSearchParams(location.search);
+  const defaultHost = params.get('host')
+    || (location.protocol === 'file:' ? 'http://127.0.0.1:8090' : location.origin);
+  let baseUrl = defaultHost.replace(/\/+$/, '');
+  const hostInput = document.getElementById('hostInput');
+  hostInput.value = baseUrl;
+
+  let es = null;
+  let state = null;
+  let sseCount = 0, sseFps = 0, lastSseTick = performance.now();
+  let lastCmSeq = -1;
+  let cmImage = new Image();
+  cmImage.crossOrigin = 'anonymous';
+  let cmLoaded = false;
+  let showDepth = true;
+  let showArms = false;
+
+  const LEG_JOINTS = [
+    ['left_hip1_joint', 'L_hip1'], ['left_hip2_joint', 'L_hip2'],
+    ['left_thigh_joint', 'L_thigh'], ['left_knee_joint', 'L_knee'], ['left_ankle_joint', 'L_ankle'],
+    ['right_hip1_joint', 'R_hip1'], ['right_hip2_joint', 'R_hip2'],
+    ['right_thigh_joint', 'R_thigh'], ['right_knee_joint', 'R_knee'], ['right_ankle_joint', 'R_ankle'],
+  ];
+  const ARM_JOINTS = [
+    ['left_shoulder_pitch_joint', 'L_sh_p'], ['left_shoulder_roll_joint', 'L_sh_r'],
+    ['left_shoulder_yaw_joint', 'L_sh_y'], ['left_elbow_joint', 'L_elbow'],
+    ['right_shoulder_pitch_joint', 'R_sh_p'], ['right_shoulder_roll_joint', 'R_sh_r'],
+    ['right_shoulder_yaw_joint', 'R_sh_y'], ['right_elbow_joint', 'R_elbow'],
+  ];
+
+  // 3D Orbit Camera State (Panel 01)
+  const cam3d = { yaw: -0.68, pitch: 0.44, dist: 3.1, drag: false, lx: 0, ly: 0 };
+  const twinWrap = document.getElementById('twinWrap');
+  twinWrap.addEventListener('mousedown', (e) => { cam3d.drag = true; cam3d.lx = e.clientX; cam3d.ly = e.clientY; });
+  window.addEventListener('mouseup', () => { cam3d.drag = false; });
+  window.addEventListener('mousemove', (e) => {
+    if (!cam3d.drag) return;
+    cam3d.yaw -= (e.clientX - cam3d.lx) * 0.008;
+    cam3d.pitch = Math.max(0.10, Math.min(1.38, cam3d.pitch + (e.clientY - cam3d.ly) * 0.007));
+    cam3d.lx = e.clientX; cam3d.ly = e.clientY;
+  });
+  twinWrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    cam3d.dist = Math.max(1.3, Math.min(7.5, cam3d.dist * (1 + Math.sign(e.deltaY) * 0.1)));
+  }, { passive: false });
+  document.getElementById('resetCamBtn').onclick = () => { cam3d.yaw = -0.68; cam3d.pitch = 0.44; cam3d.dist = 3.1; };
+
+  document.getElementById('toggleDepthBtn').onclick = (e) => {
+    showDepth = !showDepth;
+    e.target.textContent = showDepth ? 'Depth PiP: ON' : 'Depth PiP: OFF';
+    document.getElementById('depthPip').style.display = showDepth ? 'block' : 'none';
+    document.getElementById('depthImg').src = showDepth ? `${baseUrl}/api/depth.mjpg?fps=8&ts=${Date.now()}` : '';
+  };
+
+  document.getElementById('jointTabBtn').onclick = (e) => {
+    showArms = !showArms;
+    e.target.textContent = showArms ? 'Show: 8-DOF Arms' : 'Show: 10-DOF Legs';
+    document.getElementById('jointsTitle').textContent = showArms ? '8-DOF ARM JOINTS (/joint_states)' : '10-DOF LEG JOINTS (/joint_states)';
+  };
+
+  const stillMode = params.get('still') === '1';
+
+  function connect(url) {
+    baseUrl = url.replace(/\/+$/, '');
+    if (es) es.close();
+    document.getElementById('sseTag').textContent = 'SSE: CONNECTING';
+    const camPath = stillMode ? 'camera.jpg' : 'camera.mjpg?fps=15';
+    const depPath = stillMode ? 'depth.jpg' : 'depth.mjpg?fps=8';
+    document.getElementById('rgbImg').src = `${baseUrl}/api/${camPath}${camPath.includes('?') ? '&' : '?'}ts=${Date.now()}`;
+    if (showDepth) {
+      document.getElementById('depthImg').src = `${baseUrl}/api/${depPath}${depPath.includes('?') ? '&' : '?'}ts=${Date.now()}`;
+    }
+    if (stillMode) {
+      fetch(`${baseUrl}/api/state`).then(r => r.json()).then(d => {
+        state = d; sseFps = 15;
+        if (state.costmap_meta) {
+          const img = new Image(); img.crossOrigin = 'anonymous';
+          img.onload = () => { cmImage = img; cmLoaded = true; };
+          img.src = `${baseUrl}/api/costmap.png?seq=${state.costmap_meta.seq}`;
+        }
+        updateDom(state);
+      }).catch(() => {});
+      return;
+    }
+    es = new EventSource(`${baseUrl}/api/stream`);
+    es.onopen = () => { document.getElementById('sseTag').textContent = 'SSE: LIVE'; };
+    es.onerror = () => { document.getElementById('sseTag').textContent = 'SSE: RECONNECTING...'; };
+    es.onmessage = (ev) => {
+      try {
+        state = JSON.parse(ev.data);
+        sseCount++;
+        const now = performance.now();
+        if (now - lastSseTick >= 1000) {
+          sseFps = Math.round(sseCount * 1000 / (now - lastSseTick));
+          sseCount = 0; lastSseTick = now;
+        }
+        if (state.costmap_meta && state.costmap_meta.seq !== lastCmSeq) {
+          lastCmSeq = state.costmap_meta.seq;
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => { cmImage = img; cmLoaded = true; };
+          img.src = `${baseUrl}/api/costmap.png?seq=${lastCmSeq}`;
+        }
+        updateDom(state);
+      } catch (_) {}
+    };
+  }
+  document.getElementById('connectBtn').onclick = () => connect(hostInput.value.trim());
+  hostInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(hostInput.value.trim()); });
+  connect(baseUrl);
+
+  // ---------------- Canvas Sizing Helper ----------------
+  function fitCanvas(c) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = c.clientWidth, h = c.clientHeight;
+    if (!w || !h) return null;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+    }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  }
+
+  // ---------------- Coordinate Conversion (REP-105 odom -> pitch world) ----------------
+  function odomToWorld(ox, oy) { return [-oy, ox]; }
+
+  // ---------------- DOM Updates (Header, BT, Cards, FSM, Gates, Joints) ----------------
+  function updateDom(st) {
+    const dof = st.is_full_body ? 'FULL-BODY 18-DOF' : 'BIPED 10+2 DOF';
+    const src = st.source === 'replay' ? 'REPLAY STREAM' : 'ROS 2 LIVE';
+    document.getElementById('subline').textContent =
+      `${dof} | ${src} (${sseFps} Hz SSE) | BT.CPP + ROUTE-B STVL SLAM + A* DETOUR + LEG ODOM`;
+    document.getElementById('pillTime').textContent = `T+${(st.t || 0).toFixed(1)}s`;
+
+    const pE = document.getElementById('pillEstop');
+    pE.textContent = st.estop ? 'ESTOP: TRIPPED' : 'ESTOP: CLEAR';
+    pE.className = 'pill ' + (st.estop ? 'err' : 'ok');
+
+    const mName = String((st.mode && st.mode.mode) || 'boot').toUpperCase();
+    const pM = document.getElementById('pillMode');
+    pM.textContent = `MODE: ${mName}`;
+    pM.className = 'pill ' + (mName === 'GETUP' ? 'mag'
+      : (['FALLING', 'FALLEN', 'ESTOP'].includes(mName) ? 'err'
+      : (['STAND', 'WALK'].includes(mName) ? 'ok'
+      : (mName === 'GANTRY' ? 'warn' : 'cyan'))));
+
+    const btHl = String((st.bt && st.bt.high_level_state) || 'init').toUpperCase();
+    const pB = document.getElementById('pillBt');
+    pB.textContent = `BT: ${btHl}`;
+    pB.className = 'pill ' + (btHl === 'SAFETY' ? 'err'
+      : (btHl === 'KICK' ? 'mag'
+      : (['CHASE', 'DRIBBLE'].includes(btHl) ? 'ok' : 'cyan')));
+
+    const steps = Number((st.walk_status && st.walk_status.steps) || 0);
+    const pS = document.getElementById('pillSteps');
+    pS.textContent = `STEPS: ${steps}`;
+    pS.className = 'pill ' + (steps > 0 ? 'warn' : 'dim');
+
+    // Panel 01 Alert Banner
+    const recPhase = String((st.walk_status && st.walk_status.recovery) || 'off').toLowerCase();
+    const mLow = mName.toLowerCase();
+    const banner = document.getElementById('alertBanner');
+    if (mLow === 'getup' || recPhase === 'rise' || recPhase === 'straight') {
+      banner.style.display = 'block';
+      banner.className = 'alert-banner mag';
+      const sub = recPhase === 'rise' ? 'RL GETUP (RISE)' : (recPhase === 'straight' ? 'RL BALANCE (STRAIGHT)' : 'GETUP RECOVERY');
+      banner.textContent = `FALL RECOVERY ACTIVE // ${sub}`;
+    } else if (st.estop || ['falling', 'fallen', 'estop'].includes(mLow)) {
+      banner.style.display = 'block';
+      banner.className = 'alert-banner red';
+      banner.textContent = st.estop ? 'FALL DETECTED // ESTOP LATCHED' : 'FALL DETECTED // FAIL-CLOSED';
+    } else if (st.kick_active) {
+      banner.style.display = 'block';
+      banner.className = 'alert-banner amber';
+      banner.textContent = 'KICK STRIKE EXECUTED!';
+    } else {
+      banner.style.display = 'none';
+    }
+
+    // Topic Hz tags
+    const hz = st.topic_hz || {};
+    document.getElementById('camHzTag').textContent = `RGB ${(hz.rgb || 0).toFixed(0)} Hz`;
+    document.getElementById('btHzTag').textContent = `BT ${(hz.bt || 0).toFixed(0)} Hz`;
+    document.getElementById('cmHzTag').textContent = `SLAM ${(hz.costmap || 0).toFixed(0)} Hz`;
+    document.getElementById('jointsHz').textContent = `${(hz.joints || 0).toFixed(0)} Hz`;
+    document.getElementById('sseTag').textContent = `SSE: ${sseFps} Hz`;
+
+    // Panel 02 Footer
+    const wm = (st.ball_status && st.ball_status.world_model) || {};
+    const bstat = String(wm.state || st.ball_status?.state || 'SEARCHING').toUpperCase();
+    const cmode = String(wm.chase || '-').toUpperCase();
+    const topYolo = (st.yolo && st.yolo.length) ? Math.max(...st.yolo.map(d => d.s || 0)) : 0;
+    document.getElementById('p2Footer').textContent =
+      `WorldModel: ${bstat} | Chase: ${cmode} | YOLO Conf: ${topYolo.toFixed(2)} | Dets: ${(st.yolo || []).length}`;
+
+    // Panel 03 Behavior Tree highlight
+    const activeNode = String((st.bt && st.bt.active_node) || 'Init');
+    const hlLow = btHl.toLowerCase();
+    document.querySelectorAll('#btCols .bt-head').forEach(el => {
+      el.className = 'bt-head';
+      const br = el.dataset.branch;
+      if (br === 'safety' && (hlLow === 'safety' || activeNode.includes('Halt'))) el.classList.add('bt-active-red');
+      else if (br === 'loc' && activeNode.includes('HoldAndScan')) el.classList.add('bt-active-amber');
+      else if (br === 'kick' && (hlLow === 'kick' || activeNode.includes('Kick') || activeNode.includes('LineUp') || activeNode.includes('Settle'))) el.classList.add('bt-active-mag');
+      else if (br === 'chase' && (hlLow === 'chase' || hlLow === 'dribble' || activeNode.includes('Walk') || activeNode.includes('Dribble'))) el.classList.add('bt-active-emerald');
+      else if (br === 'search' && (hlLow === 'search' || activeNode.includes('Sweep') || activeNode.includes('TurnInPlace') || activeNode.includes('Search'))) el.classList.add('bt-active-cyan');
+    });
+    document.querySelectorAll('#btCols .bt-node').forEach(el => {
+      el.className = 'bt-node';
+      const n = el.dataset.node;
+      const isAct = (n === activeNode);
+      el.querySelector('.st').textContent = isAct ? 'RUNNING' : 'IDLE';
+      if (isAct) {
+        if (n.includes('Halt')) el.classList.add('bt-active-red');
+        else if (n.includes('Kick') || n.includes('LineUp') || n.includes('Settle')) el.classList.add('bt-active-mag');
+        else if (n.includes('Walk') || n.includes('Dribble')) el.classList.add('bt-active-emerald');
+        else el.classList.add('bt-active-cyan');
+      }
+    });
+    const cd = st.cmd_direct || [0, 0], cv = st.cmd_vel || [0, 0];
+    const isDetour = (Math.abs(cd[0] - cv[0]) > 0.015 || Math.abs(cd[1] - cv[1]) > 0.04) && (Math.hypot(cd[0], cd[1]) > 0.01 || Math.hypot(cv[0], cv[1]) > 0.01);
+    document.getElementById('btLine1').textContent =
+      `ACTIVE NODE: ${activeNode}   |   STATE: ${btHl}   |   TICK: ${st.bt?.tick_us || 0} us`;
+    document.getElementById('btLine2').textContent =
+      `ball_state: ${st.bt?.ball_state || '-'}   nav_mode: ${st.bt?.nav_mode || '-'}   kick_cmd: ${st.kick_cmd || 'none'}`;
+    document.getElementById('btLine3').textContent =
+      `BT cmd_vel_direct: vx=${cd[0] >= 0 ? '+' : ''}${cd[0].toFixed(2)} m/s   wz=${cd[1] >= 0 ? '+' : ''}${cd[1].toFixed(2)} rad/s`;
+    document.getElementById('btLine4').innerHTML =
+      `Route-B A* Avoid: vx=${cv[0] >= 0 ? '+' : ''}${cv[0].toFixed(2)} m/s   wz=${cv[1] >= 0 ? '+' : ''}${cv[1].toFixed(2)} rad/s` +
+      (isDetour ? `<span class="detour-badge">[A* DETOUR OVERRIDE]</span>` : '');
+
+    // Panel 04 Cards
+    const lo = st.leg_odom, go = st.gt_odom;
+    const lw = lo ? odomToWorld(lo[0], lo[1]) : [0, 0];
+    document.getElementById('cOdom1').textContent = `pos: (${lw[0] >= 0 ? '+' : ''}${lw[0].toFixed(2)}, ${lw[1] >= 0 ? '+' : ''}${lw[1].toFixed(2)})m`;
+    if (lo && go) {
+      const driftCm = Math.hypot(lw[0] - go[0], lw[1] - go[1]) * 100;
+      document.getElementById('cOdom2').textContent = `GT drift: ${driftCm.toFixed(1)} cm`;
+    } else {
+      document.getElementById('cOdom2').textContent = `GT drift: N/A (real hw)`;
+    }
+    document.getElementById('cOdom3').textContent = `stance: ${st.leg_status?.stance || 'double'}`;
+    document.getElementById('cAst1').textContent = `state: ${st.astar_blocked ? 'DETOUR ACTIVE' : 'DIRECT'}`;
+    document.getElementById('cAst1').style.color = st.astar_blocked ? 'var(--yellow)' : 'var(--emerald)';
+    document.getElementById('cAst2').textContent = `path: ${(st.astar_path || []).length} pts`;
+    const cm = st.costmap_meta;
+    document.getElementById('cSlam1').textContent = `live cells: ${cm ? cm.occ : 0}`;
+    document.getElementById('cSlam2').textContent = `persist: ${cm ? cm.persist_obs : 0} | ${cm ? cm.mapped_m2 : 0} m²`;
+    const b3 = st.ball_3d;
+    document.getElementById('cWalk1').textContent = b3 ? `ball3D: (${b3[0].toFixed(2)}, ${b3[1].toFixed(2)}, ${b3[2].toFixed(2)})` : 'ball3D: searching';
+    document.getElementById('cWalk2').textContent = `steps: ${steps} | rec: ${recPhase}`;
+
+    // Panel 05 FSM SVG
+    const fsmDefs = [
+      ['boot', 'BOOT', 12, 16, 80], ['disabled', 'DISABLED', 124, 16, 84],
+      ['gantry', 'GANTRY', 240, 16, 84], ['stand', 'STAND', 356, 16, 84],
+      ['walk', 'WALK', 474, 16, 84],
+      ['fallen', 'FALLEN', 240, 74, 84], ['getup', 'GETUP', 356, 74, 84],
+    ];
+    let svgHtml = '';
+    for (const [k, lbl, x, y, w] of fsmDefs) {
+      const isCur = (mLow === k)
+        || (k === 'fallen' && (mLow === 'falling' || mLow === 'estop'))
+        || (k === 'getup' && (recPhase === 'rise' || recPhase === 'straight') && !['stand', 'walk'].includes(mLow));
+      const col = (k === 'stand' || k === 'walk') ? '#34d399'
+        : (k === 'gantry' ? '#f59e0b' : (k === 'fallen' ? '#f43f5e' : (k === 'getup' ? '#e879f9' : '#22d3ee')));
+      let text = lbl;
+      if (k === 'fallen' && mLow === 'estop') text = 'ESTOP';
+      else if (k === 'fallen' && mLow === 'falling') text = 'FALLING';
+      else if (k === 'getup' && recPhase === 'rise') text = 'GETUP:RISE';
+      else if (k === 'getup' && recPhase === 'straight') text = 'GETUP:BAL';
+      svgHtml += `<rect x="${x}" y="${y}" width="${w}" height="36" rx="4" fill="${isCur ? col + '44' : '#0f1621'}" stroke="${isCur ? col : '#263447'}" stroke-width="${isCur ? 2 : 1}"/>` +
+                 `<text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" fill="${isCur ? '#ffffff' : '#7f92ab'}" font-size="11" font-weight="700">${text}</text>`;
+    }
+    document.getElementById('fsmNodes').innerHTML = svgHtml;
+
+    const hist = (st.mode_hist || []).slice(-4);
+    document.getElementById('modeHistLines').innerHTML = hist.map(([et, mn, rsn]) =>
+      `<div>t=${Number(et).toFixed(1).padStart(5, '0')}s &rarr; <b>${String(mn).toUpperCase().padEnd(8, ' ')}</b> <span style="color:var(--muted)">(${String(rsn || '').slice(0, 36)})</span></div>`
+    ).join('');
+
+    // Panel 05 Safety Gates
+    const safLvl = st.safety ? st.safety.level : -1;
+    const safOk = safLvl === 0;
+    const safTxt = safLvl === 0 ? 'OK (NOMINAL)' : (safLvl === 1 ? 'WARN' : (safLvl >= 2 ? 'FAULT' : 'WAIT'));
+    const isRec = (recPhase === 'rise' || recPhase === 'straight' || mLow === 'getup');
+    const isFall = !isRec && (Boolean(st.walk_status?.fallen) || Boolean(st.walk_status?.fault) || ['falling', 'fallen', 'estop'].includes(mLow));
+    const walkVal = isRec ? `RL ${recPhase.toUpperCase()}` : (isFall ? 'FALLEN!' : `${steps} STEPS`);
+    const gates = [
+      ['LATCHED ESTOP', !st.estop, st.estop ? 'TRIPPED' : 'CLEAR'],
+      ['SUPERVISOR', safOk, safTxt],
+      ['LEG ODOMETRY', (st.leg_trail || []).length > 1, (st.leg_trail || []).length > 1 ? 'ACTIVE' : 'WAIT'],
+      ['STVL COSTMAP', Boolean(st.costmap_meta), st.costmap_meta ? 'ACTIVE' : 'WAIT'],
+      ['AVOIDANCE B', true, 'FAIL-CLOSED'],
+      ['BT SOCCERMAIN', hlLow !== 'safety', btHl],
+      ['WALK / RECOVERY', !isFall && !isRec, walkVal],
+      ['KINEMATICS', true, st.is_full_body ? '18-DOF FULL BODY' : '10+2 DOF BIPED'],
+    ];
+    document.getElementById('gatesGrid').innerHTML = gates.map(([name, ok, val]) => {
+      const col = ok ? 'var(--emerald)'
+        : (String(val).startsWith('RL ') ? 'var(--magenta)'
+        : (['TRIPPED', 'FAULT', 'FALLEN!', 'SAFETY'].includes(val) ? 'var(--red)' : 'var(--amber)'));
+      return `<div class="gate-item"><span class="led" style="background:${col}"></span><span class="gate-name">${name}:</span><span class="gate-val" style="color:${col}">${val}</span></div>`;
+    }).join('');
+
+    // Panel 06 Joint Bars
+    const jList = showArms ? ARM_JOINTS : LEG_JOINTS;
+    const js = st.joints || {};
+    document.getElementById('jointsList').innerHTML = jList.map(([full, short]) => {
+      const v = Number(js[full] || 0);
+      const pct = Math.max(-1, Math.min(1, v / 1.5)) * 50;
+      const left = pct >= 0 ? 50 : (50 + pct);
+      const width = Math.max(1.5, Math.abs(pct));
+      const col = full.startsWith('left') ? 'var(--cyan)' : 'var(--emerald)';
+      return `<div class="j-row"><span>${short}</span><div class="j-bar-bg"><div class="j-bar-mid"></div><div class="j-bar-fill" style="left:${left}%;width:${width}%;background:${col}"></div></div><span class="j-val">${v >= 0 ? '+' : ''}${v.toFixed(2)}</span></div>`;
+    }).join('');
+  }
+
+  // ---------------- 3D Projection Math for Panel 01 Digital Twin ----------------
+  function rotRPY(v, r, p, y) {
+    const cr = Math.cos(r), sr = Math.sin(r), cp = Math.cos(p), sp = Math.sin(p), cy = Math.cos(y), sy = Math.sin(y);
+    // R = Rz(y) * Ry(p) * Rx(r)
+    const x1 = v[0], y1 = v[1] * cr - v[2] * sr, z1 = v[1] * sr + v[2] * cr;
+    const x2 = x1 * cp + z1 * sp, y2 = y1, z2 = -x1 * sp + z1 * cp;
+    return [x2 * cy - y2 * sy, x2 * sy + y2 * cy, z2];
+  }
+
+  function drawTwin3D() {
+    const f = fitCanvas(document.getElementById('twinCanvas'));
+    if (!f) return;
+    const { ctx, w, h } = f;
+    // Sky-to-dark gradient
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#0b1420'); g.addColorStop(0.5, '#0f1b28'); g.addColorStop(1, '#09120e');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+
+    const st = state;
+    const lo = st?.leg_odom, go = st?.gt_odom;
+    const rpos = go ? [go[0], go[1], go[2] || 0.52]
+      : (lo ? [odomToWorld(lo[0], lo[1])[0], odomToWorld(lo[0], lo[1])[1], lo[2] || 0.52] : [0, 0, 0.52]);
+    const imu = st?.body_imu || { r: 0, p: 0, y: 0 };
+    const js = st?.joints || {};
+    const tilt = Math.hypot(imu.r || 0, imu.p || 0);
+    // Estimate torso z cleanly on real hardware (when VIO/odom z is ~0)
+    const torsoZ = (go && go[2] > 0.08) ? go[2] : Math.max(0.14, 0.56 * Math.cos(Math.min(1.42, tilt)));
+
+    // Camera orbits around robot base
+    const look = [rpos[0], rpos[1], 0.36];
+    const cx = look[0] + cam3d.dist * Math.cos(cam3d.pitch) * Math.sin(cam3d.yaw);
+    const cy = look[1] - cam3d.dist * Math.cos(cam3d.pitch) * Math.cos(cam3d.yaw);
+    const cz = look[2] + cam3d.dist * Math.sin(cam3d.pitch);
+    const fwd = [look[0] - cx, look[1] - cy, look[2] - cz];
+    const fl = Math.hypot(...fwd) || 1;
+    fwd[0] /= fl; fwd[1] /= fl; fwd[2] /= fl;
+    const right = [fwd[1], -fwd[0], 0];
+    const rl = Math.hypot(...right) || 1;
+    right[0] /= rl; right[1] /= rl;
+    const up = [
+      right[1] * fwd[2] - right[2] * fwd[1],
+      right[2] * fwd[0] - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    const focal = Math.min(w, h) * 1.15;
+
+    function proj(pt) {
+      const dx = pt[0] - cx, dy = pt[1] - cy, dz = pt[2] - cz;
+      const zc = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+      if (zc < 0.08) return null;
+      const xc = dx * right[0] + dy * right[1] + dz * right[2];
+      const yc = dx * up[0] + dy * up[1] + dz * up[2];
+      return [w * 0.5 + (xc / zc) * focal, h * 0.5 - (yc / zc) * focal, zc];
+    }
+
+    function line3(a, b, col, lw = 1.5) {
+      const pa = proj(a), pb = proj(b);
+      if (!pa || !pb) return;
+      ctx.strokeStyle = col; ctx.lineWidth = lw;
+      ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
+    }
+
+    // Green KidSize pitch surface polygon
+    const turf = [[-3.2, -1.5, 0], [3.2, -1.5, 0], [3.2, 6.5, 0], [-3.2, 6.5, 0]].map(proj);
+    if (turf.every(Boolean)) {
+      ctx.fillStyle = '#153a24';
+      ctx.beginPath(); ctx.moveTo(turf[0][0], turf[0][1]);
+      for (let i = 1; i < 4; i++) ctx.lineTo(turf[i][0], turf[i][1]);
+      ctx.closePath(); ctx.fill();
+    }
+    // Pitch grid & white lines
+    for (let gx = -3; gx <= 3; gx++) line3([gx, -1.5, 0], [gx, 6.5, 0], 'rgba(255,255,255,0.08)', 1);
+    for (let gy = -1; gy <= 6; gy++) line3([-3, gy, 0], [3, gy, 0], 'rgba(255,255,255,0.08)', 1);
+    line3([-3, -1.5, 0], [3, -1.5, 0], 'rgba(255,255,255,0.55)', 1.6);
+    line3([-3, 6.5, 0], [3, 6.5, 0], 'rgba(255,255,255,0.55)', 1.6);
+    line3([-3, -1.5, 0], [-3, 6.5, 0], 'rgba(255,255,255,0.55)', 1.6);
+    line3([3, -1.5, 0], [3, 6.5, 0], 'rgba(255,255,255,0.55)', 1.6);
+    // Goalposts at y=6.5
+    line3([-1.3, 6.5, 0], [-1.3, 6.5, 1.2], '#e2e8f0', 2.4);
+    line3([1.3, 6.5, 0], [1.3, 6.5, 1.2], '#e2e8f0', 2.4);
+    line3([-1.3, 6.5, 1.2], [1.3, 6.5, 1.2], '#e2e8f0', 2.4);
+
+    // Persistent SLAM obstacles as glowing magenta pillars
+    if (st && st.persist_obs) {
+      for (const [ox, oy] of st.persist_obs.slice(-120)) {
+        const [wx, wy] = odomToWorld(ox, oy);
+        line3([wx, wy, 0], [wx, wy, 0.35], 'rgba(232, 121, 249, 0.45)', 2.2);
+      }
+    }
+
+    // Yellow A* detour path on grass
+    if (st && st.astar_path && st.astar_path.length >= 2) {
+      for (let i = 0; i < st.astar_path.length - 1; i++) {
+        const a = odomToWorld(st.astar_path[i][0], st.astar_path[i][1]);
+        const b = odomToWorld(st.astar_path[i + 1][0], st.astar_path[i + 1][1]);
+        line3([a[0], a[1], 0.02], [b[0], b[1], 0.02], '#fde047', 2.6);
+      }
+    }
+
+    // Articulated 18-DOF Humanoid Skeleton driven live by IMU + joint_states
+    const rYaw = go ? go[3] : (lo ? lo[3] + Math.PI / 2 : 0);
+    const toW = (loc) => {
+      const rot = rotRPY(loc, imu.r || 0, imu.p || 0, rYaw);
+      return [rpos[0] + rot[0], rpos[1] + rot[1], Math.max(0.02, torsoZ + rot[2])];
+    };
+    const pelvis = toW([0, 0, 0]);
+    const chest = toW([0, 0, 0.28]);
+    const head = toW([0, 0, 0.42]);
+    // Legs (simplified FK from real thigh / hip2 / knee joint names)
+    function legChain(side) {
+      const s = side === 'left' ? 1 : -1;
+      const hp = Number(js[`${side}_thigh_joint`] ?? js[`${side}_hip_pitch_joint`] ?? 0);
+      const hr = Number(js[`${side}_hip2_joint`] ?? js[`${side}_hip_roll_joint`] ?? 0);
+      const kn = Number(js[`${side}_knee_joint`] ?? 0);
+      const hipL = [s * 0.11, 0, -0.04];
+      const thigh = [s * 0.11 + Math.sin(hr) * 0.18, Math.sin(hp) * 0.26, -0.04 - Math.cos(hp) * 0.26];
+      const shinA = hp + kn;
+      const foot = [thigh[0], thigh[1] + Math.sin(shinA) * 0.26, thigh[2] - Math.cos(shinA) * 0.26];
+      const pHip = toW(hipL), pKnee = toW(thigh), pFoot = toW(foot);
+      const col = side === 'left' ? '#22d3ee' : '#34d399';
+      line3(pelvis, pHip, '#94a3b8', 3);
+      line3(pHip, pKnee, col, 4.5);
+      line3(pKnee, pFoot, col, 4.2);
+      const pf = proj(pFoot);
+      if (pf) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(pf[0], pf[1], 4, 0, Math.PI * 2); ctx.fill(); }
+    }
+    function armChain(side) {
+      const s = side === 'left' ? 1 : -1;
+      const sp = Number(js[`${side}_shoulder_pitch_joint`] || 0);
+      const sr = Number(js[`${side}_shoulder_roll_joint`] || 0);
+      const el = Number(js[`${side}_elbow_joint`] || -0.3);
+      const shL = [s * 0.19, 0, 0.25];
+      const elb = [s * (0.19 + 0.06 + Math.sin(sr) * 0.14), Math.sin(sp) * 0.20, 0.25 - Math.cos(sp) * 0.20];
+      const hand = [elb[0], elb[1] + Math.sin(sp + el) * 0.18, elb[2] - Math.cos(sp + el) * 0.18];
+      const pSh = toW(shL), pEl = toW(elb), pHa = toW(hand);
+      line3(chest, pSh, '#cbd5e1', 3);
+      line3(pSh, pEl, '#f59e0b', 3.4);
+      line3(pEl, pHa, '#fbbf24', 3.0);
+    }
+    // Shadow under robot
+    const pShad = proj([rpos[0], rpos[1], 0.01]);
+    if (pShad) {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath(); ctx.ellipse(pShad[0], pShad[1], 24, 11, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    legChain('left'); legChain('right');
+    line3(pelvis, chest, '#e2e8f0', 6.5);
+    line3(chest, head, '#e2e8f0', 4.5);
+    if (!st || st.is_full_body) { armChain('left'); armChain('right'); }
+    const pHead = proj(head);
+    if (pHead) {
+      ctx.fillStyle = '#e2e8f0'; ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(pHead[0], pHead[1], Math.max(6, 26 / pHead[2]), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+
+    // Ball in 3D (world +Y is robot forward when rYaw=0; ball_3d is camera optical [right, down, forward])
+    const wm = st?.ball_status?.world_model || {};
+    const bo = wm.ball_odom || wm.position_odom;
+    let bWorld = null;
+    if (Array.isArray(bo) && bo.length >= 2) bWorld = odomToWorld(bo[0], bo[1]);
+    else if (st?.ball_3d) {
+      const fwdM = st.ball_3d[2], rightM = st.ball_3d[0];
+      if (Math.hypot(fwdM, rightM) > 0.05 && Math.hypot(fwdM, rightM) < 5.5) {
+        const yawW = go ? go[3] : (lo ? lo[3] : 0);
+        bWorld = [
+          rpos[0] + rightM * Math.cos(yawW) - fwdM * Math.sin(yawW),
+          rpos[1] + rightM * Math.sin(yawW) + fwdM * Math.cos(yawW),
+        ];
+      }
+    }
+    if (bWorld) {
+      const pb = proj([bWorld[0], bWorld[1], 0.11]);
+      if (pb) {
+        const rad = Math.max(5, 22 / pb[2]);
+        ctx.fillStyle = '#f8fafc'; ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(pb[0], pb[1], rad, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    }
+
+    const rDeg = ((imu.r || 0) * 180 / Math.PI).toFixed(1);
+    const pDeg = ((imu.p || 0) * 180 / Math.PI).toFixed(1);
+    const distTxt = bWorld ? `Dist ${Math.hypot(rpos[0] - bWorld[0], rpos[1] - bWorld[1]).toFixed(2)}m` : 'Ball searching';
+    document.getElementById('p1Footer').textContent =
+      `Robot (${rpos[0] >= 0 ? '+' : ''}${rpos[0].toFixed(2)}, ${rpos[1] >= 0 ? '+' : ''}${rpos[1].toFixed(2)}, z=${torsoZ.toFixed(2)})m | ${distTxt} | Roll ${rDeg}° Pitch ${pDeg}°`;
+  }
+
+  // ---------------- Panel 02: YOLO Bounding Boxes & Crosshair ----------------
+  function drawYoloOverlay() {
+    const f = fitCanvas(document.getElementById('yoloCanvas'));
+    if (!f) return;
+    const { ctx, w, h } = f;
+    ctx.clearRect(0, 0, w, h);
+    if (!state) return;
+
+    const iw = state.rgb_meta?.w || 640, ih = state.rgb_meta?.h || 480;
+    // Match object-fit: contain box
+    const scale = Math.min(w / iw, h / ih);
+    const ox = (w - iw * scale) * 0.5, oy = (h - ih * scale) * 0.5;
+
+    for (const det of (state.yolo || [])) {
+      const x1 = ox + (det.cx - det.w * 0.5) * scale;
+      const y1 = oy + (det.cy - det.h * 0.5) * scale;
+      const bw = det.w * scale, bh = det.h * scale;
+      ctx.strokeStyle = '#34d399'; ctx.lineWidth = 2;
+      ctx.strokeRect(x1, y1, bw, bh);
+      ctx.fillStyle = 'rgba(16,185,129,0.85)';
+      ctx.fillRect(x1, Math.max(0, y1 - 16), 92, 16);
+      ctx.fillStyle = '#091118'; ctx.font = 'bold 10px monospace';
+      ctx.fillText(`BALL ${(det.s || 0).toFixed(2)}`, x1 + 4, Math.max(12, y1 - 4));
+    }
+    const tgt = state.head_target || state.target_center;
+    if (tgt && tgt[0] > 0 && tgt[1] > 0) {
+      const tx = ox + tgt[0] * scale, ty = oy + tgt[1] * scale;
+      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(tx, ty, 12, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(tx - 18, ty); ctx.lineTo(tx + 18, ty); ctx.moveTo(tx, ty - 18); ctx.lineTo(tx, ty + 18); ctx.stroke();
+    }
+  }
+
+  // ---------------- Panel 04: STVL SLAM Tactical Map ----------------
+  function drawSlamMap() {
+    const f = fitCanvas(document.getElementById('slamCanvas'));
+    if (!f) return;
+    const { ctx, w, h } = f;
+    ctx.fillStyle = '#0d1a14'; ctx.fillRect(0, 0, w, h);
+
+    // Map bounds in world frame: x in [-2.2, 2.2], y in [-0.6, 3.8]
+    const xMin = -2.2, xMax = 2.2, yMin = -0.6, yMax = 3.8;
+    const toPx = (wx, wy) => [
+      ((wx - xMin) / (xMax - xMin)) * w,
+      h - ((wy - yMin) / (yMax - yMin)) * h,
+    ];
+    const mToPxX = w / (xMax - xMin), mToPxY = h / (yMax - yMin);
+
+    // Grid
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.12)'; ctx.lineWidth = 1;
+    for (let gx = -2; gx <= 2; gx++) {
+      const [px] = toPx(gx, 0);
+      ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
+    }
+    for (let gy = 0; gy <= 3; gy++) {
+      const [, py] = toPx(0, gy);
+      ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(w, py); ctx.stroke();
+    }
+    if (!state) return;
+
+    // Live costmap PNG overlay (odom -> world is 90deg CCW rotation!)
+    const cm = state.costmap_meta;
+    if (cmLoaded && cm) {
+      const cw = cm.w * cm.res, ch = cm.h * cm.res;
+      const [p0x, p0y] = toPx(-cm.oy, cm.ox);
+      ctx.save();
+      ctx.translate(p0x, p0y);
+      ctx.rotate(-Math.PI / 2);
+      ctx.drawImage(cmImage, 0, -ch * mToPxX, cw * mToPxY, ch * mToPxX);
+      ctx.restore();
+    }
+
+    // Persistent SLAM obstacle cells
+    ctx.fillStyle = 'rgba(232, 121, 249, 0.72)';
+    for (const [ox, oy] of (state.persist_obs || [])) {
+      const [wx, wy] = odomToWorld(ox, oy);
+      const [px, py] = toPx(wx, wy);
+      ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
+    }
+
+    // A* Path (Yellow)
+    if (state.astar_path && state.astar_path.length >= 2) {
+      ctx.strokeStyle = '#fde047'; ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      state.astar_path.forEach(([ox, oy], idx) => {
+        const [wx, wy] = odomToWorld(ox, oy);
+        const [px, py] = toPx(wx, wy);
+        if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    }
+
+    // GT Trail (Cyan) & Leg Odom Trail (Emerald)
+    const drawTrail = (pts, isOdom, col) => {
+      if (!pts || pts.length < 2) return;
+      ctx.strokeStyle = col; ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => {
+        const [wx, wy] = isOdom ? odomToWorld(x, y) : [x, y];
+        const [px, py] = toPx(wx, wy);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    };
+    drawTrail(state.gt_trail, false, '#22d3ee');
+    drawTrail(state.leg_trail, true, '#34d399');
+
+    // Robot marker
+    const lo = state.leg_odom;
+    const rWorld = state.gt_odom ? [state.gt_odom[0], state.gt_odom[1]]
+      : (lo ? odomToWorld(lo[0], lo[1]) : [0, 0]);
+    const [rx, ry] = toPx(rWorld[0], rWorld[1]);
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(rx, ry, 0.42 * mToPxX, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#22d3ee';
+    ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2); ctx.fill();
+
+    // Corridor status badge
+    const blk = Boolean(state.astar_blocked);
+    ctx.fillStyle = blk ? 'rgba(244,63,94,0.22)' : 'rgba(52,211,153,0.18)';
+    ctx.strokeStyle = blk ? '#f43f5e' : '#34d399';
+    ctx.fillRect(8, 8, 126, 20); ctx.strokeRect(8, 8, 126, 20);
+    ctx.fillStyle = blk ? '#fda4af' : '#34d399'; ctx.font = 'bold 10px monospace';
+    ctx.fillText(blk ? 'CORRIDOR: BLOCKED' : 'CORRIDOR: CLEAR', 15, 22);
+  }
+
+  // ---------------- Panel 06: IMU Horizon, Oscilloscope, Neck Radar ----------------
+  function drawImuAndNeck() {
+    const imu = state?.body_imu || { r: 0, p: 0, y: 0, an: 9.81, gn: 0 };
+    // Artificial Horizon
+    const fh = fitCanvas(document.getElementById('imuCanvas'));
+    if (fh) {
+      const { ctx, w, h } = fh;
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5, cy = h * 0.44, rad = Math.min(w, h) * 0.34;
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.clip();
+      ctx.translate(cx, cy); ctx.rotate(-(imu.r || 0));
+      const pOff = Math.max(-rad, Math.min(rad, (imu.p || 0) * rad * 1.1));
+      ctx.fillStyle = '#1b3552'; ctx.fillRect(-rad * 2, -rad * 2, rad * 4, rad * 2 + pOff);
+      ctx.fillStyle = '#4a3320'; ctx.fillRect(-rad * 2, pOff, rad * 4, rad * 2);
+      ctx.strokeStyle = '#fde047'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(-rad, pOff); ctx.lineTo(rad, pOff); ctx.stroke();
+      ctx.restore();
+      ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(cx - 10, cy); ctx.lineTo(cx + 10, cy); ctx.moveTo(cx, cy - 6); ctx.lineTo(cx, cy + 6); ctx.stroke();
+      ctx.fillStyle = '#e6eef8'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
+      ctx.fillText(`r=${(imu.r * 180 / Math.PI).toFixed(1)}° p=${(imu.p * 180 / Math.PI).toFixed(1)}°`, cx, h - 18);
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillText(`|a|=${Number(imu.an || 0).toFixed(2)} |g|=${Number(imu.gn || 0).toFixed(2)}`, cx, h - 5);
+    }
+
+    // Neck Radar
+    const fn = fitCanvas(document.getElementById('neckCanvas'));
+    if (fn) {
+      const { ctx, w, h } = fn;
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5, cy = h * 0.45, rad = Math.min(w, h) * 0.34;
+      ctx.strokeStyle = '#293a50'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
+      const hjs = state?.head_js || {};
+      const yaw = Number(hjs.head_yaw_joint || hjs.neck_yaw || state?.head_yaw_cmd || 0);
+      const pit = Number(hjs.head_pitch_joint || hjs.neck_pitch || hjs.head_tilt_joint || 0);
+      const ang = -Math.PI * 0.5 - yaw;
+      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(ang) * rad * 0.88, cy + Math.sin(ang) * rad * 0.88); ctx.stroke();
+      ctx.fillStyle = '#e6eef8'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
+      ctx.fillText(`yaw=${(yaw * 180 / Math.PI).toFixed(1)}° pit=${(pit * 180 / Math.PI).toFixed(1)}°`, cx, h - 16);
+      ctx.fillStyle = '#7f92ab'; ctx.fillText('NECK PAN-TILT RADAR', cx, h - 4);
+    }
+
+    // Oscilloscope
+    const fo = fitCanvas(document.getElementById('oscCanvas'));
+    if (fo) {
+      const { ctx, w, h } = fo;
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#7f92ab'; ctx.font = 'bold 9.5px monospace';
+      ctx.fillText('GAIT IMU [Cyan] |gyro|  [Magenta] d|accel|', 8, 13);
+      const hist = state?.imu_hist || [];
+      if (hist.length >= 2) {
+        const gMax = Math.max(1.5, ...hist.map(v => v[1] || 0));
+        ctx.fillStyle = '#22d3ee'; ctx.textAlign = 'right';
+        ctx.fillText(`0..${gMax.toFixed(1)} r/s`, w - 8, 13);
+        ctx.textAlign = 'left';
+        const plot = (fnVal, scaleMax, col) => {
+          ctx.strokeStyle = col; ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          hist.forEach((v, i) => {
+            const px = 6 + (i / (hist.length - 1)) * (w - 12);
+            const py = h - 6 - Math.min(1, Math.max(0, fnVal(v) / scaleMax)) * (h - 24);
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
+        };
+        plot(v => Math.abs((v[0] || 9.81) - 9.81), Math.max(6, gMax * 3), '#e879f9');
+        plot(v => v[1] || 0, gMax, '#22d3ee');
+      }
+    }
+  }
+
+  // ---------------- 30-60 fps Smooth Canvas Render Loop ----------------
+  function loop() {
+    drawTwin3D();
+    drawYoloOverlay();
+    drawSlamMap();
+    drawImuAndNeck();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
