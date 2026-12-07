@@ -47,6 +47,7 @@ de-simulation record and before/after package map.
 | Package / Path | Lang | Key Nodes / Files | Responsibility |
 |---|---|---|---|
 | [`safety/humanoid_safety`](safety/humanoid_safety/README.md) | Python | `safety_node`, `safety_diagnostics_node`, `motor_web_node`, `joint_state_monitor_node`, `fall_predictor_node`, `self_collision_monitor_node` | Independent latched `/safety/estop` and 1 Hz `/safety/status` with always-on steady-clock watchdogs (IMU fall/timeout, joint pos/vel, motor fault/temp/torque, CAN link; cleared only via `/safety/reset`). `motor_web_node` (`:8080`) provides live telemetry, ENABLE/HOME/Set-Zero, and the two-step **Release gantry** button. `fall_predictor_node` and `self_collision_monitor_node` are strictly advisory (never command motors or clear estop). |
+| `scripts/cyber_hud` | Python / HTML | `hud_web_bridge.py`, `run_cyber_hud.sh`, `static/index.html` | Unified 2-tab remote Web console (`:8090`, zero CDN / zero ROS 2 install on viewer): **Tab 1 (`CYBER-HUD`)** streams live 3D Digital Twin, D435 MJPEG + YOLO/Depth PiP, BT.CPP v4, STVL SLAM + A\* detour, Mode FSM & IMU over SSE/MJPEG while keeping DDS local; **Tab 2 (`MOTOR & SAFETY`)** proxies local `motor_web_node` feedback, YAML config, and opt-in same-origin admission controls (including two-step **Release Gantry**). |
 
 ### Perception, Localization & Route-B STVL Obstacle Avoidance
 
@@ -104,9 +105,11 @@ Deterministic safety & timing invariants:
 
 ---
 
-## Quick Start
+## Quick Start & Real-Robot Launch Guide
 
 ROS 2 Jazzy (target: JetPack 7.2 / Ubuntu 24.04) from the repository root:
+
+### 0. Build & Pre-Flight Hardware Checklist
 
 ```bash
 source scripts/setup_rosenv.sh
@@ -115,28 +118,75 @@ CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1 colcon build --symlink-install --exec
 source install/setup.bash
 ```
 
-Real-robot bringup entry points (`motors.yaml` keeps `hardware_verified: false` until commissioned):
+Before powering motors on the physical robot:
+1. Keep the robot supported on the gantry with a physical power cut-off within reach.
+2. Bring up SocketCAN (`can1`, 1 Mbps) and verify all motor IDs, polarity, mechanical zero, and limits (`control/motor_control_hybrid/config/motors.yaml` keeps `hardware_verified: false` until commissioned).
+3. Verify USB devices: Intel RealSense D435 on USB 3 (`lsusb`), ESP32-S3 Body IMU & Head MCU serial ports (`/dev/serial/by-id/...`).
+
+### 1. Start Jetson Perception Container (Terminal 1)
+
+Single-container NITROS perception (`D435 + YOLO11n TensorRT + cuVSLAM + Nav2 STVL`):
 
 ```bash
-# 1. Jetson single-container NITROS perception (D435 + YOLO11n TRT + cuVSLAM + Nav2 STVL)
 scripts/run_real_perception.sh with_stvl:=true \
-  realsense_color_profile:=640x480x30 realsense_depth_profile:=640x480x30 realsense_infra_profile:=640x480x30
+  realsense_color_profile:=640x480x30 \
+  realsense_depth_profile:=640x480x30 \
+  realsense_infra_profile:=640x480x30
+```
 
-# 2. Control + CAN + ONNX policy + mode_manager + safety stack only
+### 2. Start Real-Robot Stack (Terminal 2)
+
+Choose either the **full autonomous soccer stack** or the **control + safety base stack**:
+
+```bash
+source scripts/activate_rosenv.sh
+
+# Option A: Full soccer stack (CAN + policy + BT.CPP + C++17 VIO/leg_odometry + Route-B STVL avoidance + mode_manager + safety/motor WebUI)
+ros2 launch humanoid_ball_chase ball_chase.launch.py \
+  can_backend:=cpp realtime:=true dds_realtime:=true cpu_pinning:=true control_cpus:=4,5 app_cpus:=0-3 \
+  use_bt:=true bt_web:=true mode_manager:=true web_port:=8080 \
+  enable_vio:=true enable_leg_odometry:=true enable_pitch_tracking:=true \
+  vision_detector:=isaac avoidance:=B stvl_backend:=external \
+  avoidance_backend:=auto localization_backend:=auto \
+  start_camera:=false start_detector:=false
+
+# Option B: Control + CAN + ONNX policy + mode_manager + safety/motor WebUI only
 ros2 launch humanoid_bringup robot.launch.py
 # Or via root forwarder:
 ros2 launch launch/robot.launch.py
+```
 
-# 3. Full soccer perception + BehaviorTree + C++17 VIO/leg_odometry + C++17 Route-B STVL avoidance + robot stack
-ros2 launch humanoid_ball_chase ball_chase.launch.py \
-  can_backend:=cpp realtime:=true cpu_pinning:=true control_cpus:=4,5 app_cpus:=0-3 \
-  use_bt:=true mode_manager:=true enable_vio:=true vision_detector:=isaac \
-  avoidance:=B stvl_backend:=external avoidance_backend:=auto localization_backend:=auto
+### 3. Start Unified Live Cyber-HUD & Motor Web Console (Terminal 3)
 
-# 4. Operator gantry release (GANTRY -> STAND, releases tracking_policy_node)
+Run the lightweight HTTP/SSE/MJPEG bridge on the robot's app cores so remote laptops, tablets, or phones can monitor (and optionally operate) the robot over LAN/Tailscale **without sending raw DDS/image traffic over Wi-Fi** and with **zero ROS 2 installation on the viewer**:
+
+```bash
+# Safe read-only spectator mode (default: POST /api/motor/action returns HTTP 405)
+taskset -c 0-3 ./scripts/cyber_hud/run_cyber_hud.sh 8090 0
+
+# Operator mode (opt-in: forwards same-origin Motor Enable/Disable/Home/Set-Zero & Release Gantry to local motor_web_node)
+taskset -c 0-3 ./scripts/cyber_hud/run_cyber_hud.sh 8090 0 --enable-motor-actions
+```
+
+Open from any browser on the same LAN or Tailscale network:
+- **Unified 2-Tab Console (recommended)**: `http://<robot-ip>:8090/`
+  - **Tab 1 (`01 · CYBER-HUD`)**: Live 3D Digital Twin (IMU + joint kinematics + ball + SLAM obstacles), Head D435 MJPEG + YOLO overlay + Depth PiP, BT.CPP v4 tree, STVL SLAM + A\* detour map, Mode Manager FSM & Safety Gates, Body IMU horizon/oscilloscope & joint bars.
+  - **Tab 2 (`02 · MOTOR & SAFETY`)**: Auto-probes local `motor_web_node` (`:8081` / `:8091` / `:8080`) for live CAN/ID/position/velocity/torque/temperature telemetry, YAML config tables, selected-joint sparkline, and mandatory review-gated `Enable / Disable / Home / Set Zero / Release Gantry` actions (falls back gracefully to read-only `/joint_states` when `motor_web_node` is offline).
+- **Standalone Static HTML (read-only over CORS)**: open `scripts/cyber_hud/static/index.html?host=http://<robot-ip>:8090` directly from any local device (motor actions stay locked to same-origin `http://<robot-ip>:8090/`).
+- *(Native individual consoles remain available on `motor_web_node` `:8080` and `bt_web_monitor` `:8082`.)*
+
+> Note: When running `scripts/run_real_perception.sh` inside Docker on the Jetson (`ROS_LOCALHOST_ONLY=0`), pass `ROS_LOCALHOST_ONLY=0` when launching `run_cyber_hud.sh` so the bridge shares the same DDS domain (`0`) as the perception container.
+
+### 4. Operator Gantry Release, E-Stop Reset & Bench Verification
+
+```bash
+# Release robot from GANTRY -> STAND once safely grounded (or use Tab 2 "Release Gantry" button)
 ros2 service call /mode_manager/release std_srvs/srv/Trigger
 
-# 5. Hardware-free vcan verification on Jetson
+# Clear latched /safety/estop after all safety checks recover
+ros2 service call /safety/reset std_srvs/srv/Trigger
+
+# Hardware-free vcan verification on Jetson (no physical motors powered)
 evaluation/bt_jetson/run_real.sh smoke 60 <camera_bag>
 ```
 
@@ -189,5 +239,6 @@ details in [its README](control/humanoid_mode_manager/README.md) and
 | `perception/` | `humanoid_vision`, `humanoid_localization`, `humanoid_localization_cpp`, `humanoid_ball_chase`, `humanoid_obstacle_cpp` |
 | `libraries/` | `control_core` (plain CMake, used by `motor_control_hybrid`) |
 | `config/dds/` | Canonical CycloneDDS / FastDDS profiles (`cyclonedds_local.xml`, `cyclonedds_lan.xml`, `fastdds_localhost.xml`) |
+| `scripts/cyber_hud/` | Unified 2-tab live Cyber-HUD + Motor & Safety Web console (`hud_web_bridge.py`, `run_cyber_hud.sh`, `static/index.html`) |
 | `docs/architecture/` | Editable draw.io & rendered SVG/PNG data-flow and control-flow diagrams |
 | `hardware/`, `legacy/` | ESP32-S3 micro-ROS firmware & archived/historical sources (`COLCON_IGNORE`) |
