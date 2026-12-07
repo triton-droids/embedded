@@ -11,7 +11,7 @@
     --card: #0e131b;
     --border: #243144;
     --text: #e6eef8;
-    --muted: #7f92ab;
+    --muted: #91a2b7;
     --cyan: #22d3ee;
     --emerald: #34d399;
     --amber: #f59e0b;
@@ -69,6 +69,8 @@
   .pill.mag { background: var(--magenta); color: #091118; }
   .pill.cyan { background: var(--cyan); color: #091118; }
   .pill.dim { background: #1d2633; color: var(--text); border-color: var(--border); }
+  .pill.estop-clear { background: #101620; color: #8291a5; border-color: #344154; }
+  .pill.estop-tripped { box-shadow: 0 0 16px rgba(244, 63, 94, 0.55); }
 
   /* 3x2 Main Grid */
   main {
@@ -122,7 +124,7 @@
   }
   .canvas-wrap img.stream { object-fit: contain; background: #07090d; }
   .footer-strip {
-    font-size: 10.5px; color: var(--text); white-space: nowrap;
+    font-size: 11.5px; color: var(--text); white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis;
     padding: 2px 2px 0;
   }
@@ -165,9 +167,9 @@
   }
   .bt-col { display: flex; flex-direction: column; gap: 5px; }
   .bt-head, .bt-node {
-    border: 1px solid var(--border); background: var(--card); border-radius: 4px;
+    border: 1px solid #1c2735; background: #0d1219; border-radius: 4px;
     padding: 4px 3px; text-align: center; font-size: 9.8px; line-height: 1.25;
-    color: var(--muted); transition: border-color 0.15s, background 0.15s;
+    color: #65778d; transition: border-color 0.15s, background 0.15s;
   }
   .bt-head { font-weight: 700; padding: 5px 3px; }
   .bt-node .st { display: block; font-size: 8.5px; opacity: 0.85; margin-top: 1px; }
@@ -180,10 +182,14 @@
     background: var(--card); border: 1px solid var(--border); border-radius: 4px;
     padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; font-size: 10.5px;
   }
+  .bt-info.detour-active {
+    border-color: var(--yellow); background: rgba(253, 224, 71, 0.12);
+    box-shadow: inset 4px 0 0 var(--yellow), 0 0 14px rgba(253, 224, 71, 0.12);
+  }
   .detour-badge {
     display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 3px;
-    background: rgba(253, 224, 71, 0.18); border: 1px solid var(--yellow); color: var(--yellow);
-    font-weight: 700; font-size: 9.8px;
+    background: var(--yellow); border: 1px solid #fff3a3; color: #111827;
+    font-weight: 800; font-size: 10.5px;
   }
 
   /* Panel 04: SLAM Map + Side cards */
@@ -198,7 +204,7 @@
     min-height: 0;
   }
   .stat-card .ttl { font-size: 10px; font-weight: 700; margin-bottom: 2px; }
-  .stat-card .ln { font-size: 10px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat-card .ln { font-size: 11.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* Panel 05: FSM & Gates */
   .fsm-wrap { height: 118px; min-height: 118px; background: var(--card); border: 1px solid var(--border); border-radius: 4px; }
@@ -217,7 +223,7 @@
   .gates-grid {
     flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; align-content: center;
   }
-  .gate-item { display: flex; align-items: center; gap: 6px; font-size: 10px; white-space: nowrap; overflow: hidden; }
+  .gate-item { display: flex; align-items: center; gap: 6px; font-size: 11.5px; white-space: nowrap; overflow: hidden; }
   .led { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
   .gate-name { color: var(--muted); }
   .gate-val { font-weight: 700; margin-left: auto; }
@@ -248,14 +254,129 @@
   .j-bar-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #415570; }
   .j-bar-fill { position: absolute; top: 1px; bottom: 1px; border-radius: 1px; }
   .j-val { text-align: right; color: var(--muted); }
+
+  /* Tab Switcher in Header */
+  .tab-bar {
+    display: flex; align-items: center; gap: 4px;
+    background: #0a0e14; border: 1px solid var(--border); border-radius: 6px; padding: 3px;
+    flex-shrink: 0;
+  }
+  .tab-btn {
+    background: transparent; color: var(--muted); border: 1px solid transparent;
+    border-radius: 4px; padding: 5px 11px; font-family: inherit; font-size: 11px;
+    font-weight: 700; letter-spacing: 0.4px; cursor: pointer; white-space: nowrap;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); background: #151e2c; }
+  .tab-btn.active {
+    background: rgba(34, 211, 238, 0.16); color: var(--cyan); border-color: var(--cyan);
+  }
+  .tab-btn.active.motor-tab {
+    background: rgba(245, 158, 11, 0.18); color: var(--amber); border-color: var(--amber);
+  }
+  .tab-view { display: none !important; }
+  .tab-view.active { display: grid !important; }
+  .tab-view.motor-view.active { display: flex !important; }
+
+  /* Tab 2: Motor & Calibration Console */
+  .motor-view {
+    flex: 1; min-height: 0; flex-direction: column;
+    padding: 10px; gap: 8px; overflow: hidden;
+  }
+  .m-notices { display: grid; grid-template-columns: 1.35fr 1fr; gap: 8px; flex-shrink: 0; }
+  .m-notice {
+    background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--cyan);
+    border-radius: 5px; padding: 6px 10px; font-size: 10.8px; color: var(--text);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .m-notice.warn { border-left-color: var(--amber); }
+  .m-notice.err { border-left-color: var(--red); background: rgba(244, 63, 94, 0.10); }
+  .m-layout {
+    display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(320px, 0.95fr);
+    gap: 10px; flex: 1; min-height: 0;
+  }
+  .m-layout > .panel { min-height: 0; }
+  .m-aside { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+  .m-aside > .panel { flex: 1; }
+  .m-table-wrap { overflow: auto; flex: 1; min-height: 0; }
+  .m-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .m-table th {
+    position: sticky; top: 0; background: #17202d; color: var(--muted);
+    text-align: left; padding: 5px 7px; border-bottom: 1px solid var(--border);
+    font-weight: 700; white-space: nowrap;
+  }
+  .m-table td {
+    padding: 4px 7px; border-bottom: 1px solid #1a2433; white-space: nowrap;
+  }
+  .m-table tbody tr { cursor: pointer; }
+  .m-table tbody tr:hover { background: rgba(34, 211, 238, 0.08); }
+  .m-table tbody tr.selected { background: rgba(34, 211, 238, 0.18); }
+  .m-table tbody tr.offline { color: var(--muted); opacity: 0.72; }
+  .m-joint-btn {
+    background: transparent; border: none; color: var(--cyan); font-family: inherit;
+    font-size: 11px; font-weight: 700; cursor: pointer; padding: 0; text-align: left;
+  }
+  .m-readings {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px;
+  }
+  .m-readings div {
+    background: var(--card); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px;
+  }
+  .m-readings dt { font-size: 9.5px; color: var(--muted); }
+  .m-readings dd { font-size: 13px; font-weight: 700; color: var(--text); margin-top: 2px; }
+  .m-spark-wrap { height: 64px; margin-top: 6px; border: 1px solid #25364a; border-radius: 4px; background: #0a1017; }
+  .m-spark-wrap canvas { width: 100%; height: 100%; display: block; }
+  .m-pos-bar { position: relative; width: 128px; height: 12px; border-radius: 3px; background: #172231; overflow: hidden; }
+  .m-pos-bar::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #607089; }
+  .m-pos-fill { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; background: var(--cyan); }
+  .m-select {
+    width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; padding: 5px 8px; font-family: inherit; font-size: 11px; margin-top: 4px;
+  }
+  .m-btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .m-btn-row.single { grid-template-columns: 1fr; }
+  .m-btn {
+    background: #172739; color: var(--text); border: 1px solid #2c435d; border-radius: 4px;
+    padding: 6px 8px; font-family: inherit; font-size: 10.8px; font-weight: 700; cursor: pointer;
+  }
+  .m-btn:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+  .m-btn.primary { background: #123044; border-color: #27718a; color: #c7f7ff; }
+  .m-btn.danger { background: #33141f; border-color: #7f1d38; color: #fda4af; }
+  .m-btn.danger:hover:not(:disabled) { border-color: var(--red); color: #fff; background: #4c1729; }
+  .m-btn:disabled { opacity: 0.28; filter: grayscale(0.8); cursor: not-allowed; }
+  .m-control-state { border: 1px solid #334155; border-left: 4px solid #64748b; border-radius: 4px; padding: 6px 8px; font-size: 11px; font-weight: 800; }
+  .m-control-state.ready { border-color: #1f8a70; border-left-color: var(--emerald); background: rgba(52, 211, 153, 0.10); color: #b7f7dd; }
+  .m-control-state.readonly { background: #111923; color: #9aa9bc; }
+  .m-control-state.blocked { border-color: #7f1d38; border-left-color: var(--red); background: rgba(244, 63, 94, 0.10); color: #fecdd3; }
+  .m-help { font-size: 10px; color: var(--muted); line-height: 1.4; margin-top: 4px; }
+  .m-results { list-style: none; margin-top: 5px; display: flex; flex-direction: column; gap: 3px; font-size: 10.2px; }
+  .m-results li { background: var(--card); border: 1px solid var(--border); border-radius: 3px; padding: 3px 6px; }
+  .m-config-shell { flex-shrink: 0; border: 1px solid var(--border); border-radius: 5px; background: #101620; overflow: hidden; }
+  .m-config-shell > summary { cursor: pointer; list-style: none; min-height: 30px; padding: 6px 10px; color: var(--muted); font-size: 11px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .m-config-shell > summary::-webkit-details-marker { display: none; }
+  .m-config-shell > summary::before { content: "\25B8"; color: var(--cyan); }
+  .m-config-shell[open] > summary::before { content: "\25BE"; }
+  .m-config-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 8px; height: 210px; padding: 0 8px 8px; }
+  dialog.m-dialog {
+    margin: auto; background: #131a25; color: var(--text); border: 1.5px solid var(--amber);
+    border-radius: 8px; padding: 14px 16px; max-width: 520px; width: 92vw;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.75);
+  }
+  dialog.m-dialog::backdrop { background: rgba(5, 8, 12, 0.78); }
+  dialog.m-dialog ol { margin: 8px 0 10px 18px; line-height: 1.5; font-size: 11px; color: var(--text); }
+  .m-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 </style>
 </head>
 <body>
 <div class="app">
   <header>
     <div class="brand">
-      <div class="brand-title">TRITON DROIDS HUMANOID // LIVE CYBER-HUD (READ-ONLY)</div>
+      <div class="brand-title">TRITON DROIDS HUMANOID // LIVE CONSOLE</div>
       <div class="brand-sub" id="subline">CONNECTING TO BRIDGE... | BT.CPP + ROUTE-B STVL SLAM + A* DETOUR + LEG ODOM</div>
+    </div>
+    <div class="tab-bar" role="tablist">
+      <button class="tab-btn active" id="tabBtnHud" role="tab" aria-selected="true">01 · CYBER-HUD</button>
+      <button class="tab-btn motor-tab" id="tabBtnMotor" role="tab" aria-selected="false">02 · MOTOR &amp; SAFETY</button>
     </div>
     <div class="header-right">
       <div class="host-box" title="Bridge URL (works standalone as static HTML)">
@@ -270,7 +391,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="tabHud" class="tab-view active">
     <!-- 01: 3D Digital Twin -->
     <section class="panel accent-amber">
       <div class="panel-hdr">
@@ -456,6 +577,142 @@
       </div>
     </section>
   </main>
+
+  <!-- TAB 2: Motor Feedback, Calibration & Control Console -->
+  <section id="tabMotor" class="tab-view motor-view" aria-label="Motor Feedback and Control">
+    <div class="m-notices">
+      <div class="m-notice" id="mSafetyBanner">
+        <span id="mSafetyText">Safety status: waiting for /api/motor/status…</span>
+        <span class="pill dim" id="mConnPill">CONNECTING</span>
+      </div>
+      <div class="m-notice warn" id="mConfigBanner">
+        <span id="mConfigText">Configuration: waiting for motor_web_node…</span>
+        <span class="tag" id="mSourceTag">--</span>
+      </div>
+    </div>
+
+    <div class="m-layout">
+      <section class="panel accent-cyan">
+        <div class="panel-hdr">
+          <span style="color:var(--cyan)">MOTOR FEEDBACK TABLE (CLICK ROW TO INSPECT)</span>
+          <span class="tag" id="mSummary">0 motors</span>
+        </div>
+        <div class="panel-body">
+          <div class="m-table-wrap">
+            <table class="m-table">
+              <thead id="mMotorHead"></thead>
+              <tbody id="mMotorRows"></tbody>
+            </table>
+          </div>
+          <div class="m-help">Position is the ROS joint coordinate. Stale values remain visible and are marked offline; offline does not prove a motor has stopped.</div>
+        </div>
+      </section>
+
+      <aside class="m-aside">
+        <section class="panel accent-emerald">
+          <div class="panel-hdr">
+            <span style="color:var(--emerald)">SELECTED JOINT</span>
+            <span class="tag" id="mJointIdentity">No joint selected</span>
+          </div>
+          <div class="panel-body">
+            <select id="mJointSelect" class="m-select"><option value="">Select a joint…</option></select>
+            <dl class="m-readings">
+              <div><dt>Position · rad</dt><dd id="mJointPos">—</dd></div>
+              <div><dt>Velocity · rad/s</dt><dd id="mJointVel">—</dd></div>
+              <div><dt>Torque · Nm</dt><dd id="mJointTau">—</dd></div>
+              <div><dt>Feedback</dt><dd id="mJointFresh">Unknown</dd></div>
+            </dl>
+            <div class="m-spark-wrap"><canvas id="mPositionSpark" aria-label="Selected joint position, last 60 frames"></canvas></div>
+          </div>
+        </section>
+
+        <section class="panel accent-amber">
+          <div class="panel-hdr">
+            <span style="color:var(--amber)">MOTOR CONTROL (ROS ADMISSION)</span>
+            <span class="tag" id="mActionsModeTag">READ-ONLY</span>
+          </div>
+          <div class="panel-body">
+            <div class="m-control-state readonly" id="mControlState">READ-ONLY · checking ROS admission…</div>
+            <div class="m-help" id="mBackendStatus">Checking motor_web_node admission service…</div>
+            <div class="m-btn-row">
+              <button class="m-btn primary" id="mEnableBtn" disabled>Selected · Enable</button>
+              <button class="m-btn danger" id="mDisableBtn" disabled>Selected · Disable</button>
+            </div>
+            <div class="m-btn-row">
+              <button class="m-btn primary" id="mAllEnableBtn" disabled>All · Enable</button>
+              <button class="m-btn danger" id="mAllDisableBtn" disabled>All · Disable</button>
+            </div>
+            <div class="m-btn-row">
+              <button class="m-btn primary" id="mHomeBtn" disabled>Selected · Go Home</button>
+              <button class="m-btn danger" id="mZeroBtn" disabled>Selected · Set Zero</button>
+            </div>
+            <div class="m-btn-row">
+              <button class="m-btn primary" id="mAllHomeBtn" disabled>All · Go Home</button>
+              <button class="m-btn danger" id="mAllZeroBtn" disabled>All · Set Zero</button>
+            </div>
+            <div class="m-btn-row single">
+              <button class="m-btn primary" id="mReleaseBtn" disabled>Release Gantry (GANTRY → STAND)</button>
+            </div>
+            <div class="m-help">Every command opens a mandatory review checklist and submits through <code>control_core</code> / <code>mode_manager</code> ROS admission.</div>
+          </div>
+        </section>
+
+        <section class="panel accent-magenta">
+          <div class="panel-hdr"><span style="color:var(--magenta)">ACTION STATUS</span></div>
+          <div class="panel-body">
+            <div style="font-size:10.8px" id="mActionStatus">No action sent.</div>
+            <ul class="m-results" id="mActionResults"></ul>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <details class="m-config-shell" id="mConfigShell">
+      <summary id="mConfigSummary">MOTOR CONFIGURATION &amp; GLOBAL PARAMETERS · no YAML parameters loaded</summary>
+      <div class="m-config-grid">
+      <section class="panel accent-cyan">
+        <div class="panel-hdr">
+          <span style="color:var(--cyan)">MOTOR CONFIGURATION (READ-ONLY YAML)</span>
+          <span class="tag">Does not reconfigure running backend</span>
+        </div>
+        <div class="panel-body">
+          <div class="m-table-wrap">
+            <table class="m-table"><thead id="mConfigHead"></thead><tbody id="mConfigRows"></tbody></table>
+          </div>
+        </div>
+      </section>
+      <section class="panel accent-emerald">
+        <div class="panel-hdr"><span style="color:var(--emerald)">GLOBAL &amp; MODEL PARAMETERS</span></div>
+        <div class="panel-body">
+          <div class="m-table-wrap">
+            <table class="m-table">
+              <thead><tr><th>Parameter</th><th>Configured value</th></tr></thead>
+              <tbody id="mParamRows"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+      </div>
+    </details>
+  </section>
+
+  <dialog id="mActionDialog" class="m-dialog">
+    <form method="dialog">
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:8px">
+        <h3 id="mReviewTitle" style="color:var(--amber);font-size:13px">Review action</h3>
+        <button class="m-btn" value="close" style="padding:3px 8px">Close</button>
+      </div>
+      <div id="mReviewJoint" style="font-weight:700;color:var(--cyan);margin-bottom:4px"></div>
+      <p id="mReviewDesc" style="font-size:11px;color:var(--text)"></p>
+      <ol id="mReviewSteps"></ol>
+      <p id="mReviewFeedback" class="m-help"></p>
+      <p id="mExecStatus" style="font-size:11px;color:var(--amber);margin-top:8px">Waiting for control service.</p>
+      <div class="m-dialog-actions">
+        <button class="m-btn" value="cancel">Back</button>
+        <button class="m-btn danger" id="mExecuteBtn" type="button" disabled>Submit to ROS</button>
+      </div>
+    </form>
+  </dialog>
 </div>
 
 <script>
@@ -599,7 +856,7 @@
 
     const pE = document.getElementById('pillEstop');
     pE.textContent = st.estop ? 'ESTOP: TRIPPED' : 'ESTOP: CLEAR';
-    pE.className = 'pill ' + (st.estop ? 'err' : 'ok');
+    pE.className = 'pill ' + (st.estop ? 'err estop-tripped' : 'estop-clear');
 
     const mName = String((st.mode && st.mode.mode) || 'boot').toUpperCase();
     const pM = document.getElementById('pillMode');
@@ -650,13 +907,16 @@
     document.getElementById('jointsHz').textContent = `${(hz.joints || 0).toFixed(0)} Hz`;
     document.getElementById('sseTag').textContent = `SSE: ${sseFps} Hz`;
 
-    // Panel 02 Footer
-    const wm = (st.ball_status && st.ball_status.world_model) || {};
-    const bstat = String(wm.state || st.ball_status?.state || 'SEARCHING').toUpperCase();
+    // Panel 02 Footer (combine Isaac YOLO detections + ball_chase_vision world_model/detection_confidence)
+    const bs = st.ball_status || {};
+    const wm = bs.world_model || {};
+    const bstat = String(wm.status || wm.state || bs.state || 'SEARCHING').toUpperCase();
     const cmode = String(wm.chase || '-').toUpperCase();
-    const topYolo = (st.yolo && st.yolo.length) ? Math.max(...st.yolo.map(d => d.s || 0)) : 0;
+    const topYolo = (st.yolo && st.yolo.length) ? Math.max(...st.yolo.map(d => Number(d.s) || 0)) : 0;
+    const bestConf = topYolo > 0 ? topYolo : Number(bs.detection_confidence ?? wm.confidence ?? 0);
+    const detSrc = (st.yolo && st.yolo.length) ? `YOLO11n (${st.yolo.length})` : String(bs.detector || 'football_yolo');
     document.getElementById('p2Footer').textContent =
-      `WorldModel: ${bstat} | Chase: ${cmode} | YOLO Conf: ${topYolo.toFixed(2)} | Dets: ${(st.yolo || []).length}`;
+      `WorldModel: ${bstat} | Chase: ${cmode} | Conf: ${bestConf.toFixed(2)} (${detSrc})`;
 
     // Panel 03 Behavior Tree highlight
     const activeNode = String((st.bt && st.bt.active_node) || 'Init');
@@ -684,8 +944,10 @@
     });
     const cd = st.cmd_direct || [0, 0], cv = st.cmd_vel || [0, 0];
     const isDetour = (Math.abs(cd[0] - cv[0]) > 0.015 || Math.abs(cd[1] - cv[1]) > 0.04) && (Math.hypot(cd[0], cd[1]) > 0.01 || Math.hypot(cv[0], cv[1]) > 0.01);
+    const btInfoEl = document.querySelector('.bt-info');
+    if (btInfoEl) btInfoEl.classList.toggle('detour-active', isDetour);
     document.getElementById('btLine1').textContent =
-      `ACTIVE NODE: ${activeNode}   |   STATE: ${btHl}   |   TICK: ${st.bt?.tick_us || 0} us`;
+      `ACTIVE NODE: ${activeNode}   |   STATE: ${btHl}   |   TICK: ${Math.round(Number(st.bt?.tick_us || 0))} us`;
     document.getElementById('btLine2').textContent =
       `ball_state: ${st.bt?.ball_state || '-'}   nav_mode: ${st.bt?.nav_mode || '-'}   kick_cmd: ${st.kick_cmd || 'none'}`;
     document.getElementById('btLine3').textContent =
@@ -734,8 +996,8 @@
       else if (k === 'fallen' && mLow === 'falling') text = 'FALLING';
       else if (k === 'getup' && recPhase === 'rise') text = 'GETUP:RISE';
       else if (k === 'getup' && recPhase === 'straight') text = 'GETUP:BAL';
-      svgHtml += `<rect x="${x}" y="${y}" width="${w}" height="36" rx="4" fill="${isCur ? col + '44' : '#0f1621'}" stroke="${isCur ? col : '#263447'}" stroke-width="${isCur ? 2 : 1}"/>` +
-                 `<text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" fill="${isCur ? '#ffffff' : '#7f92ab'}" font-size="11" font-weight="700">${text}</text>`;
+      svgHtml += `<rect x="${x}" y="${y}" width="${w}" height="36" rx="4" fill="${isCur ? col + '44' : '#0c1118'}" stroke="${isCur ? col : '#1d2838'}" stroke-width="${isCur ? 2.2 : 1}"/>` +
+                 `<text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" fill="${isCur ? '#ffffff' : '#586a80'}" font-size="11" font-weight="700">${text}</text>`;
     }
     document.getElementById('fsmNodes').innerHTML = svgHtml;
 
@@ -938,7 +1200,7 @@
 
     // Ball in 3D (world +Y is robot forward when rYaw=0; ball_3d is camera optical [right, down, forward])
     const wm = st?.ball_status?.world_model || {};
-    const bo = wm.ball_odom || wm.position_odom;
+    const bo = wm.position || wm.ball_odom || wm.position_odom;
     let bWorld = null;
     if (Array.isArray(bo) && bo.length >= 2) bWorld = odomToWorld(bo[0], bo[1]);
     else if (st?.ball_3d) {
@@ -994,9 +1256,22 @@
     const tgt = state.head_target || state.target_center;
     if (tgt && tgt[0] > 0 && tgt[1] > 0) {
       const tx = ox + tgt[0] * scale, ty = oy + tgt[1] * scale;
-      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.arc(tx, ty, 12, 0, Math.PI * 2); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(tx - 18, ty); ctx.lineTo(tx + 18, ty); ctx.moveTo(tx, ty - 18); ctx.lineTo(tx, ty + 18); ctx.stroke();
+    }
+    // Top-left BALL LOCKED badge when YOLO or ball_chase_vision tracks the ball
+    const bs = state.ball_status || {}, wm = bs.world_model || {};
+    const topY = (state.yolo && state.yolo.length) ? Math.max(...state.yolo.map(d => Number(d.s) || 0)) : 0;
+    const conf = topY > 0 ? topY : Number(bs.detection_confidence ?? wm.confidence ?? 0);
+    if (topY > 0 || bs.tracking || conf > 0.25) {
+      const txt = `BALL LOCKED  c=${conf.toFixed(2)}`;
+      ctx.font = 'bold 11px monospace';
+      const tw = ctx.measureText(txt).width + 18;
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.24)';
+      ctx.strokeStyle = '#34d399'; ctx.lineWidth = 1.5;
+      ctx.fillRect(10, 10, tw, 22); ctx.strokeRect(10, 10, tw, 22);
+      ctx.fillStyle = '#a7f3d0'; ctx.fillText(txt, 19, 25);
     }
   }
 
@@ -1084,13 +1359,31 @@
     ctx.fillStyle = '#22d3ee';
     ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2); ctx.fill();
 
-    // Corridor status badge
+    // Ball marker on SLAM tactical map
+    const wmMap = state.ball_status?.world_model || {};
+    const bOdom = wmMap.position || wmMap.ball_odom || wmMap.position_odom;
+    if (Array.isArray(bOdom) && bOdom.length >= 2) {
+      const [bwx, bwy] = odomToWorld(bOdom[0], bOdom[1]);
+      const [bpx, bpy] = toPx(bwx, bwy);
+      ctx.fillStyle = '#f59e0b'; ctx.strokeStyle = '#fef3c7'; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.arc(bpx, bpy, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+
+    // Corridor status banner (full-width high-contrast strip when blocked)
     const blk = Boolean(state.astar_blocked);
-    ctx.fillStyle = blk ? 'rgba(244,63,94,0.22)' : 'rgba(52,211,153,0.18)';
-    ctx.strokeStyle = blk ? '#f43f5e' : '#34d399';
-    ctx.fillRect(8, 8, 126, 20); ctx.strokeRect(8, 8, 126, 20);
-    ctx.fillStyle = blk ? '#fda4af' : '#34d399'; ctx.font = 'bold 10px monospace';
-    ctx.fillText(blk ? 'CORRIDOR: BLOCKED' : 'CORRIDOR: CLEAR', 15, 22);
+    if (blk) {
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.30)';
+      ctx.strokeStyle = '#f43f5e'; ctx.lineWidth = 1.5;
+      ctx.fillRect(6, 6, w - 12, 22); ctx.strokeRect(6, 6, w - 12, 22);
+      ctx.fillStyle = '#fecdd3'; ctx.font = 'bold 11px monospace';
+      ctx.fillText('CORRIDOR: BLOCKED  //  A* DETOUR ACTIVE', 14, 21);
+    } else {
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+      ctx.strokeStyle = '#34d399'; ctx.lineWidth = 1.2;
+      ctx.fillRect(8, 8, 128, 20); ctx.strokeRect(8, 8, 128, 20);
+      ctx.fillStyle = '#6ee7b7'; ctx.font = 'bold 10.5px monospace';
+      ctx.fillText('CORRIDOR: CLEAR', 15, 22);
+    }
   }
 
   // ---------------- Panel 06: IMU Horizon, Oscilloscope, Neck Radar ----------------
@@ -1169,12 +1462,405 @@
     }
   }
 
+  // ---------------- Tab Switcher + Motor Console Logic ----------------
+  let activeTab = (params.get('tab') || '').toLowerCase() === 'motor' ? 'motor' : 'hud';
+  function setTab(name) {
+    activeTab = name;
+    document.getElementById('tabHud').classList.toggle('active', name === 'hud');
+    document.getElementById('tabMotor').classList.toggle('active', name === 'motor');
+    document.getElementById('tabBtnHud').classList.toggle('active', name === 'hud');
+    document.getElementById('tabBtnMotor').classList.toggle('active', name === 'motor');
+    document.getElementById('tabBtnHud').setAttribute('aria-selected', String(name === 'hud'));
+    document.getElementById('tabBtnMotor').setAttribute('aria-selected', String(name === 'motor'));
+    if (name === 'motor') pollMotorOnce();
+  }
+  document.getElementById('tabBtnHud').onclick = () => setTab('hud');
+  document.getElementById('tabBtnMotor').onclick = () => setTab('motor');
+
+  const mEl = id => document.getElementById(id);
+  const mFmt = v => Number.isFinite(v) ? v.toFixed(3) : '—';
+  const mCfgVal = v => (v === null || v === undefined) ? 'Not configured' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+  const mActionsMeta = {
+    enable: {
+      title: 'Enable',
+      desc: 'Enable the selected motors. Idle commands use zero gains and zero feedforward; this does not hold the robot upright.',
+      steps: ['Require fresh feedback and healthy, released safety.', 'Submit enable through control_core.', 'Verify fresh enabled-state feedback before reporting completion.'],
+    },
+    disable: {
+      title: 'Disable',
+      desc: 'Disable the selected motors. Disabling during an active Home or Zero interrupts it and disables affected motors.',
+      steps: ['Submit disable even when feedback is offline or estop is asserted.', 'Discard pending motion ownership.', 'Verify fresh disabled-state feedback; without feedback, physical state stays unverified.'],
+    },
+    home: {
+      title: 'Home (Go to 0 rad)',
+      desc: 'Move the selected joint to its current coordinate zero (0 rad) using a bounded trajectory. Does not redefine encoder zero.',
+      steps: ['control_core takes exclusive command ownership and pauses conflicting motion.', 'Validate fresh feedback, calibration, limits and safety conditions.', 'Generate a bounded trajectory from measured position to 0 rad.', 'Verify arrival before reporting completion.'],
+    },
+    zero: {
+      title: 'Set mechanical zero',
+      desc: 'Set the current physical position as the motor encoder zero. Changes the mechanical coordinate reference.',
+      steps: ['Pause all body motion owned by control_core and decelerate within configured limits.', 'Confirm fresh feedback, supported firmware/mode and a settled motor before write.', 'Write motor zero and verify fresh raw position feedback.', 'Rebind coordinate-dependent targets, offsets and limits.'],
+    },
+    release: {
+      title: 'Release gantry',
+      desc: 'Confirm the robot is safely grounded and call /mode_manager/release to transition GANTRY → STAND.',
+      steps: ['Requires a live, released safety estop and active mode_manager release service.', 'Transitions humanoid_mode_manager from gantry to stand.', 'Releases tracking_policy_node reference clock and permits task motion once in stand.'],
+    },
+  };
+
+  let mMotors = [], mControl = {}, mModeMgr = {}, mBridgeProxy = {}, mEstopReleased = false, mTransportLive = false;
+  let mSelected = '', mSubmitting = false, mReviewAction = null, mReviewJoint = '', mReviewAll = false, mCfgSig = '';
+  let mColSig = '';
+  const mJointHist = new Map();
+
+  function mSelectedObj() { return mMotors.find(m => m.joint_name === mSelected); }
+
+  function mDrawSparkline() {
+    const c = mEl('mPositionSpark');
+    if (!c) return;
+    const f = fitCanvas(c);
+    if (!f) return;
+    const { ctx, w, h } = f;
+    ctx.clearRect(0, 0, w, h);
+    const arr = mJointHist.get(mSelected) || [];
+    ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, h * 0.5); ctx.lineTo(w, h * 0.5); ctx.stroke();
+    ctx.fillStyle = '#91a2b7'; ctx.font = '10px monospace';
+    ctx.fillText(mSelected ? `${mSelected} · pos trend` : 'select joint', 6, 13);
+    if (arr.length >= 2) {
+      const lo = Math.min(-0.4, ...arr), hi = Math.max(0.4, ...arr);
+      const span = Math.max(0.2, hi - lo);
+      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      arr.forEach((v, i) => {
+        const px = 4 + (i / (arr.length - 1)) * (w - 8);
+        const py = h - 6 - ((v - lo) / span) * (h - 22);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.fillStyle = '#34d399'; ctx.textAlign = 'right';
+      ctx.fillText(`${arr[arr.length - 1].toFixed(3)} rad`, w - 6, 13);
+      ctx.textAlign = 'left';
+    } else if (arr.length === 1) {
+      ctx.fillStyle = '#34d399'; ctx.textAlign = 'right';
+      ctx.fillText(`${arr[0].toFixed(3)} rad`, w - 6, 13);
+      ctx.textAlign = 'left';
+    }
+  }
+
+  function mRenderConfig(cfg) {
+    const sig = JSON.stringify(cfg ?? null);
+    if (sig === mCfgSig) return;
+    mCfgSig = sig;
+    mEl('mConfigBanner').classList.toggle('err', Boolean(cfg?.error));
+    const loaded = cfg?.loaded_at ? new Date(cfg.loaded_at * 1000).toLocaleString() : 'never';
+    mEl('mConfigText').textContent = !cfg?.path
+      ? 'Configuration: no motor_web_node YAML loaded (showing live /joint_states feedback).'
+      : `Config: ${cfg.path} · Last loaded: ${loaded}` + (cfg.error ? ` · Error: ${cfg.error}` : '');
+    const p = cfg?.parameters;
+    const cm = p?.motors ?? {};
+    const hasCfg = Boolean(p && Object.keys(cm).length > 0);
+    const shell = mEl('mConfigShell');
+    if (shell) {
+      shell.open = hasCfg;
+      mEl('mConfigSummary').textContent = hasCfg
+        ? `MOTOR CONFIGURATION & GLOBAL PARAMETERS · ${Object.keys(cm).length} configured motors (${cfg.path})`
+        : 'MOTOR CONFIGURATION & GLOBAL PARAMETERS · no YAML loaded (click to expand)';
+    }
+    const fields = [...new Set(Object.values(cm).flatMap(m => Object.keys(m)))];
+    const hdr = document.createElement('tr');
+    for (const k of ['Joint', ...fields]) { const th = document.createElement('th'); th.textContent = k; hdr.append(th); }
+    mEl('mConfigHead').replaceChildren(hdr);
+    mEl('mConfigRows').replaceChildren(...Object.entries(cm).map(([name, c]) => {
+      const tr = document.createElement('tr');
+      for (const val of [name, ...fields.map(f => mCfgVal(c[f]))]) {
+        const td = document.createElement('td'); td.textContent = val; tr.append(td);
+      }
+      return tr;
+    }));
+    const entries = [];
+    function flat(val, pref) {
+      if (val && typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length) {
+        for (const [k, v] of Object.entries(val)) flat(v, pref ? `${pref}.${k}` : k);
+      } else entries.push([pref, mCfgVal(val)]);
+    }
+    for (const [k, v] of Object.entries(p ?? {})) if (k !== 'motors') flat(v, k);
+    mEl('mParamRows').replaceChildren(...entries.map(([k, v]) => {
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td'); td1.textContent = k;
+      const td2 = document.createElement('td'); td2.textContent = v;
+      tr.append(td1, td2); return tr;
+    }));
+  }
+
+  function mUpdateSelection() {
+    const m = mSelectedObj();
+    mEl('mJointSelect').value = m ? mSelected : '';
+    mEl('mJointIdentity').textContent = m ? `${m.can_interface ?? 'CAN —'} · ID ${m.motor_id ?? '—'} · ${m.model ?? '—'}` : 'No joint selected';
+    mEl('mJointPos').textContent = mFmt(m?.position_rad);
+    mEl('mJointVel').textContent = mFmt(m?.velocity_radps);
+    mEl('mJointTau').textContent = mFmt(m?.effort_nm);
+    mEl('mJointFresh').textContent = !m ? 'Unknown' : (!mTransportLive ? 'Disconnected' : (m.online ? `Live · ${mFmt(m.source_age_ms)} ms` : 'Offline / stale'));
+    for (const row of mEl('mMotorRows').children) row.classList.toggle('selected', row.dataset.joint === mSelected);
+    mDrawSparkline();
+
+    const actionsAllowed = Boolean(mBridgeProxy?.actions_enabled) && Boolean(mBridgeProxy?.upstream_connected);
+    const sameOrigin = (location.protocol !== 'file:') && (baseUrl === location.origin);
+    const ctrlOk = Boolean(mControl.connected) && actionsAllowed && sameOrigin;
+    const relOk = Boolean(mModeMgr?.connected) && actionsAllowed && sameOrigin && !mModeMgr.busy && !mSubmitting && mEstopReleased;
+
+    const cs = mEl('mControlState');
+    if (cs) {
+      if (ctrlOk && mEstopReleased) {
+        cs.className = 'm-control-state ready';
+        cs.textContent = 'ADMISSION READY · ROS control_core online';
+      } else if (ctrlOk && !mEstopReleased) {
+        cs.className = 'm-control-state blocked';
+        cs.textContent = 'ESTOP ASSERTED · only Disable allowed';
+      } else if (!mBridgeProxy?.upstream_connected) {
+        cs.className = 'm-control-state readonly';
+        cs.textContent = 'FALLBACK READ-ONLY · motor_web_node offline';
+      } else if (!mBridgeProxy?.actions_enabled) {
+        cs.className = 'm-control-state readonly';
+        cs.textContent = 'BRIDGE READ-ONLY · pass --enable-motor-actions';
+      } else {
+        cs.className = 'm-control-state blocked';
+        cs.textContent = 'CONTROL LOCKED · same-origin host required';
+      }
+    }
+
+    mEl('mActionsModeTag').textContent = !mBridgeProxy?.upstream_connected
+      ? 'FALLBACK READ-ONLY'
+      : (!mBridgeProxy?.actions_enabled ? 'BRIDGE READ-ONLY' : (!sameOrigin ? 'SAME-ORIGIN ONLY' : 'ADMISSION READY'));
+    mEl('mBackendStatus').textContent = !mBridgeProxy?.upstream_connected
+      ? 'motor_web_node not detected locally; showing read-only /joint_states feedback.'
+      : (!mBridgeProxy?.actions_enabled
+        ? 'Connected to motor_web_node (read-only). Start bridge with --enable-motor-actions to enable commands.'
+        : (!sameOrigin
+          ? 'Cross-origin page: open directly via http://<robot-ip>:8090/ for same-origin motor actions.'
+          : (mControl.connected ? 'ROS control_core admission service connected.' : 'ROS control_core service unavailable.')));
+
+    mEl('mEnableBtn').disabled = !m || !ctrlOk || mControl.busy || mSubmitting;
+    mEl('mDisableBtn').disabled = !m || !ctrlOk || mSubmitting;
+    mEl('mAllEnableBtn').disabled = !mMotors.length || !ctrlOk || mControl.busy || mSubmitting;
+    mEl('mAllDisableBtn').disabled = !mMotors.length || !ctrlOk || mSubmitting;
+    mEl('mHomeBtn').disabled = !m || !ctrlOk || mControl.busy || mSubmitting;
+    mEl('mZeroBtn').disabled = !m || !ctrlOk || mControl.busy || mSubmitting;
+    mEl('mAllHomeBtn').disabled = !mMotors.length || !ctrlOk || mControl.busy || mSubmitting;
+    mEl('mAllZeroBtn').disabled = !mMotors.length || !ctrlOk || mControl.busy || mSubmitting;
+    mEl('mReleaseBtn').disabled = !relOk;
+
+    const disabling = mReviewAction === 'disable';
+    const releasing = mReviewAction === 'release';
+    const allOnline = mMotors.length > 0 && mMotors.every(x => x.online);
+    const selOk = releasing ? true : (mReviewAll ? mMotors.length > 0 : (m && mSelected === mReviewJoint));
+    const canSubmit = releasing
+      ? (mTransportLive && relOk)
+      : (mTransportLive && ctrlOk && !mSubmitting && selOk &&
+        (disabling || (!mControl.busy && mEstopReleased && (mReviewAll ? allOnline : m?.online))) &&
+        ['zero', 'home', 'enable', 'disable'].includes(mReviewAction));
+    mEl('mExecuteBtn').disabled = !canSubmit;
+    mEl('mExecStatus').textContent = canSubmit
+      ? (releasing ? 'Ready to call /mode_manager/release.' : 'Ready to submit to control_core admission. Acceptance is not completion.')
+      : 'Requires same-origin connection, --enable-motor-actions, fresh feedback, released estop and idle queue.';
+  }
+
+  function mOpenReview(action, all = false) {
+    const m = mSelectedObj();
+    if (action !== 'release' && !all && !m) return;
+    mReviewAll = all; mReviewAction = action; mReviewJoint = action === 'release' ? '' : (all ? '*' : m.joint_name);
+    const meta = mActionsMeta[action];
+    mEl('mReviewTitle').textContent = all ? `All motors · ${meta.title}` : meta.title;
+    mEl('mReviewJoint').textContent = action === 'release'
+      ? `mode_manager (${mModeMgr.mode ?? 'unknown'}) · /mode_manager/release`
+      : (all ? `${mMotors.length} motors` : `${m.joint_name} · ${m.can_interface ?? 'CAN —'} · ID ${m.motor_id ?? '—'}`);
+    mEl('mReviewDesc').textContent = meta.desc;
+    mEl('mReviewSteps').replaceChildren(...meta.steps.map(s => { const li = document.createElement('li'); li.textContent = s; return li; }));
+    mEl('mReviewFeedback').textContent = action === 'release'
+      ? `Current mode: ${mModeMgr.mode ?? 'unknown'} · estop: ${mEstopReleased ? 'released' : 'asserted/unknown'}`
+      : (all
+        ? `${mMotors.filter(x => x.online).length}/${mMotors.length} motors online.`
+        : `pos=${mFmt(m?.position_rad)} rad · vel=${mFmt(m?.velocity_radps)} rad/s`);
+    mUpdateSelection();
+    mEl('mActionDialog').showModal();
+  }
+
+  mEl('mExecuteBtn').onclick = async () => {
+    if (mEl('mExecuteBtn').disabled) return;
+    mSubmitting = true; mUpdateSelection();
+    try {
+      const payload = mReviewAction === 'release'
+        ? { action: 'release' }
+        : { action: mReviewAction, joint_name: mReviewJoint };
+      const resp = await fetch(`${baseUrl}/api/motor/action`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const res = await resp.json();
+      if (!resp.ok) throw new Error(res.error ?? `HTTP ${resp.status}`);
+      if (mReviewAction === 'release') mModeMgr.busy = true; else mControl.busy = true;
+      mEl('mActionStatus').textContent = `${res.request_id} · ${res.state}: ${res.message}`;
+      mEl('mActionDialog').close();
+    } catch (err) {
+      mEl('mActionStatus').textContent = `Action failed: ${err.message}`;
+    } finally { mSubmitting = false; mUpdateSelection(); }
+  };
+  mEl('mActionDialog').addEventListener('close', () => { mReviewAction = null; });
+  mEl('mJointSelect').addEventListener('change', e => { mSelected = e.target.value; mUpdateSelection(); });
+  mEl('mEnableBtn').onclick = () => mOpenReview('enable');
+  mEl('mDisableBtn').onclick = () => mOpenReview('disable');
+  mEl('mHomeBtn').onclick = () => mOpenReview('home');
+  mEl('mZeroBtn').onclick = () => mOpenReview('zero');
+  mEl('mAllEnableBtn').onclick = () => mOpenReview('enable', true);
+  mEl('mAllDisableBtn').onclick = () => mOpenReview('disable', true);
+  mEl('mAllHomeBtn').onclick = () => mOpenReview('home', true);
+  mEl('mAllZeroBtn').onclick = () => mOpenReview('zero', true);
+  mEl('mReleaseBtn').onclick = () => mOpenReview('release');
+
+  function mRender(data) {
+    mRenderConfig(data.config);
+    mControl = data.control ?? {};
+    mModeMgr = data.mode_manager ?? {};
+    mBridgeProxy = data.bridge_proxy ?? {};
+    mEstopReleased = data.estop === false;
+    mMotors = data.motors ?? [];
+    mTransportLive = true;
+
+    for (const m of mMotors) {
+      if (Number.isFinite(m.position_rad)) {
+        let arr = mJointHist.get(m.joint_name);
+        if (!arr) { arr = []; mJointHist.set(m.joint_name, arr); }
+        arr.push(m.position_rad);
+        if (arr.length > 60) arr.shift();
+      }
+    }
+
+    mEl('mConnPill').textContent = data.connected ? 'FEEDBACK LIVE' : 'NO FRESH FEEDBACK';
+    mEl('mConnPill').className = 'pill ' + (data.connected ? 'ok' : 'warn');
+    mEl('mSourceTag').textContent = mBridgeProxy.upstream_connected
+      ? `motor_web_node (${mBridgeProxy.motor_url})`
+      : 'Cyber-HUD fallback (/joint_states)';
+    mEl('mSummary').textContent = `${mMotors.filter(m => m.online).length}/${mMotors.length} online`;
+    const lastE = data.last_reported_estop == null ? 'unknown' : (data.last_reported_estop ? 'asserted' : 'released');
+    const sup = data.supervisor_online ? `online (lvl ${data.supervisor_level}: ${data.supervisor_message})` : 'unknown / stale';
+    const curE = data.estop == null ? 'unknown' : (data.estop ? 'ASSERTED' : 'released');
+    mEl('mSafetyText').textContent = `Supervisor: ${sup} · Last estop: ${lastE} · Current estop: ${curE}`;
+    mEl('mSafetyBanner').className = 'm-notice' + (data.estop === true ? ' err' : '');
+
+    mEl('mActionResults').replaceChildren(...(mControl.result?.results ?? []).map(r => {
+      const li = document.createElement('li'); li.textContent = `${r.joint_name}: ${r.state} · ${r.message}`; return li;
+    }));
+    if (mControl.result) {
+      mEl('mActionStatus').textContent = `${mControl.result.request_id} · ${mControl.result.state} · ${mControl.result.completed ?? 0}/${mControl.result.total ?? 1}: ${mControl.result.message}`;
+    }
+
+    const names = mMotors.map(m => m.joint_name);
+    const curOpts = Array.from(mEl('mJointSelect').options).slice(1).map(o => o.value);
+    if (JSON.stringify(names) !== JSON.stringify(curOpts)) {
+      const ph = document.createElement('option'); ph.value = ''; ph.textContent = 'Select a joint…';
+      mEl('mJointSelect').replaceChildren(ph, ...names.map(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; return o; }));
+    }
+    if (!mSelectedObj()) mSelected = names[0] || '';
+
+    // Dynamic columns: hide all-empty hardware columns in fallback mode & add live Pos Bar
+    const hasCan = mMotors.some(m => m.can_interface != null);
+    const hasId = mMotors.some(m => m.motor_id != null);
+    const hasModel = mMotors.some(m => m.model && m.model !== 'telemetry-only');
+    const hasVel = mMotors.some(m => Number.isFinite(m.velocity_radps));
+    const hasTau = mMotors.some(m => Number.isFinite(m.effort_nm));
+    const hasTemp = mMotors.some(m => Number.isFinite(m.temperature_c));
+    const cols = [{ k: 'joint', h: 'Joint' }];
+    if (hasCan) cols.push({ k: 'can', h: 'CAN' });
+    if (hasId) cols.push({ k: 'id', h: 'ID' });
+    if (hasModel) cols.push({ k: 'model', h: 'Model' });
+    cols.push({ k: 'pos', h: 'Pos (rad)' });
+    cols.push({ k: 'bar', h: 'Range (±1.5 rad)' });
+    if (hasVel) cols.push({ k: 'vel', h: 'Vel (rad/s)' });
+    if (hasTau) cols.push({ k: 'tau', h: 'Torque (Nm)' });
+    if (hasTemp) cols.push({ k: 'temp', h: 'Temp (°C)' });
+    cols.push({ k: 'age', h: 'Age (ms)' }, { k: 'state', h: 'State' });
+
+    const sig = cols.map(c => c.k).join(',') + '|' + names.join(',');
+    const tbody = mEl('mMotorRows');
+    if (sig !== mColSig) {
+      mColSig = sig;
+      const hr = document.createElement('tr');
+      for (const c of cols) { const th = document.createElement('th'); th.textContent = c.h; hr.append(th); }
+      mEl('mMotorHead').replaceChildren(hr);
+      tbody.replaceChildren(...mMotors.map(m => {
+        const tr = document.createElement('tr'); tr.dataset.joint = m.joint_name;
+        cols.forEach(c => {
+          const td = document.createElement('td');
+          if (c.k === 'joint') {
+            const btn = document.createElement('button'); btn.className = 'm-joint-btn'; btn.textContent = m.joint_name;
+            btn.onclick = () => { mSelected = m.joint_name; mUpdateSelection(); };
+            td.append(btn);
+          } else if (c.k === 'bar') {
+            const wrap = document.createElement('div'); wrap.className = 'm-pos-bar';
+            const fill = document.createElement('div'); fill.className = 'm-pos-fill';
+            wrap.append(fill); td.append(wrap);
+          }
+          tr.append(td);
+        });
+        tr.onclick = () => { mSelected = m.joint_name; mUpdateSelection(); };
+        return tr;
+      }));
+    }
+    mMotors.forEach((m, idx) => {
+      const tr = tbody.children[idx];
+      tr.className = (m.online ? '' : 'offline') + (m.joint_name === mSelected ? ' selected' : '');
+      cols.forEach((c, ci) => {
+        const td = tr.children[ci];
+        if (c.k === 'joint') return;
+        if (c.k === 'bar') {
+          const fill = td.querySelector('.m-pos-fill');
+          const v = Number(m.position_rad || 0);
+          const pct = Math.max(-1, Math.min(1, v / 1.5)) * 50;
+          fill.style.left = `${pct >= 0 ? 50 : 50 + pct}%`;
+          fill.style.width = `${Math.max(2, Math.abs(pct))}%`;
+          fill.style.background = m.joint_name.startsWith('left') ? 'var(--cyan)' : 'var(--emerald)';
+        } else if (c.k === 'can') td.textContent = m.can_interface ?? '—';
+        else if (c.k === 'id') td.textContent = m.motor_id ?? '—';
+        else if (c.k === 'model') td.textContent = m.model ?? '—';
+        else if (c.k === 'pos') td.textContent = mFmt(m.position_rad);
+        else if (c.k === 'vel') td.textContent = mFmt(m.velocity_radps);
+        else if (c.k === 'tau') td.textContent = mFmt(m.effort_nm);
+        else if (c.k === 'temp') td.textContent = mFmt(m.temperature_c);
+        else if (c.k === 'age') td.textContent = mFmt(m.source_age_ms);
+        else if (c.k === 'state') {
+          td.textContent = m.online ? 'Live' : 'Offline';
+          td.style.color = m.online ? 'var(--emerald)' : 'var(--muted)';
+          td.style.fontWeight = m.online ? '700' : '400';
+        }
+      });
+    });
+    mUpdateSelection();
+  }
+
+  async function pollMotorOnce() {
+    try {
+      const resp = await fetch(`${baseUrl}/api/motor/status`, { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      mRender(await resp.json());
+    } catch (err) {
+      mTransportLive = false;
+      mEl('mConnPill').textContent = 'DISCONNECTED';
+      mEl('mConnPill').className = 'pill err';
+      mEl('mSafetyText').textContent = `Motor status unreachable (${err.message})`;
+      mUpdateSelection();
+    }
+  }
+  setInterval(() => { if (activeTab === 'motor' && !stillMode) pollMotorOnce(); }, 200);
+  setTab(activeTab);
+
   // ---------------- 30-60 fps Smooth Canvas Render Loop ----------------
   function loop() {
-    drawTwin3D();
-    drawYoloOverlay();
-    drawSlamMap();
-    drawImuAndNeck();
+    if (activeTab === 'hud') {
+      drawTwin3D();
+      drawYoloOverlay();
+      drawSlamMap();
+      drawImuAndNeck();
+    }
     requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);

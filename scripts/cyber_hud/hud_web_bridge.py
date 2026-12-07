@@ -24,6 +24,8 @@ import signal
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -187,6 +189,8 @@ class TelemetryStore:
         self.body_imu = {'r': 0.0, 'p': 0.0, 'y': 0.0, 'an': 9.81, 'gn': 0.0}
         self.imu_hist: deque = deque(maxlen=90)
         self.joints: dict[str, float] = {}
+        self.joints_vel: dict[str, float] = {}
+        self.joints_eff: dict[str, float] = {}
         self.head_js: dict[str, float] = {}
         self.head_yaw_cmd = 0.0
 
@@ -407,9 +411,15 @@ class TelemetryStore:
             self.imu_hist.append([round(an, 2), round(gn, 3)])
             self._bump('imu')
 
-    def update_joints(self, mapping: dict[str, float]):
+    def update_joints(self, mapping: dict[str, float],
+                      vel: dict[str, float] | None = None,
+                      eff: dict[str, float] | None = None):
         with self.lock:
             self.joints = mapping
+            if vel is not None:
+                self.joints_vel = vel
+            if eff is not None:
+                self.joints_eff = eff
             self._bump('joints')
 
     def update_head_js(self, mapping: dict[str, float]):
@@ -768,7 +778,10 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
             if now - self._last_js_t < 0.032:
                 return
             self._last_js_t = now
-            store.update_joints({n: round(float(v), 4) for n, v in zip(msg.name, msg.position)})
+            pos = {n: round(float(v), 4) for n, v in zip(msg.name, msg.position)}
+            vel = {n: round(float(v), 4) for n, v in zip(msg.name, msg.velocity)} if msg.velocity else {}
+            eff = {n: round(float(v), 4) for n, v in zip(msg.name, msg.effort)} if msg.effort else {}
+            store.update_joints(pos, vel, eff)
 
         def _on_head_joints(self, msg):
             store.update_head_js({n: round(float(v), 4) for n, v in zip(msg.name, msg.position)})
@@ -955,7 +968,135 @@ def _start_replay_feeder(store: TelemetryStore, cap_dir: Path, start_s: float, s
             store.last_mode_name = ''
 
 
-def make_handler(store: TelemetryStore, stream_hz: float, stop_ev: threading.Event):
+class MotorProxy:
+    """Bounded local proxy for safety/humanoid_safety motor_web_node.
+
+    Read-only status is proxied from local motor_web_node (with a read-only
+    fallback synthesized from TelemetryStore /joint_states when motor_web_node
+    is not running). Action forwarding (POST /api/motor/action) is opt-in via
+    --enable-motor-actions and preserves motor_web_node's same-origin guard.
+    """
+
+    DEFAULT_CANDIDATES = ('http://127.0.0.1:8081', 'http://127.0.0.1:8091', 'http://127.0.0.1:8080')
+
+    def __init__(self, store: TelemetryStore, motor_url: str = 'auto', enable_actions: bool = False):
+        self.store = store
+        self.configured_url = motor_url.strip().rstrip('/')
+        self.enable_actions = bool(enable_actions)
+        self._lock = threading.Lock()
+        self._resolved_url: str | None = None if self.configured_url in ('', 'auto') else self.configured_url
+        self._last_probe_t = 0.0
+
+    def _probe(self) -> str | None:
+        now = time.monotonic()
+        with self._lock:
+            if self._resolved_url is not None:
+                return self._resolved_url
+            if self.configured_url not in ('', 'auto'):
+                self._resolved_url = self.configured_url
+                return self._resolved_url
+            if now - self._last_probe_t < 3.0:
+                return None
+            self._last_probe_t = now
+        for cand in self.DEFAULT_CANDIDATES:
+            try:
+                with urllib.request.urlopen(f'{cand}/api/status', timeout=0.35) as resp:
+                    if resp.status == 200:
+                        with self._lock:
+                            self._resolved_url = cand
+                        return cand
+            except Exception:
+                continue
+        return None
+
+    def _fallback_status(self) -> dict:
+        with self.store.lock:
+            joints = dict(self.store.joints)
+            vels = dict(self.store.joints_vel)
+            effs = dict(self.store.joints_eff)
+            estop = self.store.estop
+            safety = dict(self.store.safety)
+            stale_s = (time.monotonic() - self.store.last_rx_wall) if self.store.last_rx_wall > 0 else 999.0
+        online = bool(joints) and stale_s < 1.5
+        motors = [
+            {
+                'joint_name': name,
+                'motor_id': None,
+                'model': 'telemetry-only',
+                'can_interface': None,
+                'online': online,
+                'source_age_ms': round(stale_s * 1000.0, 1) if online else None,
+                'position_rad': pos,
+                'velocity_radps': vels.get(name),
+                'effort_nm': effs.get(name),
+                'temperature_c': None,
+                'temperature_source_age_ms': None,
+            }
+            for name, pos in joints.items()
+        ]
+        sup_lvl = int(safety.get('level', -1))
+        return {
+            'domain_id': int(os.environ.get('ROS_DOMAIN_ID', '0') or 0),
+            'source_topic': '/joint_states (Cyber-HUD read-only fallback)',
+            'connected': online,
+            'estop': estop if sup_lvl >= 0 else None,
+            'last_reported_estop': estop,
+            'supervisor_online': sup_lvl >= 0 and stale_s < 2.0,
+            'supervisor_level': sup_lvl if sup_lvl >= 0 else None,
+            'supervisor_message': safety.get('msg', 'waiting'),
+            'motors': motors,
+            'config': {'path': '', 'parameters': None, 'error': None},
+            'control': {'connected': False, 'home_supported': False, 'zero_supported': False, 'busy': False},
+            'bridge_proxy': {
+                'upstream_connected': False,
+                'fallback_readonly': True,
+                'motor_url': self.configured_url,
+                'actions_enabled': self.enable_actions,
+            },
+        }
+
+    def get_status(self) -> dict:
+        url = self._probe()
+        if url:
+            try:
+                with urllib.request.urlopen(f'{url}/api/status', timeout=0.6) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
+                    data['bridge_proxy'] = {
+                        'upstream_connected': True,
+                        'fallback_readonly': False,
+                        'motor_url': url,
+                        'actions_enabled': self.enable_actions,
+                    }
+                    return data
+            except Exception:
+                if self.configured_url in ('', 'auto'):
+                    with self._lock:
+                        self._resolved_url = None
+        return self._fallback_status()
+
+    def forward_action(self, body_bytes: bytes) -> tuple[int, bytes]:
+        if not self.enable_actions:
+            err = {'error': 'Motor actions disabled on bridge (pass --enable-motor-actions to forward to motor_web_node)'}
+            return 405, json.dumps(err).encode('utf-8')
+        url = self._probe()
+        if not url:
+            return 503, json.dumps({'error': 'motor_web_node is not reachable locally'}).encode('utf-8')
+        req = urllib.request.Request(
+            f'{url}/api/action',
+            data=body_bytes,
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+        except Exception as e:
+            return 502, json.dumps({'error': f'Upstream motor_web_node error: {e}'}).encode('utf-8')
+
+
+def make_handler(store: TelemetryStore, motor_proxy: MotorProxy, stream_hz: float, stop_ev: threading.Event):
     period = 1.0 / max(1.0, min(30.0, stream_hz))
 
     class HudHttpHandler(BaseHTTPRequestHandler):
@@ -964,25 +1105,48 @@ def make_handler(store: TelemetryStore, stream_hz: float, stop_ev: threading.Eve
         def log_message(self, fmt, *args):
             pass  # keep terminal clean
 
-        def _cors(self):
+        def _cors(self, allow_post: bool = False):
             self.send_header('Access-Control-Allow-Origin', '*')
-            self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS' if allow_post else 'GET, OPTIONS')
             self.send_header('Access-Control-Allow-Headers', 'Content-Type')
 
         def do_OPTIONS(self):
             self.send_response(204)
-            self._cors()
+            self._cors(allow_post=False)
             self.send_header('Content-Length', '0')
             self.end_headers()
 
-        def _send_bytes(self, code: int, ctype: str, body: bytes, cache: str = 'no-store'):
+        def _send_bytes(self, code: int, ctype: str, body: bytes, cache: str = 'no-store', cors: bool = True):
             self.send_response(code)
-            self._cors()
+            if cors:
+                self._cors()
             self.send_header('Content-Type', ctype)
             self.send_header('Cache-Control', cache)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):
+            parsed = urlsplit(self.path)
+            if parsed.path != '/api/motor/action':
+                self._send_bytes(405, 'application/json', json.dumps({'error': 'Unsupported endpoint'}).encode(), cors=False)
+                return
+            origin = self.headers.get('Origin')
+            if ((origin and urlsplit(origin).netloc != self.headers.get('Host'))
+                    or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
+                self._send_bytes(403, 'application/json', json.dumps({'error': 'Same-origin requests required'}).encode(), cors=False)
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 4096 or self.headers.get_content_type() != 'application/json':
+                    raise ValueError('Expected a JSON body of at most 4096 bytes')
+                raw = self.rfile.read(length)
+                json.loads(raw.decode('utf-8'))
+            except (ValueError, TypeError, UnicodeError) as error:
+                self._send_bytes(400, 'application/json', json.dumps({'error': str(error)}).encode(), cors=False)
+                return
+            code, body = motor_proxy.forward_action(raw)
+            self._send_bytes(code, 'application/json', body, cors=False)
 
         def do_GET(self):
             parsed = urlsplit(self.path)
@@ -997,12 +1161,21 @@ def make_handler(store: TelemetryStore, stream_hz: float, stop_ev: threading.Eve
                 return
 
             if path == '/api/health':
-                body = json.dumps({'ok': True, 'source': store.source, 'uptime_s': round(time.monotonic() - store.t_start, 1)}).encode()
+                body = json.dumps({
+                    'ok': True, 'source': store.source,
+                    'uptime_s': round(time.monotonic() - store.t_start, 1),
+                    'motor_actions_enabled': motor_proxy.enable_actions,
+                }).encode()
                 self._send_bytes(200, 'application/json', body)
                 return
 
             if path == '/api/state':
                 body = json.dumps(store.snapshot(), separators=(',', ':')).encode()
+                self._send_bytes(200, 'application/json', body)
+                return
+
+            if path == '/api/motor/status':
+                body = json.dumps(motor_proxy.get_status(), separators=(',', ':')).encode()
                 self._send_bytes(200, 'application/json', body)
                 return
 
@@ -1097,6 +1270,9 @@ def main():
     ap.add_argument('--hz', type=float, default=15.0, help='SSE telemetry push rate Hz (default 15)')
     ap.add_argument('--jpeg-quality', type=int, default=75, help='Camera JPEG quality 30..95')
     ap.add_argument('--sim-time', action='store_true', help='Use /clock sim time in ROS 2 node')
+    ap.add_argument('--motor-url', default='auto', help='Local motor_web_node URL or "auto" (probes 8081/8091/8080)')
+    ap.add_argument('--enable-motor-actions', action='store_true',
+                    help='Opt-in: forward same-origin POST /api/motor/action to local motor_web_node')
     ap.add_argument('--replay', default='', help='Optional recorded capture dir to replay without ROS 2')
     ap.add_argument('--start-s', type=float, default=0.0, help='Replay start timestamp (s)')
     ap.add_argument('--speed', type=float, default=1.0, help='Replay speed multiplier')
@@ -1105,6 +1281,7 @@ def main():
     stop_ev = threading.Event()
     source = 'replay' if args.replay else 'ros2'
     store = TelemetryStore(source=source, jpeg_quality=args.jpeg_quality)
+    motor_proxy = MotorProxy(store, motor_url=args.motor_url, enable_actions=args.enable_motor_actions)
 
     if args.replay:
         feeder = threading.Thread(
@@ -1120,7 +1297,7 @@ def main():
         )
     feeder.start()
 
-    server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, args.hz, stop_ev))
+    server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, motor_proxy, args.hz, stop_ev))
     server.daemon_threads = True
 
     def _handle_sig(_sig, _frame):
