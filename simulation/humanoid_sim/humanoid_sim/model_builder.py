@@ -62,8 +62,9 @@ class WorldOptions:
     foot_clearance_m: float = 0.0
     add_head: bool = True
     head_mass_kg: float = 0.05
-    head_range_rad: float = 1.0
-    head_servo_torque_nm: float = 2.5
+    # Matches STS3215 + D435 full_body URDF neck_yaw_joint mechanical range (±100 deg).
+    head_range_rad: float = 1.7453
+    head_servo_torque_nm: float = 1.9
     camera_fovy_deg: float = 42.5
     camera_resolution: tuple[int, int] = (640, 480)
     add_target: bool = True

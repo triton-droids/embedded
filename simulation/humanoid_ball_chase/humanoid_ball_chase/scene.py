@@ -40,8 +40,10 @@ def build_scene(spec, options):
     pitch_angle = math.radians(30.0)
     pitch = head.add_body(name='d435_pitch', pos=[-0.02, 0, 0.088],
                          quat=[math.cos(pitch_angle/2), -math.sin(pitch_angle/2), 0, 0])
+    # Neutral mount starts 30 deg downward (0.5236 rad). Range [-60 deg, +45 deg] around neutral
+    # gives 30 deg up to 75 deg down total pitch, matching the STS3215 URDF neck_pitch_joint (±75 deg).
     pitch.add_joint(name='head_pitch_joint', type=mujoco.mjtJoint.mjJNT_HINGE,
-                    axis=[-1,0,0], range=[-0.6,0.6], damping=0.05,
+                    axis=[-1,0,0], range=[-1.0472,0.7854], damping=0.05,
                     frictionloss=0.03, armature=0.001)
     spec.add_actuator(name='head_pitch_servo', target='head_pitch_joint',
                       trntype=mujoco.mjtTrn.mjTRN_JOINT,

@@ -36,13 +36,17 @@ from .motor_model import MotorBank, speed_torque_range
 
 @dataclass
 class HeadServoConfig:
-    """Hobby-servo model: rate-limited setpoint tracked by a stiff PD loop."""
+    """Hobby-servo model: rate-limited setpoint tracked by a stiff PD loop.
+
+    Defaults match the STS3215 + D435 pan-tilt head in humanoid_full_body_description
+    (neck_yaw_joint: ±100 deg = ±1.7453 rad, rated speed 4.7 rad/s).
+    """
 
     kp: float = 20.0
     kd: float = 0.3
-    max_speed_rad_s: float = 6.0
-    min_angle_rad: float = -1.0
-    max_angle_rad: float = 1.0
+    max_speed_rad_s: float = 4.7
+    min_angle_rad: float = -1.7453
+    max_angle_rad: float = 1.7453
 
 
 @dataclass
@@ -324,14 +328,21 @@ class SimWorld:
             self.model.actuator_biasprm[act, 1:3] = 0.0
             return
         error = self._pitch_target - self._pitch_ref
-        self._pitch_ref += math.copysign(min(abs(error), 0.8*dt), error)
+        max_speed = self.head.max_speed_rad_s if self.head is not None else 4.7
+        self._pitch_ref += math.copysign(min(abs(error), max_speed * dt), error)
         self.data.ctrl[act] = 20.0*self._pitch_ref
         self.model.actuator_biasprm[act, 1:3] = [-20.0,-0.3]
 
     def set_pitch_target(self, angle: float | None) -> None:
         with self.lock:
             if self._pitch_joint >= 0:
-                self._pitch_target = None if angle is None else float(np.clip(angle,-0.6,0.6))
+                if angle is None:
+                    self._pitch_target = None
+                else:
+                    lo, hi = self.model.jnt_range[self._pitch_joint]
+                    if lo >= hi:
+                        lo, hi = -1.0472, 0.7854
+                    self._pitch_target = float(np.clip(angle, lo, hi))
 
     def _move_target(self) -> None:
         motion = self.target_motion

@@ -233,3 +233,50 @@ def test_shooting_plan_uses_gravity_aligned_frame(node):
     node._lookup_transform = Mock(return_value=(np.eye(3),np.zeros(3)))
     node._world_command(None,1.)
     node._lookup_transform.assert_called_once_with('base_footprint',node.odom_frame,None,'odom_tf')
+
+
+def test_world_hit_inflates_covariance_under_imu_ego_motion(wm_node):
+    from sensor_msgs.msg import Imu
+
+    n = wm_node
+    captured = []
+    orig_step = n._tracker.step
+
+    def spy_step(t, meas):
+        captured.append(meas)
+        return orig_step(t, meas)
+
+    n._tracker.step = spy_step
+    n._process_frame(*frame(n))
+    still_cov = captured[-1][0].R.copy()
+
+    imu = Imu()
+    imu.angular_velocity.z = 2.0
+    n._on_imu(imu)
+    n._process_frame(*frame(n))
+    spin_cov = captured[-1][0].R.copy()
+
+    assert spin_cov[0, 0] > still_cov[0, 0] * 1.5
+    assert spin_cov[1, 1] > still_cov[1, 1] * 1.5
+
+
+def test_world_miss_leads_head_target_along_ball_velocity(wm_node):
+    n = wm_node
+    n._head_publisher = Mock()
+    for _ in range(2):
+        n._process_frame(*frame(n))
+    # Inject lateral (+y in odom = left of camera, -x in optical) ball velocity and force a miss.
+    n._tracker.kf.x[2:] = [0.0, 2.0]
+    color, depth, info = frame(n)
+    color.data = bytes(len(color.data))  # no ball -> miss
+    n._head_lead_s = 0.0
+    n._process_frame(color, depth, info)
+    u_zero_lead = n._head_publisher.publish.call_args.args[0].point.x
+
+    n._head_lead_s = 0.25
+    color2, depth2, info2 = frame(n)
+    color2.data = bytes(len(color2.data))
+    n._process_frame(color2, depth2, info2)
+    u_with_lead = n._head_publisher.publish.call_args.args[0].point.x
+    # Moving left (+y_odom -> -x_optical) shifts predicted pixel further left (smaller u).
+    assert u_with_lead < u_zero_lead - 5.0

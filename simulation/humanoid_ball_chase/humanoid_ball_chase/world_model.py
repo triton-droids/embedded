@@ -53,21 +53,59 @@ def ball_center(point_optical, radius: float) -> np.ndarray:
     return p if n <= 1e-9 else p * (1.0 + radius / n)
 
 
-def measurement(point_odom, distance: float, score: float, sigma0: float, sigma_per_m: float) -> Measurement:
-    """Isotropic floor-plane measurement; noise grows with range."""
-    sigma = sigma0 + sigma_per_m * max(distance, 0.0)
-    return Measurement(np.asarray(point_odom, float)[:2].copy(), np.eye(2) * sigma**2, float(score))
+def measurement(
+    point_odom,
+    distance: float,
+    score: float,
+    sigma0: float,
+    sigma_per_m: float,
+    *,
+    bearing_odom=None,
+    sigma_per_m2: float = 0.0,
+    angular_speed_rad_s: float = 0.0,
+    sigma_per_rad_s: float = 0.0,
+    partial: bool = False,
+    partial_sigma_scale: float = 1.0,
+) -> Measurement:
+    """Floor-plane measurement with range, ego-motion, and partial-view uncertainty.
+
+    When ``bearing_odom`` and ``sigma_per_m2`` are provided, radial (depth) variance
+    grows quadratically with range while lateral variance stays linear, producing an
+    anisotropic 2x2 covariance aligned to the camera-to-ball ray.  With all optional
+    arguments at their defaults this reduces to the original isotropic model.
+    """
+    d = max(float(distance), 0.0)
+    omega = abs(float(angular_speed_rad_s)) if math.isfinite(angular_speed_rad_s) else 0.0
+    motion_sigma = max(float(sigma_per_rad_s), 0.0) * omega
+    sigma_t = max(float(sigma0) + float(sigma_per_m) * d + motion_sigma, 1e-4)
+    sigma_r = max(sigma_t + max(float(sigma_per_m2), 0.0) * d * d, sigma_t)
+    if partial and partial_sigma_scale > 1.0:
+        scale = float(partial_sigma_scale)
+        sigma_t *= scale
+        sigma_r *= scale
+
+    cov = np.eye(2, dtype=float) * (sigma_t * sigma_t)
+    if bearing_odom is not None and not math.isclose(sigma_r, sigma_t):
+        b = np.asarray(bearing_odom, dtype=float)[:2]
+        norm = float(np.linalg.norm(b)) if b.size == 2 and np.isfinite(b).all() else 0.0
+        if norm > 1e-6:
+            ur = b / norm
+            ut = np.array([-ur[1], ur[0]], dtype=float)
+            cov = (sigma_r * sigma_r) * np.outer(ur, ur) + (sigma_t * sigma_t) * np.outer(ut, ut)
+    return Measurement(np.asarray(point_odom, float)[:2].copy(), cov, float(score))
 
 
 @dataclass(frozen=True)
 class PlanConfig:
-    # A moving ball is chased slightly ahead: where the motion model puts it lead_s from now.
-    # Short on purpose: a far target (e.g. the rest point v / friction) turns the robot away from a
+    # A moving ball is chased slightly ahead: where the motion model puts it lead_s from now,
+    # or at the analytical intercept horizon when robot pose and speed are supplied.
+    # Capped on purpose: a far target (e.g. the rest point v / friction) turns the robot away from a
     # ball that does not roll freely (a dribbled ball, low turf friction) and loses it from view.
     lead_s: float = 1.0
     lead_speed: float = 0.15       # m/s: slower balls (or velocity noise) get no lead
     lead_vel_std: float = 0.25     # m/s; steady state at 6 Hz with the quiet model is ~0.16
     max_lead_m: float = 1.0
+    intercept_max_s: float = 2.0   # s: upper bound for analytical moving-ball intercept horizon
     coast_speed_scale: float = 0.5
     coast_turn_only_std: float = 0.5  # m: coasting σ above this → turn toward it, do not walk
     # peek() between frames always reports COASTING; a detection this recent (frame period plus
@@ -97,7 +135,79 @@ def lead_offset(velocity, friction: float, horizon: float, limit: float) -> np.n
     return offset * (limit / n) if n > limit else offset
 
 
-def plan(out, friction: float, cfg: PlanConfig = PlanConfig(), now: Optional[float] = None) -> ChasePlan:
+def rest_point(ball_xy, velocity, friction: float, max_dist: float = math.inf) -> np.ndarray:
+    """Analytical rolling rest point p0 + v / c under exponential turf decay, optionally capped."""
+    p0 = np.asarray(ball_xy, dtype=float)[:2]
+    v = np.asarray(velocity, dtype=float)[:2]
+    if friction <= 1e-9:
+        n = float(np.linalg.norm(v))
+        if n <= 1e-9 or not math.isfinite(max_dist):
+            return p0.copy()
+        return p0 + v * (max_dist / n)
+    offset = v / friction
+    n = float(np.linalg.norm(offset))
+    if math.isfinite(max_dist) and n > max_dist:
+        offset = offset * (max_dist / n)
+    return p0 + offset
+
+
+def intercept_horizon(
+    robot_xy,
+    ball_xy,
+    ball_vel,
+    friction: float,
+    robot_speed: float,
+    *,
+    max_t: float = 2.0,
+) -> float:
+    """Earliest intercept time t in [0, max_t] solving ||p_b(t) - p_r|| <= robot_speed * t.
+
+    Uses the exact exponential rolling decay p_b(t) = p0 + v * (1 - e^{-c t}) / c.
+    Returns 0 if already at the ball, or ``max_t`` when the ball cannot be caught within ``max_t``.
+    """
+    if max_t <= 0.0 or robot_speed <= 1e-6:
+        return 0.0
+    pr = np.asarray(robot_xy, dtype=float)[:2]
+    p0 = np.asarray(ball_xy, dtype=float)[:2]
+    v0 = np.asarray(ball_vel, dtype=float)[:2]
+    if not (np.isfinite(pr).all() and np.isfinite(p0).all() and np.isfinite(v0).all()):
+        return 0.0
+
+    def gap(t: float) -> float:
+        g = (1.0 - math.exp(-friction * t)) / friction if friction > 1e-9 else t
+        pb = p0 + v0 * g
+        return float(np.linalg.norm(pb - pr)) - robot_speed * t
+
+    if gap(0.0) <= 1e-6:
+        return 0.0
+
+    # Coarse bracket to catch the earliest crossing even if the ball briefly moves away.
+    steps = 16
+    prev_t = 0.0
+    for k in range(1, steps + 1):
+        curr_t = max_t * k / steps
+        if gap(curr_t) <= 0.0:
+            lo, hi = prev_t, curr_t
+            for _ in range(16):
+                mid = 0.5 * (lo + hi)
+                if gap(mid) <= 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+            return hi
+        prev_t = curr_t
+    return max_t
+
+
+def plan(
+    out,
+    friction: float,
+    cfg: PlanConfig = PlanConfig(),
+    now: Optional[float] = None,
+    *,
+    robot_xy=None,
+    robot_speed: Optional[float] = None,
+) -> ChasePlan:
     """What to chase for one tracker output (``TrackOutput`` or None) predicted to ``now``."""
     if out is None or out.status not in (TRACKING, COASTING):
         return NONE
@@ -110,7 +220,14 @@ def plan(out, friction: float, cfg: PlanConfig = PlanConfig(), now: Optional[flo
     point = x[:2].copy()
     lead = cfg.lead_s > 0.0 and speed > cfg.lead_speed and vel_std < cfg.lead_vel_std
     if lead:
-        point = point + lead_offset(x[2:], friction, cfg.lead_s, cfg.max_lead_m)
+        horizon = cfg.lead_s
+        if (robot_xy is not None and robot_speed is not None
+                and math.isfinite(robot_speed) and robot_speed > 1e-6
+                and cfg.intercept_max_s > 0.0):
+            horizon = intercept_horizon(
+                robot_xy, x[:2], x[2:], friction, float(robot_speed),
+                max_t=cfg.intercept_max_s)
+        point = point + lead_offset(x[2:], friction, horizon, cfg.max_lead_m)
     fresh = out.status == TRACKING or (now is not None and now - out.last_seen <= cfg.fresh_s)
     if fresh:
         return ChasePlan('tracking', point, 1.0, lead, pos_std, speed)

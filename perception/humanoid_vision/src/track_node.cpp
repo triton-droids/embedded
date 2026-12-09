@@ -17,6 +17,7 @@
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/float32.hpp>
 
 namespace humanoid_vision {
@@ -55,19 +56,37 @@ public:
         "camera_info_topic", "/camera/camera/color/camera_info");
     const std::string command_topic = declare_parameter<std::string>(
         "command_topic", "/head/servo_target_rad");
+    allow_off_image_ = declare_parameter<bool>("allow_off_image", false);
+    const std::string imu_topic = declare_parameter<std::string>(
+        "imu_topic", "/imu/data_raw");
+    vor_gain_ = declare_parameter<double>("vor_gain", 0.0);
+    vor_axis_ = declare_parameter<std::string>(
+        "vor_axis", axis_ == "yaw" ? "z" : "x");
+    vor_sign_ = declare_parameter<double>(
+        "vor_sign", axis_ == "yaw" ? -1.0 : 1.0);
+    imu_timeout_ = declare_parameter<double>("imu_timeout_s", 0.15);
+    const std::string yaw_angle_topic = declare_parameter<std::string>(
+        "yaw_angle_topic", "");
+    yaw_timeout_ = declare_parameter<double>("yaw_timeout_s", 0.5);
 
-    // Reject configurations outside the firmware's current [-1, 1] rad mapping.
+    // Reject configurations outside the STS3215 pan-tilt mechanical envelope (±100 deg = ±1.7453 rad).
+    // Legacy DS3225 MCU firmware users should keep min_angle_rad/max_angle_rad within [-1.0, 1.0].
+    constexpr double kMaxMechAngleRad = 1.7454;
     for (double v : {direction_, kp_, deadband_, min_angle_, max_angle_, angle_,
-                     max_speed_, max_acceleration_, timeout_, rate}) {
+                     max_speed_, max_acceleration_, timeout_, rate,
+                     vor_gain_, vor_sign_, imu_timeout_, yaw_timeout_}) {
       if (!std::isfinite(v)) throw std::invalid_argument("Non-finite track parameter");
     }
     if ((axis_ != "yaw" && axis_ != "pitch") ||
         (direction_ != -1.0 && direction_ != 1.0) || kp_ < 0.0 ||
-        deadband_ < 0.0 || min_angle_ >= max_angle_ || min_angle_ < -1.0 ||
-        max_angle_ > 1.0 || angle_ < min_angle_ || angle_ > max_angle_ ||
+        deadband_ < 0.0 || min_angle_ >= max_angle_ || min_angle_ < -kMaxMechAngleRad ||
+        max_angle_ > kMaxMechAngleRad || angle_ < min_angle_ || angle_ > max_angle_ ||
         max_speed_ <= 0.0 || max_acceleration_ <= 0.0 || timeout_ <= 0.0 ||
-        rate < 10.0 || rate > 200.0) {
-      throw std::invalid_argument("Invalid track parameters; MCU angle range is [-1, 1] rad");
+        rate < 10.0 || rate > 200.0 || vor_gain_ < 0.0 || vor_gain_ > 1.5 ||
+        (vor_axis_ != "x" && vor_axis_ != "y" && vor_axis_ != "z") ||
+        (vor_sign_ != -1.0 && vor_sign_ != 1.0) || imu_timeout_ <= 0.0 ||
+        yaw_timeout_ <= 0.0) {
+      throw std::invalid_argument("Invalid track parameters; angle range must stay within [-1.7453, 1.7453] rad");
     }
 
     // Keep only the newest absolute target; queued historical commands add lag.
@@ -83,15 +102,32 @@ public:
         [this](geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
           receive_target(*msg);
         });
-    last_tick_ = received_at_ = now();
+    if (vor_gain_ > 0.0) {
+      imu_subscription_ = create_subscription<sensor_msgs::msg::Imu>(
+          imu_topic, rclcpp::SensorDataQoS().keep_last(2),
+          [this](sensor_msgs::msg::Imu::ConstSharedPtr msg) {
+            receive_imu(*msg);
+          });
+      if (axis_ == "pitch" && !yaw_angle_topic.empty()) {
+        yaw_subscription_ = create_subscription<std_msgs::msg::Float32>(
+            yaw_angle_topic, rclcpp::QoS(2).best_effort().durability_volatile(),
+            [this](std_msgs::msg::Float32::ConstSharedPtr msg) {
+              receive_yaw(*msg);
+            });
+      }
+    }
+    last_tick_ = received_at_ = imu_received_at_ = yaw_received_at_ = now();
     // Node clock: host time normally, simulated time with use_sim_time (a slowed
     // simulation must not see the head move at host-time speed).
     timer_ = rclcpp::create_timer(this, get_clock(),
         rclcpp::Duration::from_seconds(1.0 / rate), [this]() { control_tick(); });
     RCLCPP_INFO(get_logger(),
-        "Single-axis %s tracker -> %s; direction=%+.0f (verify on hardware). "
-        "No depth required; no commands until fresh target + CameraInfo.",
-        axis_.c_str(), command_topic.c_str(), direction_);
+        "Single-axis %s tracker -> %s; direction=%+.0f, allow_off_image=%s, "
+        "vor_gain=%.2f (axis=%s, sign=%+.0f, imu=%s). No depth required; "
+        "no commands until fresh target + CameraInfo.",
+        axis_.c_str(), command_topic.c_str(), direction_,
+        allow_off_image_ ? "true" : "false", vor_gain_, vor_axis_.c_str(),
+        vor_sign_, imu_topic.c_str());
   }
 
 private:
@@ -113,6 +149,36 @@ private:
     speed_ = 0.0;
   }
 
+  /** @brief Cache latest body angular rate vector for VOR stabilization. */
+  void receive_imu(const sensor_msgs::msg::Imu &msg) {
+    const double wx = msg.angular_velocity.x;
+    const double wy = msg.angular_velocity.y;
+    const double wz = msg.angular_velocity.z;
+    if (!std::isfinite(wx) || !std::isfinite(wy) || !std::isfinite(wz)) {
+      imu_valid_ = false;
+      imu_wx_ = imu_wy_ = imu_wz_ = 0.0;
+      return;
+    }
+    imu_wx_ = wx;
+    imu_wy_ = wy;
+    imu_wz_ = wz;
+    imu_received_at_ = now();
+    imu_valid_ = true;
+  }
+
+  /** @brief Cache latest head yaw angle (rad) to project body gyro onto the yawed pitch axis. */
+  void receive_yaw(const std_msgs::msg::Float32 &msg) {
+    const double yaw = static_cast<double>(msg.data);
+    if (!std::isfinite(yaw)) {
+      yaw_valid_ = false;
+      yaw_angle_ = 0.0;
+      return;
+    }
+    yaw_angle_ = yaw;
+    yaw_received_at_ = now();
+    yaw_valid_ = true;
+  }
+
   /** @brief Validate a pixel-center observation and update the held angular error.
    * @param msg x/y are color-image pixels; z is unused. Header identifies the
    * optical frame and preserves image acquisition time. Invalid input disables
@@ -130,8 +196,13 @@ private:
     }
     const auto &info = *camera_info_;
     if (info.width == 0 || info.height == 0 || !std::isfinite(msg.point.x) ||
-        !std::isfinite(msg.point.y) || msg.point.x < 0.0 || msg.point.y < 0.0 ||
-        msg.point.x >= info.width || msg.point.y >= info.height) {
+        !std::isfinite(msg.point.y)) {
+      invalidate();
+      return;
+    }
+    if (!allow_off_image_ &&
+        (msg.point.x < 0.0 || msg.point.y < 0.0 ||
+         msg.point.x >= info.width || msg.point.y >= info.height)) {
       invalidate();
       return;
     }
@@ -156,8 +227,8 @@ private:
 
   /** @brief Integrate one bounded-velocity command or stop on expired input.
    * Reuses the latest validated error between camera frames (zero-order hold).
-   * The deadband requests zero velocity; acceleration limiting decelerates the
-   * joint command rather than resetting its position to the nominal center.
+   * The deadband requests zero visual velocity while optional IMU VOR feedforward
+   * continues to counter body rotation; acceleration limiting decelerates smoothly.
    */
   void control_tick() {
     if (publish_fault_) return;
@@ -175,8 +246,38 @@ private:
     }
     if (!tracking_) RCLCPP_INFO(get_logger(), "Tracking target (%s)", axis_.c_str());
     tracking_ = true;
+    double vor_speed = 0.0;
+    if (vor_gain_ > 0.0 && imu_valid_) {
+      const double imu_age = (current - imu_received_at_).seconds();
+      if (imu_age >= -0.05 && imu_age <= imu_timeout_) {
+        double projected_rate = 0.0;
+        if (axis_ == "pitch" && vor_axis_ == "x") {
+          double psi = 0.0;
+          if (yaw_valid_) {
+            const double yaw_age = (current - yaw_received_at_).seconds();
+            if (yaw_age >= -0.05 && yaw_age <= yaw_timeout_) {
+              psi = yaw_angle_;
+            } else {
+              yaw_valid_ = false;
+              yaw_angle_ = 0.0;
+            }
+          }
+          // Pitch joint axis in body frame is R_z(psi) * [-1, 0, 0]^T = [-cos(psi), -sin(psi), 0]^T,
+          // so countering body rotation along the yawed pitch axis uses wx*cos(psi) + wy*sin(psi).
+          projected_rate = imu_wx_ * std::cos(psi) + imu_wy_ * std::sin(psi);
+        } else {
+          projected_rate = vor_axis_ == "x" ? imu_wx_ :
+                           vor_axis_ == "y" ? imu_wy_ :
+                                              imu_wz_;
+        }
+        vor_speed = vor_gain_ * vor_sign_ * projected_rate;
+      } else {
+        imu_valid_ = false;
+        imu_wx_ = imu_wy_ = imu_wz_ = 0.0;
+      }
+    }
     // direction_ represents the measured camera-to-servo sign; kp_ has units 1/s.
-    const double wanted_speed = std::clamp(direction_ * kp_ * error_,
+    const double wanted_speed = std::clamp(direction_ * kp_ * error_ + vor_speed,
                                             -max_speed_, max_speed_);
     const double step = max_acceleration_ * dt;
     speed_ += std::clamp(wanted_speed - speed_, -step, step);
@@ -199,17 +300,23 @@ private:
   }
 
   // Configuration and dynamic state: radians, seconds, rad/s, and rad/s^2.
-  std::string axis_;
+  std::string axis_, vor_axis_;
   double direction_, kp_, deadband_, min_angle_, max_angle_, angle_;
   double max_speed_, max_acceleration_, timeout_;
+  double vor_gain_, vor_sign_, imu_timeout_, yaw_timeout_;
+  bool allow_off_image_ = false;
   double error_ = 0.0, speed_ = 0.0;
+  double imu_wx_ = 0.0, imu_wy_ = 0.0, imu_wz_ = 0.0, yaw_angle_ = 0.0;
   bool target_valid_ = false, tracking_ = false, publish_fault_ = false;
-  rclcpp::Time last_tick_, received_at_;
+  bool imu_valid_ = false, yaw_valid_ = false;
+  rclcpp::Time last_tick_, received_at_, imu_received_at_, yaw_received_at_;
   builtin_interfaces::msg::Time target_stamp_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr command_publisher_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr target_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_subscription_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_subscription_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr yaw_subscription_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 

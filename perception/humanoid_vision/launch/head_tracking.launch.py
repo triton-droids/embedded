@@ -115,9 +115,16 @@ def setup(context):
         parameters = {name: float(value(name)) for name in (
             'direction', 'kp', 'deadband_px', 'min_angle_rad', 'max_angle_rad',
             'initial_angle_rad', 'max_speed_rad_s', 'max_accel_rad_s2',
-            'target_timeout_s', 'control_rate_hz')}
+            'target_timeout_s', 'control_rate_hz', 'vor_gain', 'imu_timeout_s',
+            'yaw_timeout_s')}
+        parameters['allow_off_image'] = boolean('allow_off_image')
         parameters.update({name: value(name) for name in (
-            'axis', 'camera_info_topic', 'target_topic', 'command_topic')})
+            'axis', 'camera_info_topic', 'target_topic', 'command_topic',
+            'imu_topic', 'yaw_angle_topic')})
+        if value('vor_axis'):
+            parameters['vor_axis'] = value('vor_axis')
+        if value('vor_sign'):
+            parameters['vor_sign'] = float(value('vor_sign'))
         actions.append(Node(
             package='humanoid_vision', executable='track_node',
             ros_arguments=['--log-level', value('log_level')],
@@ -166,6 +173,14 @@ def generate_launch_description():
         ('max_accel_rad_s2', '0.8', 'Maximum command acceleration'),
         ('target_timeout_s', '0.15', 'Detection freshness limit'),
         ('control_rate_hz', '50.0', 'MCU command refresh rate'),
+        ('allow_off_image', 'false', 'Accept off-image predicted pixels (e.g. world-model coasting)'),
+        ('imu_topic', '/imu/data_raw', 'Body IMU topic for optional VOR stabilization feedforward'),
+        ('vor_gain', '0.0', 'IMU angular-rate VOR feedforward gain (0.0 disables VOR)'),
+        ('vor_axis', '', 'IMU gyro axis for VOR (x/y/z; empty picks z for yaw, x for pitch)'),
+        ('vor_sign', '', 'VOR sign (-1.0 or 1.0; empty picks -1.0 for yaw, 1.0 for pitch)'),
+        ('imu_timeout_s', '0.15', 'IMU sample freshness limit for VOR feedforward'),
+        ('yaw_angle_topic', '', 'Optional Float32 head yaw topic for pitch VOR cos/sin projection'),
+        ('yaw_timeout_s', '0.5', 'Head yaw freshness limit before pitch VOR falls back to yaw=0'),
     ]
     return LaunchDescription([
         DeclareLaunchArgument(name, default_value=default, description=description)

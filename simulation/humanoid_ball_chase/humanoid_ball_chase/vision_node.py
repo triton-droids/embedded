@@ -36,7 +36,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, Image, JointState
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformListener
 
@@ -133,10 +133,16 @@ class BallChaseVision(Node):
         self.declare_parameter('ball_radius', 0.10)
         self.declare_parameter('measurement_sigma_m', 0.03)
         self.declare_parameter('measurement_sigma_per_m', 0.01)
+        self.declare_parameter('measurement_sigma_per_m2', 0.008)
+        self.declare_parameter('measurement_sigma_per_rad_s', 0.04)
+        self.declare_parameter('partial_sigma_scale', 2.0)
+        self.declare_parameter('imu_topic', '/imu/data_raw')
+        self.declare_parameter('head_lead_time_s', 0.15)
         self.declare_parameter('coast_speed_scale', world_model.PlanConfig.coast_speed_scale)
         self.declare_parameter('coast_turn_only_std_m', world_model.PlanConfig.coast_turn_only_std)
         self.declare_parameter('lead_time_s', world_model.PlanConfig.lead_s)
         self.declare_parameter('lead_speed', world_model.PlanConfig.lead_speed)
+        self.declare_parameter('intercept_max_s', world_model.PlanConfig.intercept_max_s)
         # Kick (world model only): near a still ball line a foot up, stand, request /walk/kick.
         self.declare_parameter('kick', False)
         self.declare_parameter('shoot', False)
@@ -152,9 +158,15 @@ class BallChaseVision(Node):
         self.ball_radius = float(self.get_parameter('ball_radius').value)
         self._sigma0 = float(self.get_parameter('measurement_sigma_m').value)
         self._sigma_per_m = float(self.get_parameter('measurement_sigma_per_m').value)
+        self._sigma_per_m2 = float(self.get_parameter('measurement_sigma_per_m2').value)
+        self._sigma_per_rad_s = float(self.get_parameter('measurement_sigma_per_rad_s').value)
+        self._partial_sigma_scale = float(self.get_parameter('partial_sigma_scale').value)
+        self._head_lead_s = max(0.0, float(self.get_parameter('head_lead_time_s').value))
+        self._imu_topic = str(self.get_parameter('imu_topic').value).strip()
         self._plan_cfg = world_model.PlanConfig(
             lead_s=float(self.get_parameter('lead_time_s').value),
             lead_speed=float(self.get_parameter('lead_speed').value),
+            intercept_max_s=float(self.get_parameter('intercept_max_s').value),
             coast_speed_scale=float(self.get_parameter('coast_speed_scale').value),
             coast_turn_only_std=float(self.get_parameter('coast_turn_only_std_m').value))
         self._friction = tracker_cfg.friction
@@ -271,6 +283,12 @@ class BallChaseVision(Node):
             PointStamped, self.HEAD_TARGET_TOPIC, point_qos)
         self._blind_until = 0.0
         self.create_subscription(Float32, self.BLIND_TOPIC, self._on_blind, 2)
+        self._imu_angular_speed = 0.0
+        self._imu_received_s = -math.inf
+        if self._imu_topic:
+            self.create_subscription(
+                Imu, self._imu_topic, self._on_imu,
+                QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
         self._status_publisher = self.create_publisher(
             String, self.STATUS_TOPIC, command_qos)
         if self.kick_enabled:
@@ -412,6 +430,25 @@ class BallChaseVision(Node):
             self._blind_until = self._clock_s() + seconds
             self.get_logger().warning(f"Debug: ignoring detections for {seconds:.1f} s")
 
+    def _on_imu(self, msg: Imu) -> None:
+        wx = float(msg.angular_velocity.x)
+        wy = float(msg.angular_velocity.y)
+        wz = float(msg.angular_velocity.z)
+        if not (math.isfinite(wx) and math.isfinite(wy) and math.isfinite(wz)):
+            return
+        speed = math.sqrt(wx * wx + wy * wy + wz * wz)
+        now_s = self._clock_s()
+        with self._lock:
+            self._imu_angular_speed = speed
+            self._imu_received_s = now_s
+
+    def _current_angular_speed(self) -> float:
+        now_s = self._clock_s()
+        with self._lock:
+            if now_s - self._imu_received_s <= 0.2:
+                return self._imu_angular_speed
+        return 0.0
+
     # ------------------------------------------------------------- world model
     def _world_hit(self, stamp_sec: float, frame_id: str, stamp,
                    center_optical, u: float, v: float) -> None:
@@ -420,12 +457,23 @@ class BallChaseVision(Node):
         center = np.asarray(center_optical, dtype=np.float64)
         point_odom = rotation @ center + position
         score = self._detector.last_confidence if self._detector is not None else 1.0
-        meas = world_model.measurement(point_odom, float(np.linalg.norm(center)), score or 1.0,
-                                       self._sigma0, self._sigma_per_m)
+        partial = bool(getattr(self._detector, 'last_partial', False)) if self._detector is not None else False
+        omega = self._current_angular_speed()
+        bearing_odom = point_odom[:2] - position[:2]
+        meas = world_model.measurement(
+            point_odom, float(np.linalg.norm(center)), score or 1.0,
+            self._sigma0, self._sigma_per_m,
+            bearing_odom=bearing_odom,
+            sigma_per_m2=self._sigma_per_m2,
+            angular_speed_rad_s=omega,
+            sigma_per_rad_s=self._sigma_per_rad_s,
+            partial=partial,
+            partial_sigma_scale=self._partial_sigma_scale,
+        )
         with self._lock:
             self._tracker.step(stamp_sec, [meas])
             if self.shoot_enabled:
-                sigma = self._sigma0 + self._sigma_per_m * float(np.linalg.norm(center))
+                sigma = math.sqrt(max(float(meas.R[0, 0]), float(meas.R[1, 1]), 0.0))
                 self._last_ball.observe(stamp_sec, point_odom[:2], sigma,
                                         1.0 if score is None else float(score))
         self._publish_head_target(stamp, frame_id, u, v)
@@ -434,7 +482,7 @@ class BallChaseVision(Node):
         """A good frame without the ball: let the tracker coast and aim the head at the prediction."""
         with self._lock:
             self._tracker.step(stamp_sec, [])
-            out = self._tracker.peek(stamp_sec)
+            out = self._tracker.peek(stamp_sec + self._head_lead_s)
             last_xy = (self._last_ball.point if self.shoot_enabled
                        and self._last_ball.usable(stamp_sec) else None)
         if last_xy is None and (out is None or out.status != COASTING):
@@ -577,6 +625,10 @@ class BallChaseVision(Node):
                 return decision.vx, decision.wz, chase, "kick"
             if chase.mode == "none":
                 return 0.0, 0.0, chase, "no_confirmed_ball"
+            robot_xy = -(rotation.T @ position)[:2]
+            chase = world_model.plan(
+                out, self._friction, self._plan_cfg, now_ros,
+                robot_xy=robot_xy, robot_speed=self.max_speed)
             point = rotation @ np.array([chase.point_odom[0], chase.point_odom[1], self.ball_radius]) + position
             vx, wz = self._chase_command(point, np.eye(3), np.zeros(3))
         except _FrameRejected as exc:

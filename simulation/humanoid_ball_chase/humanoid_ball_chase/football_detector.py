@@ -171,6 +171,7 @@ class FootballDetector:
             self.session=None   # metadata only; inference runs in TensorRT
         self.confidence=float(confidence)
         self.last_confidence=0.0
+        self.last_partial=False
 
     def _infer(self, tensor):
         if self.device == 'gpu':
@@ -179,6 +180,7 @@ class FootballDetector:
 
     def detect(self, rgb, depth_m, k):
         self.last_confidence=0.0
+        self.last_partial=False
         h,w=rgb.shape[:2]
         if depth_m.shape!=(h,w):return None
         scale=min(640/w,640/h)
@@ -201,11 +203,46 @@ class FootballDetector:
         if not np.isfinite(mat).all() or min(mat[0,0],mat[1,1])<=0:return None
         for idx in np.asarray(selected).reshape(-1):
             x,y,bw,bh=boxes[int(idx)]
-            point=point_from_box(x+bw/2,y+bh/2,bw,bh,depth_m,mat, getattr(self, "ball_radius_m", 0.0))
+            cu,cv=x+bw/2,y+bh/2
+            point=point_from_box(cu,cv,bw,bh,depth_m,mat, getattr(self, "ball_radius_m", 0.0))
             if point is None:continue
+            partial,_,_=box_truncation_info(cu,cv,bw,bh,w,h)
             self.last_confidence=float(conf[idx])
+            self.last_partial=bool(partial)
             return point
         return None
+
+
+def box_truncation_info(u, v, bw, bh, width, height, margin_px=4.0, aspect_tol=0.28):
+    """Detect border-truncated or occluded boxes and recover geometric center ray for single-edge clips.
+
+    Returns ``(is_partial, u_ray, v_ray)``.  When a circular ball is clipped on exactly one image
+    border (e.g. bottom edge near the feet), the unclipped orthogonal box span approximates its true
+    diameter and shifts the projection ray back toward the occluded center.
+    """
+    u, v, bw, bh = float(u), float(v), float(bw), float(bh)
+    u_ray, v_ray = u, v
+    if not np.isfinite([u, v, bw, bh]).all() or bw <= 0.0 or bh <= 0.0:
+        return True, u_ray, v_ray
+    left, right = u - 0.5 * bw, u + 0.5 * bw
+    top, bottom = v - 0.5 * bh, v + 0.5 * bh
+    touch_left = left <= margin_px
+    touch_right = right >= width - margin_px
+    touch_top = top <= margin_px
+    touch_bottom = bottom >= height - margin_px
+    aspect_bad = (min(bw, bh) / max(bw, bh)) < (1.0 - aspect_tol)
+    is_partial = touch_left or touch_right or touch_top or touch_bottom or aspect_bad
+
+    # Single-edge border clip: reconstruct true center along the clipped axis from the unclipped span.
+    if touch_bottom and not (touch_top or touch_left or touch_right) and bw > bh * 1.1:
+        v_ray = top + 0.5 * bw
+    elif touch_top and not (touch_bottom or touch_left or touch_right) and bw > bh * 1.1:
+        v_ray = bottom - 0.5 * bw
+    elif touch_left and not (touch_right or touch_top or touch_bottom) and bh > bw * 1.1:
+        u_ray = right - 0.5 * bh
+    elif touch_right and not (touch_left or touch_top or touch_bottom) and bh > bw * 1.1:
+        u_ray = left + 0.5 * bh
+    return is_partial, float(u_ray), float(v_ray)
 
 
 def point_from_box(u, v, bw, bh, depth_m, k, ball_radius_m=0.0):
@@ -234,4 +271,5 @@ def point_from_box(u, v, bw, bh, depth_m, k, ball_radius_m=0.0):
     if len(samples) < 5:
         return None
     z = float(np.median(samples))
-    return float(u), float(v), (u - mat[0, 2]) * z / mat[0, 0], (v - mat[1, 2]) * z / mat[1, 1], z
+    _, u_ray, v_ray = box_truncation_info(u, v, bw, bh, w, h)
+    return float(u), float(v), (u_ray - mat[0, 2]) * z / mat[0, 0], (v_ray - mat[1, 2]) * z / mat[1, 1], z

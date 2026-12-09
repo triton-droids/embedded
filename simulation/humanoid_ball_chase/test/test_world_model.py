@@ -110,3 +110,61 @@ def test_tracker_velocity_gives_a_lead_point_ahead_of_a_rolling_ball():
     chase = wm.plan(o, c, now=t)
     assert chase.lead
     assert chase.point_odom == pytest.approx(true_ahead, abs=0.1)
+
+
+def test_anisotropic_ego_motion_and_partial_measurement_covariance():
+    # Default call stays strictly isotropic for backward compatibility.
+    iso = wm.measurement([2.0, 0.0], 2.0, 0.9, 0.03, 0.01)
+    assert iso.R == pytest.approx(np.eye(2) * (0.05**2))
+
+    # Bearing at 45 deg: radial variance (along [1, 1]/sqrt(2)) exceeds lateral variance.
+    aniso = wm.measurement(
+        [2.0, 2.0], 2.0, 0.9, 0.03, 0.01,
+        bearing_odom=[1.0, 1.0], sigma_per_m2=0.02,
+    )
+    ur = np.array([1.0, 1.0]) / math.sqrt(2.0)
+    ut = np.array([-1.0, 1.0]) / math.sqrt(2.0)
+    var_r = float(ur @ aniso.R @ ur)
+    var_t = float(ut @ aniso.R @ ut)
+    assert var_r == pytest.approx((0.05 + 0.02 * 4.0) ** 2)
+    assert var_t == pytest.approx(0.05 ** 2)
+    assert var_r > var_t * 4.0
+
+    # Ego-motion angular speed and partial-view flags inflate uncertainty monotonically.
+    spinning = wm.measurement(
+        [2.0, 0.0], 2.0, 0.9, 0.03, 0.01,
+        angular_speed_rad_s=1.0, sigma_per_rad_s=0.05,
+    )
+    assert spinning.R[0, 0] == pytest.approx(0.10 ** 2)
+    clipped = wm.measurement(
+        [2.0, 0.0], 2.0, 0.9, 0.03, 0.01,
+        partial=True, partial_sigma_scale=2.0,
+    )
+    assert clipped.R[0, 0] == pytest.approx(0.10 ** 2)
+
+
+def test_intercept_horizon_and_plan_adapt_to_robot_pose_and_speed():
+    c = 0.4
+    # Ball rolling across from (0.6, 0.0) toward +y at 0.3 m/s; robot at origin moving at 0.4 m/s.
+    t_star = wm.intercept_horizon([0.0, 0.0], [0.6, 0.0], [0.0, 0.3], c, 0.4, max_t=3.0)
+    assert 0.5 < t_star < 3.0
+    pb = np.array([0.6, 0.0]) + np.array([0.0, 0.3]) * (1.0 - math.exp(-c * t_star)) / c
+    assert np.linalg.norm(pb) == pytest.approx(0.4 * t_star, abs=1e-3)
+
+    # Ball rolling toward the robot gives a shorter intercept horizon than rolling away.
+    t_toward = wm.intercept_horizon([0.0, 0.0], [1.0, 0.0], [-0.4, 0.0], c, 0.3, max_t=3.0)
+    t_away = wm.intercept_horizon([0.0, 0.0], [1.0, 0.0], [0.4, 0.0], c, 0.3, max_t=3.0)
+    assert t_toward < t_away
+
+    # Very close ball should not overshoot with a full 1.0 s fixed lead.
+    close_plan = wm.plan(
+        out(TRACKING, [0.20, 0.0, 0.0, 0.30]), c,
+        robot_xy=[0.0, 0.0], robot_speed=0.5,
+    )
+    fixed_plan = wm.plan(out(TRACKING, [0.20, 0.0, 0.0, 0.30]), c)
+    assert close_plan.lead
+    assert close_plan.point_odom[1] < fixed_plan.point_odom[1]
+
+    # Rest point helper matches v / c and respects max_dist cap.
+    assert wm.rest_point([1.0, 0.0], [0.8, 0.0], 0.4) == pytest.approx([3.0, 0.0])
+    assert wm.rest_point([1.0, 0.0], [0.8, 0.0], 0.4, max_dist=1.0) == pytest.approx([2.0, 0.0])
