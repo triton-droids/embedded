@@ -32,7 +32,9 @@ ROBOT_FORWARD = (
     'start_body_imu_agent', 'body_imu_agent_mode', 'body_imu_agent_image',
     'body_imu_serial_port', 'body_imu_baud',
     'start_detector', 'use_cuda', 'vision_target_timeout_s', 'head_target_topic',
-    'head_state_source', 'head_fallback_topic',
+    'head_state_source', 'head_fallback_topic', 'head_vor_gain',
+    'head_min_angle_rad', 'head_max_angle_rad',
+    'head_max_speed_rad_s', 'head_max_accel_rad_s2',
     'ros_domain_id', 'localhost_only', 'blas_threads')
 
 
@@ -240,6 +242,9 @@ def generate_launch_description():
         ('start_detector', 'false'),
         ('use_cuda', 'false'), ('head_target_topic', ''),
         ('head_state_source', 'command'), ('head_fallback_topic', ''),
+        ('head_vor_gain', '0.8'),
+        ('head_min_angle_rad', '-1.65'), ('head_max_angle_rad', '1.65'),
+        ('head_max_speed_rad_s', '1.2'), ('head_max_accel_rad_s2', '3.0'),
         ('localhost_only', '1'),
     ]
     perception_defaults = [
@@ -255,6 +260,9 @@ def generate_launch_description():
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
         ('vision_model_path', ''), ('world_model', 'true'), ('use_bt', 'true'),
         ('bt_web', 'false'), ('bt_web_port', '8082'), ('bt_head_search', 'true'),
+        ('head_pitch_vor_gain', '0.25'),
+        ('head_pitch_min_rad', '-1.00'), ('head_pitch_max_rad', '0.75'),
+        ('head_pitch_max_speed_rad_s', '0.6'), ('head_pitch_max_accel_rad_s2', '1.5'),
     ]
     paths = [
         ('motor_config_file', [FindPackageShare('motor_control_hybrid'), 'config', 'motors.yaml']),
@@ -274,6 +282,7 @@ def generate_launch_description():
     robot_args = {name: arg(name) for name in ROBOT_FORWARD}
     robot_args['head_target_topic'] = resolved_head_target
     robot_args['head_fallback_topic'] = resolved_head_fallback
+    robot_args['head_allow_off_image'] = arg('world_model')
     robot_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([
             FindPackageShare('humanoid_bringup'), 'launch', 'robot.launch.py'])),
@@ -342,8 +351,15 @@ def generate_launch_description():
              condition=IfCondition(arg('enable_pitch_tracking')), output='screen', parameters=[{
                  'axis': 'pitch', 'command_topic': '/head/tilt_target_rad',
                  'target_topic': head_target, 'direction': 1.0, 'initial_angle_rad': 0.0,
+                 'min_angle_rad': ParameterValue(arg('head_pitch_min_rad'), value_type=float),
+                 'max_angle_rad': ParameterValue(arg('head_pitch_max_rad'), value_type=float),
+                 'allow_off_image': ParameterValue(arg('world_model'), value_type=bool),
+                 'vor_gain': ParameterValue(arg('head_pitch_vor_gain'), value_type=float),
+                 'vor_axis': 'x', 'vor_sign': 1.0,
+                 'yaw_angle_topic': '/head/servo_target_rad',
                  'target_timeout_s': ParameterValue(arg('vision_target_timeout_s'), value_type=float),
-                 'max_speed_rad_s': 0.3, 'max_accel_rad_s2': 0.6,
+                 'max_speed_rad_s': ParameterValue(arg('head_pitch_max_speed_rad_s'), value_type=float),
+                 'max_accel_rad_s2': ParameterValue(arg('head_pitch_max_accel_rad_s2'), value_type=float),
              }]),
     ])
 

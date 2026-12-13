@@ -22,7 +22,7 @@ import time
 
 import numpy as np
 
-from .football_detector import point_from_box
+from .football_detector import box_truncation_info, point_from_box
 
 NETWORK_SIZE = 640
 
@@ -51,6 +51,7 @@ class IsaacDetectionSource:
         self.wait_s = float(wait_s)
         self.min_score = float(min_score)
         self.last_confidence = 0.0
+        self.last_partial = False
         self.reacquire_s = float(reacquire_s)
         self._clock = clock
         self._target = None      # Last target point (x, y, z), camera optical axes.
@@ -77,6 +78,7 @@ class IsaacDetectionSource:
     def detect(self, rgb, depth_m, k, stamp):
         """(u, v, x, y, z) of the best class_id detection in this frame, or None."""
         self.last_confidence = 0.0
+        self.last_partial = False
         h, w = rgb.shape[:2]
         if depth_m.shape != (h, w):
             return None
@@ -98,13 +100,15 @@ class IsaacDetectionSource:
         for score, (u, v, bw, bh) in candidates:
             point = point_from_box(u, v, bw, bh, depth_m, k, getattr(self, "ball_radius_m", 0.0))
             if point is not None:
-                points.append((score, point))
+                partial, _, _ = box_truncation_info(u, v, bw, bh, w, h)
+                points.append((score, point, bool(partial)))
         if not points:
             return None
         now = self._clock()
         locked = (self._target is not None and now - self._target_time <= self.reacquire_s)
         reference = self._target if locked else np.zeros(3)  # Else: nearest to the camera.
-        score, point = min(points, key=lambda p: float(np.linalg.norm(np.asarray(p[1][2:]) - reference)))
+        score, point, partial = min(points, key=lambda p: float(np.linalg.norm(np.asarray(p[1][2:]) - reference)))
         self._target, self._target_time = np.asarray(point[2:], dtype=float), now
         self.last_confidence = score
+        self.last_partial = partial
         return point

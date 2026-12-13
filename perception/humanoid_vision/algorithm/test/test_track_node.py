@@ -18,8 +18,163 @@ import rclpy
 from geometry_msgs.msg import PointStamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo
+from sensor_msgs.msg import CameraInfo, Imu
 from std_msgs.msg import Float32
+
+
+def verify_vor_and_off_image(node):
+    """Verify IMU VOR stabilization feedforward, IMU expiry fallback, and off-image aiming."""
+    import signal
+
+    cmd = [
+        'ros2', 'run', 'humanoid_vision', 'track_node', '--ros-args',
+        '-p', 'axis:=yaw',
+        '-p', 'target_topic:=/track_vor/center',
+        '-p', 'camera_info_topic:=/track_vor/info',
+        '-p', 'command_topic:=/track_vor/command',
+        '-p', 'imu_topic:=/track_vor/imu',
+        '-p', 'allow_off_image:=true',
+        '-p', 'vor_gain:=1.0',
+        '-p', 'imu_timeout_s:=0.15',
+        '-p', 'min_angle_rad:=-0.6', '-p', 'max_angle_rad:=0.6',
+        '-p', 'max_speed_rad_s:=0.8', '-p', 'max_accel_rad_s2:=4.0',
+    ]
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    centers = node.create_publisher(PointStamped, '/track_vor/center', qos_profile_sensor_data)
+    infos = node.create_publisher(CameraInfo, '/track_vor/info', qos_profile_sensor_data)
+    imus = node.create_publisher(Imu, '/track_vor/imu', qos_profile_sensor_data)
+    received = []
+    sub = node.create_subscription(Float32, '/track_vor/command',
+                                   lambda msg: received.append((time.monotonic(), msg.data)), 100)
+    info = CameraInfo()
+    info.header.frame_id = 'camera_color_optical_frame'
+    info.width, info.height = 640, 480
+    info.k = [500., 0., 320., 0., 500., 240., 0., 0., 1.]
+
+    def step(seconds, pixel, omega_z=None):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            stamp = node.get_clock().now().to_msg()
+            info.header.stamp = stamp
+            infos.publish(info)
+            point = PointStamped()
+            point.header.frame_id = info.header.frame_id
+            point.header.stamp = stamp
+            point.point.x, point.point.y = pixel
+            centers.publish(point)
+            if omega_z is not None:
+                imu = Imu()
+                imu.header.stamp = stamp
+                imu.angular_velocity.z = omega_z
+                imus.publish(imu)
+            rclpy.spin_once(node, timeout_sec=0.01)
+            time.sleep(0.01)
+
+    try:
+        deadline = time.monotonic() + 10
+        while centers.get_subscription_count() == 0 or imus.get_subscription_count() == 0:
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError('VOR tracker did not start')
+            rclpy.spin_once(node, timeout_sec=0.1)
+        # Centered target + body rotating left (+0.5 rad/s): VOR counters rightward (-angle).
+        step(0.6, (320., 240.), omega_z=0.5)
+        assert len(received) > 10, 'no VOR commands published'
+        after_vor = received[-1][1]
+        assert after_vor < -0.15, f'VOR failed to counter +z rotation (angle={after_vor:.3f})'
+        # Stop IMU -> after imu_timeout_s, head stops drifting while still holding centered target.
+        step(0.35, (320., 240.), omega_z=None)
+        held = received[-1][1]
+        step(0.3, (320., 240.), omega_z=None)
+        assert abs(received[-1][1] - held) < 1e-4, 'stale IMU kept driving VOR'
+        # Off-image left target (u = -200) must drive yaw positively (leftward).
+        step(0.6, (-200., 240.), omega_z=None)
+        assert received[-1][1] > held + 0.15, 'allow_off_image failed to drive toward off-image target'
+        print(f'PASS: VOR counter-rotation (angle={after_vor:.3f}), IMU timeout hold, '
+              f'and off-image coasting aiming (angle={received[-1][1]:.3f})')
+    finally:
+        os.killpg(proc.pid, signal.SIGINT)
+        proc.wait(timeout=10)
+        node.destroy_subscription(sub)
+        node.destroy_publisher(centers)
+        node.destroy_publisher(infos)
+        node.destroy_publisher(imus)
+
+
+def verify_pitch_vor_yaw_projection(node):
+    """Verify pitch VOR projects body gyro (wx, wy) onto the yawed pitch axis wx*cos(psi)+wy*sin(psi)."""
+    import signal
+
+    cmd = [
+        'ros2', 'run', 'humanoid_vision', 'track_node', '--ros-args',
+        '-p', 'axis:=pitch',
+        '-p', 'direction:=1.0',
+        '-p', 'target_topic:=/track_pvor/center',
+        '-p', 'camera_info_topic:=/track_pvor/info',
+        '-p', 'command_topic:=/track_pvor/command',
+        '-p', 'imu_topic:=/track_pvor/imu',
+        '-p', 'yaw_angle_topic:=/track_pvor/yaw',
+        '-p', 'vor_gain:=1.0',
+        '-p', 'min_angle_rad:=-1.0', '-p', 'max_angle_rad:=0.75',
+        '-p', 'max_speed_rad_s:=1.0', '-p', 'max_accel_rad_s2:=5.0',
+    ]
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    centers = node.create_publisher(PointStamped, '/track_pvor/center', qos_profile_sensor_data)
+    infos = node.create_publisher(CameraInfo, '/track_pvor/info', qos_profile_sensor_data)
+    imus = node.create_publisher(Imu, '/track_pvor/imu', qos_profile_sensor_data)
+    yaws = node.create_publisher(Float32, '/track_pvor/yaw', 2)
+    received = []
+    sub = node.create_subscription(Float32, '/track_pvor/command',
+                                   lambda msg: received.append((time.monotonic(), msg.data)), 100)
+    info = CameraInfo()
+    info.header.frame_id = 'camera_color_optical_frame'
+    info.width, info.height = 640, 480
+    info.k = [500., 0., 320., 0., 500., 240., 0., 0., 1.]
+
+    def step(seconds, wx, wy, yaw_rad):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            stamp = node.get_clock().now().to_msg()
+            info.header.stamp = stamp
+            infos.publish(info)
+            point = PointStamped()
+            point.header.frame_id = info.header.frame_id
+            point.header.stamp = stamp
+            point.point.x, point.point.y = 320., 240.
+            centers.publish(point)
+            yaws.publish(Float32(data=float(yaw_rad)))
+            imu = Imu()
+            imu.header.stamp = stamp
+            imu.angular_velocity.x = float(wx)
+            imu.angular_velocity.y = float(wy)
+            imus.publish(imu)
+            rclpy.spin_once(node, timeout_sec=0.01)
+            time.sleep(0.01)
+
+    try:
+        deadline = time.monotonic() + 10
+        while (centers.get_subscription_count() == 0 or infos.get_subscription_count() == 0
+               or imus.get_subscription_count() == 0 or yaws.get_subscription_count() == 0):
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError('Pitch VOR tracker did not start')
+            rclpy.spin_once(node, timeout_sec=0.1)
+        # At yaw = +pi/2 (looking left), pure body pitch wx=-0.5 should project to ~0 on camera pitch.
+        step(0.7, wx=-0.5, wy=0.0, yaw_rad=0.5 * math.pi)
+        assert len(received) > 10, f'too few pitch VOR commands published ({len(received)})'
+        at_90_wx = received[-1][1]
+        assert abs(at_90_wx) < 0.03, f'wx leaked into pitch at yaw=90deg (angle={at_90_wx:.3f})'
+        # At yaw = +pi/2, body roll left (wy=-0.5) pitches camera down -> VOR must pitch up (-angle).
+        step(0.6, wx=0.0, wy=-0.5, yaw_rad=0.5 * math.pi)
+        at_90_wy = received[-1][1]
+        assert at_90_wy < at_90_wx - 0.15, f'wy failed to counter-pitch at yaw=90deg (angle={at_90_wy:.3f})'
+        print(f'PASS: pitch VOR yaw projection at +90 deg (wx leak={at_90_wx:.4f}, wy counter={at_90_wy:.3f})')
+    finally:
+        os.killpg(proc.pid, signal.SIGINT)
+        proc.wait(timeout=10)
+        node.destroy_subscription(sub)
+        node.destroy_publisher(centers)
+        node.destroy_publisher(infos)
+        node.destroy_publisher(imus)
+        node.destroy_publisher(yaws)
 
 
 def main():
@@ -131,6 +286,8 @@ def main():
         print('PASS: missing intrinsics/target, direction, integration, limits, '
               'deadband, reversal, loss, stale timestamp, NaN, simulated image '
               f'centering (error={final_pixel_error:.2f}px); hardware untouched')
+        verify_vor_and_off_image(node)
+        verify_pitch_vor_yaw_projection(node)
     finally:
         # ros2 run starts a child executable; terminate the isolated process group.
         import signal
