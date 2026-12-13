@@ -43,19 +43,38 @@ WZ_RANGE = (-1.0, 1.0)
 FOOT_CLEARANCE = 0.06  # m, swing height target; K1 legs are ~0.5 m long
 MIN_TRUNK_HEIGHT = 0.30  # m; standing is 0.547
 
-# Posture reward: how far (rad) each joint may stray from the default pose
-# before the reward drops off. Looser for the legs while walking.
-POSE_STD_STANDING = {".*": 0.1}
+# Posture reward: exp(-mean((q - default)^2 / std^2)) per step. The std says
+# how far each joint may stray from the default pose. It is set to about twice
+# the RMS offset Booster's own walk shows (scripts/reward_audit.py, 2026-12-12),
+# so k1_walk.pt scores ~0.8 here: the term keeps a fine-tuned policy near
+# Booster's style instead of pulling it to a pose Booster's walk never holds.
+# (With the first guesses, 0.1-0.5 rad, the walk scored 0.40: its elbows sit
+# ~0.5 rad from the default even when standing.) Floor 0.1 rad.
+POSE_STD_STANDING = {
+    ".*head.*": 0.1,
+    ".*shoulder_pitch.*": 0.3,
+    ".*shoulder_roll.*": 0.2,
+    ".*elbow_pitch.*": 1.0,
+    ".*elbow_yaw.*": 0.45,
+    ".*hip_pitch.*": 0.25,
+    ".*hip_roll.*": 0.1,
+    ".*hip_yaw.*": 0.1,
+    ".*knee.*": 0.4,
+    ".*ankle_pitch.*": 0.2,
+    ".*ankle_roll.*": 0.1,
+}
 POSE_STD_WALKING = {
-    ".*hip_pitch.*": 0.4,
+    ".*head.*": 0.1,
+    ".*shoulder_pitch.*": 0.7,
+    ".*shoulder_roll.*": 0.2,
+    ".*elbow_pitch.*": 1.3,
+    ".*elbow_yaw.*": 0.5,
+    ".*hip_pitch.*": 0.9,
     ".*hip_roll.*": 0.15,
     ".*hip_yaw.*": 0.15,
-    ".*knee.*": 0.5,
+    ".*knee.*": 1.2,
     ".*ankle_pitch.*": 0.3,
     ".*ankle_roll.*": 0.15,
-    ".*shoulder.*": 0.3,
-    ".*elbow.*": 0.3,
-    ".*head.*": 0.1,
 }
 POSE_STD_RUNNING = {k: v * 1.5 for k, v in POSE_STD_WALKING.items()}
 

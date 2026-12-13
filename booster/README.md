@@ -93,3 +93,15 @@ iterations by default. The result is good when:
 - `Mean surrogate loss` stays 0 and `Mean action std` stays 0.10, which shows
   the actor is frozen;
 - `Episode_Termination/fell_over` stays near 0.
+
+Before training, check what the reward asks for:
+
+```bash
+mjlab/.venv/bin/python -m k1_mjlab.scripts.reward_audit
+```
+
+It runs `k1_walk.pt` and prints each reward term's score per step. A term the
+walk already does well on is fine. A term it scores badly on would pull a
+fine-tuned policy away from Booster's gait. The posture std was calibrated this
+way: first guesses scored 0.40, std set to about 2× Booster's own joint motion
+scores 0.80.

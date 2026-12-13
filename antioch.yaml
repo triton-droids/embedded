@@ -32,6 +32,10 @@ services:
         exclude: ["**/__pycache__/**", ".venv/**"]
       - source: simplified
         target: /workspace/project/simplified
+      # Booster K1: model, k1_walk.pt and the k1_mjlab package (~14 MB).
+      - source: booster
+        target: /workspace/project/booster
+        exclude: ["**/__pycache__/**", ".venv/**"]
     ports:
       # TensorBoard: `antioch service ports --bind sim.tensorboard=127.0.0.1:6006 --serve`
       - name: tensorboard
