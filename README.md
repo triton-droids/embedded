@@ -105,7 +105,7 @@ then run `mjlab/.venv/bin/python -m humanoid_mjlab.scripts.stand --headless` for
 
 ### What changed for teammates (`sim-locomotion` after `b1400d91`)
 
-The `humanoid_mjlab` package was split into folders, and a get-up task was added.
+The `humanoid_mjlab` package was split into folders.
 Walking behaves exactly as before: the full walking and navigation configs are
 byte-identical to `b1400d91` (gait clock and support rewards included), and all of
 its tests pass. What you need to change is how you call things:
@@ -125,8 +125,7 @@ its tests pass. What you need to change is how you call things:
 | `import humanoid_mjlab.tasks` (registers tasks) | unchanged |
 
 Task names and log folders (`logs/rsl_rl/humanoid_forward`, `humanoid_navigation`)
-are unchanged, so existing checkpoints load as before. Get-up logs go to
-`logs/rsl_rl/humanoid_getup`.
+are unchanged, so existing checkpoints load as before.
 
 Update an existing clone (a fast-forward on top of `b1400d91`):
 
@@ -162,7 +161,7 @@ humanoid_mjlab/smoke_test.sh                  # CPU, about 2 minutes on a laptop
 DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh    # on Antioch
 ```
 
-It runs every entry point once, small: unit tests, the model, crouch and get-up checks,
+It runs every entry point once, small: unit tests, the model, crouch checks,
 `fit_crouch`, a 2-iteration training run of each task (16 envs), then the navigation
 benchmark, route following, a diagnostics video and `play` with those checkpoints.
 Untrained checkpoints: it checks that things run, not that the robot walks. Outputs go
@@ -179,20 +178,17 @@ and short smoke runs (about 0.5 s per iteration with 16 envs).
 humanoid_mjlab/
 ├── smoke_test.sh   run every entry point once
 ├── tests/          unittest: walking rewards, gait phase, support rewards, navigation,
-│                   walk/get-up interface contract
+│                   task interface contract
 └── src/humanoid_mjlab/
     ├── robot/          the robot as an mjlab entity
     │   ├── model.py    MJCF adaptation: +X-forward root, PD actuators, self-collision option
     │   └── crouch.py   walking reset pose (38 deg knees), leg gains, joint target bounds
     ├── tasks/          one folder per task; importing tasks/ registers them all
     │   ├── common.py   what every task shares (motor joints, timing, actor terms, foot sensor)
-    │   ├── walk/       env_cfg.py (settings) · mdp.py (gait clock, commands, rewards) · rl_cfg.py (PPO)
-    │   └── getup/      env_cfg.py (settings) · mdp.py (rewards, critic obs) · rl_cfg.py (PPO)
-    │                   · start_pool.py (resting start states: generation and reset event)
+    │   └── walk/       env_cfg.py (settings) · mdp.py (gait clock, commands, rewards) · rl_cfg.py (PPO)
     ├── navigation/     plan_path.py (RRT*) · path_follower.py
     └── scripts/        entry points: python -m humanoid_mjlab.scripts.<name>
-                        train · play · stand · check_crouch · fit_crouch · check_getup
-                        make_getup_start_pool
+                        train · play · stand · check_crouch · fit_crouch
                         record_diagnostics · evaluate_navigation
 ```
 
@@ -203,9 +199,9 @@ Where to put a change:
 - a new reward, observation or command function: the task's `mdp.py`, then wire it in
   `env_cfg.py`;
 - PPO settings: the task's `rl_cfg.py`;
-- anything that must stay the same for walking and get-up (motor joints, timing, the
-  shared actor terms, the robot and its default pose): `tasks/common.py` or `robot/`.
-  `tests/test_task_contract.py` fails if the two tasks drift apart;
+- anything every task must share (motor joints, timing, the shared actor terms, the
+  robot and its default pose): `tasks/common.py` or `robot/`.
+  `tests/test_task_contract.py` fails if the tasks drift apart;
 - a new task: a new folder `tasks/<name>/` with the same three files, registered in
   `tasks/__init__.py`.
 
@@ -221,97 +217,6 @@ mjlab/.venv/bin/python -m humanoid_mjlab.scripts.play Mjlab-Velocity-Flat-Humano
 # gait video with plots (EGL on Linux, CGL on macOS; add --device cpu without a GPU)
 mjlab/.venv/bin/python -m humanoid_mjlab.scripts.record_diagnostics \
   --checkpoint logs/rsl_rl/humanoid_forward/<run>/model_<n>.pt --output outputs/diag.mp4
-```
-
-## Get-up task (first version)
-
-`Mjlab-Getup-Flat-Humanoid`: from a random fallen pose to standing on the feet. It is
-built from scratch rather than from mjlab's velocity task, so none of the walking terms
-carry over. The structure is complete and the environment trains end to end; reward
-weights and action scale are first guesses to tune.
-
-- **Shared with walking** (so the policies can be switched at run time; checked by
-  `tests/test_task_contract.py`): the 18 motor joints, the robot entity with its crouch
-  default pose and PD gains, 2 ms physics / 50 Hz policy, and the five proprioceptive
-  actor terms (body angular velocity, projected gravity, joint positions and velocities
-  relative to the crouch, previous action).
-- **Get-up only**:
-  - actor: 60 inputs, the shared terms only: no velocity command and no root linear
-    velocity, which the robot cannot measure; critic: plus root linear velocity, torso
-    height and ground contacts (67),
-  - action scale up to 1 rad per unit (walking 0.1-0.35),
-  - self-collision on (`SELF_COLLISION`; walking keeps it off), with a penalty term,
-  - resets: from a start pool of fallen poses already at rest on the floor (below), with
-    a random heading and a ±0.2 m floor offset per reset,
-  - rewards: torso height, uprightness, standing on the feet only, non-foot ground contact
-    once risen, plus action-rate, joint-velocity, torque, joint-limit and self-collision
-    penalties,
-  - only time-out (10 s) and NaN terminate: the robot starts fallen,
-  - PPO as walking, but `init_std` 0.5 and 10,000 iterations.
-
-### Start pool
-
-Dropping the robot at every reset wasted the first ~1 s of each episode on the fall,
-and about one drop in eight landed standing. The get-up task therefore resets from a
-pool of fallen poses that have already come to rest (`tasks/getup/start_pool.py`):
-
-1. `scripts/make_getup_start_pool.py` (once) drops robots with the "drop" reset: random
-   orientation 0.1-0.2 m above the crouch height, motor joints within ±0.6 rad of the
-   crouch (ankle joints stay at the four-bar's closed zero pose). The PD controllers
-   hold that sampled pose while the robot falls. A state is kept the first time the robot
-   has been at rest for 0.2 s (every joint < 0.1 rad/s, root < 0.05 m/s), unless it
-   ended up standing (torso ≥ 0.45 m or within ~37° of upright); robots not at rest
-   after 3 s are dropped. Defaults: 16,384 states (`START_POOL_*` in
-   `tasks/getup/env_cfg.py`).
-2. Every reset picks a random pool state, turns it to a random heading and shifts it on
-   the floor (a resting pose stays at rest), with zero velocity.
-
-A state is the torso height and orientation plus all 22 joint angles (including the
-passive ankle joints, so the four-bar stays closed), and the 18 PD targets it came to
-rest under; about 3 MB for 16k states. On CPU, 96% of drops are kept; poses are about
-half face down and half face up (the box-shaped torso rarely rests on its side).
-
-The pool is a generated file, not in git: `runs/getup_start_pool.pt` by default, or the
-path in `$GETUP_START_POOL`. Generate it on the machine that trains; the get-up task
-stops with an error that says how if the file is missing. It also writes
-`runs/getup_start_pool.png` with 12 random states to look at.
-
-### Train get-up on Antioch
-
-See "Antioch (cloud GPU)" below for connecting. Inside a session shell:
-
-```bash
-export PYTHONPATH=/workspace/project/humanoid_mjlab/src                   # Antioch overrides it
-DEVICE=cuda:0 humanoid_mjlab/smoke_test.sh                                # optional, ~2 min
-$MJLAB_PYTHON -m humanoid_mjlab.scripts.make_getup_start_pool             # runs/getup_start_pool.pt + .png
-$MJLAB_PYTHON -m humanoid_mjlab.scripts.check_getup                       # starts, physics, reward scale
-$MJLAB_PYTHON -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid \
-  --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name getup_pool_v1
-```
-
-Get-up logs to TensorBoard by default. Besides the reward terms (`Episode_Reward/`),
-watch `Episode_Metrics/`: `standing_at_end` is the success rate (standing on the feet
-when the 10 s episode ends), `standing_at_end_face_down` / `_face_up` split it by start
-side, `stood_up` counts episodes that stood at any point, and `time_to_stand` is the
-seconds until the first stand (10 when it never does). A rising reward with a flat
-success rate means the policy found a way to score without standing.
-
-Training follows HoST (Huang et al., RSS 2025): reward groups task / regularization /
-post-task with one critic output each (`tasks/getup/multi_critic.py`; advantages
-standardized per group, weighted task 2.5, regu 0.1, post 1), and two aids that relax
-together whenever the envs being reset ended high (`tasks/getup/assist.py`): an upward
-pull of 195 N on an upright torso, removed in five steps, and the action bound beta
-(target = current angle + beta x action), from 1.0 down to 0.25. TensorBoard shows both
-under `Curriculum/assist/`. On the robot the policy runs with beta 0.25 and no pull.
-
-Watch checkpoints as videos (headless, also on Antioch): an mp4 grid of attempts from
-pool starts, half face down and half face up, each labelled with when it first stood,
-plus the success rate over 256 attempts. Videos go to `<run>/videos/`.
-
-```bash
-$MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --checkpoint latest           # newest checkpoint
-$MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --run latest --every 1000     # progress over a run
-$MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --checkpoint logs/rsl_rl/humanoid_getup/<run>/model_2000.pt
 ```
 
 ## Antioch (cloud GPU)
@@ -347,18 +252,10 @@ antioch session list                        # the session id, if you need --sess
 antioch service shell                       # interactive shell in the session (export PYTHONPATH first)
 ```
 
-The start pool is not synced (`runs/` is git-ignored): upload yours, or generate it in
-the session (30 s on the GPU):
+Train (terminal 1, stays open for the whole run):
 
 ```bash
-antioch service exec -- mkdir -p /workspace/project/runs
-antioch service cp runs/getup_start_pool.pt sim:/workspace/project/runs/getup_start_pool.pt
-```
-
-Train (terminal 1, stays open for the whole run; 10k iterations take about 2.5 h):
-
-```bash
-antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/humanoid_mjlab/src && $MJLAB_PYTHON -u -m humanoid_mjlab.scripts.train Mjlab-Getup-Flat-Humanoid --env.scene.num-envs 4096 --agent.run-name getup_baseline_v1 2>&1 | tee runs/train_getup_baseline_v1.log'
+antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/humanoid_mjlab/src && $MJLAB_PYTHON -u -m humanoid_mjlab.scripts.train Mjlab-Velocity-Flat-Humanoid --env.scene.num-envs 4096 --agent.logger tensorboard --agent.run-name my_run 2>&1 | tee runs/train_my_run.log'
 ```
 
 If that exec dies with the run unfinished, resume from its last checkpoint (saved every
@@ -374,21 +271,11 @@ antioch service exec --no-tty -- bash -c 'cd /workspace/project && $MJLAB_PYTHON
 antioch service ports --bind sim.tensorboard=127.0.0.1:6006 --serve
 ```
 
-Videos of the run so far, then copy them to your computer:
-
-```bash
-antioch service exec --no-tty -- bash -c 'cd /workspace/project && export PYTHONPATH=/workspace/project/humanoid_mjlab/src && $MJLAB_PYTHON -m humanoid_mjlab.scripts.getup_video --run latest --every 1000'
-```
-
-```bash
-antioch service cp sim:/workspace/project/logs/rsl_rl/humanoid_getup runs/antioch/humanoid_getup
-```
-
 Copy everything back, then release the session (it stops billing and deletes its files):
 
 ```bash
-antioch service cp sim:/workspace/project/logs/rsl_rl/humanoid_getup runs/antioch/humanoid_getup
-antioch service cp sim:/workspace/project/runs/train_getup_baseline_v1.log runs/antioch/
+antioch service cp sim:/workspace/project/logs/rsl_rl/humanoid_forward runs/antioch/humanoid_forward
+antioch service cp sim:/workspace/project/runs/train_my_run.log runs/antioch/
 antioch session release
 ```
 
