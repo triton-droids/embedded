@@ -16,7 +16,6 @@ from humanoid_safety.self_collision.checker import (
 
 REPO = Path(__file__).resolve().parents[4]
 URDF = REPO / 'description/humanoid_leg_description/urdf/human_offset_corrected.urdf'
-SRDF = REPO / 'legacy/humanoid_leg_moveit_config/config/humanoid_leg.srdf'
 
 
 class FakeBackend:
@@ -130,13 +129,18 @@ def test_parse_link_pairs_is_order_independent():
         parse_link_pairs('a:b:c')
 
 
-def test_urdf_adjacency_matches_srdf_adjacent_pairs():
-    """The SRDF's Adjacent entries are exactly the URDF's parent/child links."""
+def test_srdf_disabled_pairs_and_urdf_adjacency(tmp_path):
+    """URDF parent/child links are extracted and optional SRDF exemptions parse cleanly."""
     from_urdf = urdf_adjacent_link_pairs(str(URDF))
-    from_srdf = srdf_disabled_link_pairs(str(SRDF))
-    assert from_srdf <= from_urdf
-    # The only URDF-only pair is the fixed world attachment.
-    assert all('world' in pair for pair in from_urdf - from_srdf)
+    assert len(from_urdf) > 0
+    srdf = tmp_path / 'test.srdf'
+    srdf.write_text(
+        '<robot name="test">'
+        '<disable_collisions link1="hip" link2="left_leg2" reason="Adjacent"/>'
+        '<disable_collisions link1="right_leg2" link2="hip" reason="Never"/>'
+        '</robot>'
+    )
+    assert srdf_disabled_link_pairs(str(srdf)) == {('hip', 'left_leg2'), ('hip', 'right_leg2')}
 
 
 def test_shipped_extra_allowed_pairs_name_real_urdf_links():

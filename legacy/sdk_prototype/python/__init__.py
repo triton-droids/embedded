@@ -1,1 +1,0 @@
-"""Python prototype package."""

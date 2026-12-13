@@ -1,0 +1,80 @@
+"""Tests for JSON-driven launch profile resolution and config/launch_profiles.json."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from humanoid_bringup.launch_profiles import (
+    format_launch_value,
+    list_profiles,
+    load_profiles_document,
+    resolve_profile,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_JSON = REPO_ROOT / 'config' / 'launch_profiles.json'
+
+PACKAGE_ROOTS = {
+    'humanoid_bringup': REPO_ROOT / 'bringup' / 'humanoid_bringup',
+    'humanoid_ball_chase': REPO_ROOT / 'perception' / 'humanoid_ball_chase',
+    'humanoid_vision': REPO_ROOT / 'perception' / 'humanoid_vision',
+}
+
+
+def test_default_profiles_json_is_valid_and_all_targets_exist():
+    doc = load_profiles_document(DEFAULT_JSON)
+    profiles = list_profiles(DEFAULT_JSON)
+    assert doc['default_profile'] in profiles
+    assert {'robot_base', 'robot_vcan', 'soccer_real', 'soccer_dry_run', 'head_tracking'} <= set(profiles)
+
+    for name in profiles:
+        resolved = resolve_profile(name, DEFAULT_JSON)
+        assert resolved.package in PACKAGE_ROOTS
+        launch_path = PACKAGE_ROOTS[resolved.package] / 'launch' / resolved.launch_file
+        assert launch_path.is_file(), f'Missing launch target for {name}: {launch_path}'
+        for k, v in resolved.args.items():
+            assert isinstance(k, str) and isinstance(v, str)
+
+
+def test_inheritance_and_override_precedence():
+    base = resolve_profile('soccer_real', DEFAULT_JSON)
+    child = resolve_profile('soccer_dry_run', DEFAULT_JSON)
+    assert base.args['can_backend'] == 'cpp'
+    assert child.args['can_backend'] == 'none'
+    # Inherited VOR settings from soccer_real are preserved in soccer_dry_run.
+    assert child.args['head_vor_gain'] == '0.8'
+    assert child.args['vision_detector'] == 'isaac'
+
+    overridden = resolve_profile(
+        'soccer_dry_run', DEFAULT_JSON, overrides={'avoidance': 'off', 'head_vor_gain': 0.0}
+    )
+    assert overridden.args['avoidance'] == 'off'
+    assert overridden.args['head_vor_gain'] == '0.0'
+
+
+def test_format_launch_value_types():
+    assert format_launch_value(True) == 'true'
+    assert format_launch_value(False) == 'false'
+    assert format_launch_value(8080) == '8080'
+    assert format_launch_value(0.8) == '0.8'
+    assert format_launch_value(None) == ''
+    assert format_launch_value(['a', 'b']) == '["a","b"]'
+
+
+def test_circular_inheritance_raises(tmp_path):
+    cfg = tmp_path / 'bad.json'
+    cfg.write_text(json.dumps({
+        'profiles': {
+            'a': {'extends': 'b', 'package': 'p', 'launch_file': 'x.launch.py'},
+            'b': {'extends': 'a'},
+        }
+    }))
+    with pytest.raises(ValueError, match='Circular'):
+        resolve_profile('a', cfg)
+
+
+def test_unknown_profile_raises():
+    with pytest.raises(KeyError, match='Unknown launch profile'):
+        resolve_profile('does_not_exist', DEFAULT_JSON)

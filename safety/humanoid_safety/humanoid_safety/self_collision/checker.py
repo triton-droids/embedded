@@ -61,9 +61,6 @@ BACKENDS = {
     # Coal BVH mesh-to-mesh distance. Slower; useful as a reference.
     "pinocchio_mesh": ("humanoid_safety.self_collision.pinocchio_backend", "PinocchioBackend",
                        {"use_convex": False}),
-    # MoveIt PlanningScene (FCL) through moveit_py, one masked query per
-    # pair. Slow: Humble's Python bindings expose no per-pair distances.
-    "moveit": ("humanoid_safety.self_collision.moveit_backend", "MoveItBackend", {}),
 }
 
 

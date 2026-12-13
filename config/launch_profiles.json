@@ -1,0 +1,123 @@
+{
+  "default_profile": "soccer_dry_run",
+  "profiles": {
+    "robot_base": {
+      "description": "Real-robot base control, safety supervisor, and Motor/Safety Web UI (no soccer BT or vision).",
+      "package": "humanoid_bringup",
+      "launch_file": "robot.launch.py",
+      "args": {
+        "robot": "legs",
+        "can_backend": "cpp",
+        "enable_policy": true,
+        "connect_policy": true,
+        "pd_profile": "tuned",
+        "orientation_source": "message",
+        "realtime": true,
+        "dds_realtime": true,
+        "cpu_pinning": true,
+        "control_cpus": "4,5",
+        "app_cpus": "0-3",
+        "mode_manager": true,
+        "mode_manager_dry_run": false,
+        "start_robot_state_publisher": true,
+        "web_port": 8080,
+        "enable_head_tracking": false,
+        "localhost_only": 1
+      }
+    },
+    "robot_vcan": {
+      "description": "Bench verification on virtual CAN (vcan) with policy + mode manager and no real-time pinning.",
+      "extends": "robot_base",
+      "args": {
+        "realtime": false,
+        "cpu_pinning": false,
+        "mode_manager_dry_run": true
+      }
+    },
+    "soccer_real": {
+      "description": "Full real-robot soccer stack: control + safety + Isaac YOLO/cuVSLAM/STVL + VOR head tracking + BehaviorTree.",
+      "package": "humanoid_ball_chase",
+      "launch_file": "ball_chase.launch.py",
+      "args": {
+        "robot": "legs",
+        "can_backend": "cpp",
+        "enable_policy": true,
+        "connect_policy": true,
+        "pd_profile": "tuned",
+        "orientation_source": "message",
+        "realtime": true,
+        "dds_realtime": true,
+        "cpu_pinning": true,
+        "control_cpus": "5",
+        "app_cpus": "0-4",
+        "mode_manager": true,
+        "mode_manager_dry_run": false,
+        "start_camera": false,
+        "start_agent": true,
+        "start_body_imu_agent": true,
+        "enable_head_tracking": true,
+        "enable_pitch_tracking": true,
+        "head_vor_gain": 0.8,
+        "head_pitch_vor_gain": 0.25,
+        "head_min_angle_rad": -1.65,
+        "head_max_angle_rad": 1.65,
+        "head_pitch_min_rad": -1.0,
+        "head_pitch_max_rad": 0.75,
+        "head_max_speed_rad_s": 1.2,
+        "head_max_accel_rad_s2": 3.0,
+        "head_pitch_max_speed_rad_s": 0.6,
+        "head_pitch_max_accel_rad_s2": 1.5,
+        "vision_detector": "isaac",
+        "vision_target_class": 0,
+        "world_model": true,
+        "use_bt": true,
+        "bt_web": false,
+        "bt_head_search": true,
+        "avoidance": "B",
+        "avoidance_backend": "auto",
+        "localization_backend": "auto",
+        "stvl_backend": "external",
+        "enable_vio": true,
+        "enable_field_loc": true,
+        "field_loc_init": "pose",
+        "web_port": 8080,
+        "localhost_only": 1
+      }
+    },
+    "soccer_dry_run": {
+      "description": "Hardware-free Jetson/host dry-run of the full soccer stack (can_backend=none, no agents, Python STVL fallback).",
+      "extends": "soccer_real",
+      "args": {
+        "can_backend": "none",
+        "enable_policy": false,
+        "realtime": false,
+        "cpu_pinning": false,
+        "mode_manager": false,
+        "start_agent": false,
+        "start_body_imu_agent": false,
+        "stvl_backend": "python",
+        "enable_vio": false,
+        "enable_field_loc": false
+      }
+    },
+    "head_tracking": {
+      "description": "Standalone yaw head-tracking node with VOR feedforward and STS3215 soft limits (no detector by default).",
+      "package": "humanoid_vision",
+      "launch_file": "head_tracking.launch.py",
+      "args": {
+        "start_camera": false,
+        "start_agent": false,
+        "start_detector": false,
+        "start_tracker": true,
+        "axis": "yaw",
+        "vor_gain": 0.8,
+        "allow_off_image": true,
+        "min_angle_rad": -1.65,
+        "max_angle_rad": 1.65,
+        "max_speed_rad_s": 1.2,
+        "max_accel_rad_s2": 3.0,
+        "control_rate_hz": 50.0
+      }
+    }
+  }
+}
