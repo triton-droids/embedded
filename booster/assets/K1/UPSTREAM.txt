@@ -1,0 +1,4 @@
+Copied from https://github.com/BoosterRobotics/booster_assets
+commit 12a97516f57469078707afb587a5f84c1cb110d1 on 2026-12-12
+Files: robots/K1/K1_22dof.xml and the 24 meshes it references (other meshes omitted).
+License: BSD 3-Clause (LICENSE in this folder). Not modified.

@@ -1,0 +1,7 @@
+k1_walk.pt copied from https://github.com/BoosterRobotics/booster_deploy
+commit 7bb1462e2ac742eba5c01659b815e2e99fbe617f on 2026-12-12
+Source: tasks/locomotion/robots/k1/models/k1_walk.pt
+Its runtime settings (observation, PD gains, default pose, filter) come from
+tasks/locomotion/locomotion.py and tasks/locomotion/robots/k1/__init__.py and are
+reproduced in booster/k1_walk.py.
+License: Apache 2.0 (LICENSE in this folder). Not modified.
