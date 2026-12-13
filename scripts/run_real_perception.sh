@@ -14,7 +14,21 @@ case "${1:-}" in
     exec "$repo_dir/scripts/run_cuvslam.sh" "$@"
     ;;
 esac
+# Reserve the last CPU core for the 50 Hz RL policy & cpp_control_node by default
+# (e.g. 0-4 on 6-core Jetson Orin Nano, keeping core 5 free for `taskset -c 5`).
+# Override with ISAAC_CPUSET=<list> or disable with ISAAC_CPUSET=all.
+if [[ -z "${ISAAC_CPUSET+x}" ]]; then
+  ncpus="$(nproc 2>/dev/null || echo 1)"
+  if (( ncpus >= 2 )); then
+    ISAAC_CPUSET="0-$((ncpus - 2))"
+  else
+    ISAAC_CPUSET=""
+  fi
+elif [[ "$ISAAC_CPUSET" == "all" || "$ISAAC_CPUSET" == "none" ]]; then
+  ISAAC_CPUSET=""
+fi
 ISAAC_USB=1 \
+ISAAC_CPUSET="$ISAAC_CPUSET" \
 ISAAC_CONTAINER_NAME="${ISAAC_CONTAINER_NAME:-humanoid_real_perception}" \
 ISAAC_LAUNCH=/workspaces/humanoid/simulation/humanoid_ball_chase/launch/isaac_yolo.launch.py \
   exec "$repo_dir/scripts/run_cuvslam.sh" \

@@ -19,6 +19,7 @@ def test_imu_uses_physics_source_stamp():
     node = SimpleNamespace(
         world=SimpleNamespace(control_fault=None, body_imu=lambda: sample),
         _noise=SimpleNamespace(apply=lambda _: (np.zeros(3), np.zeros(3))),
+        _yaw_error=SimpleNamespace(apply=lambda q, _: q),
         _max_sample_wait_s=0., _last_publish_mono=None, _max_publish_gap_s=0.,
         _last_callback_mono=None, _max_callback_gap_s=0., _max_publish_call_s=0.,
         _frame_id='imu_link', imu_pub=Mock(), _published=0,
@@ -34,6 +35,7 @@ def test_imu_publish_failure_drops_frame_then_samples_again():
     node = SimpleNamespace(
         world=SimpleNamespace(control_fault=None, body_imu=Mock(return_value=sample)),
         _noise=SimpleNamespace(apply=lambda _: (np.zeros(3), np.zeros(3))),
+        _yaw_error=SimpleNamespace(apply=lambda q, _: q),
         _max_sample_wait_s=0., _last_publish_mono=None, _max_publish_gap_s=0.,
         _last_callback_mono=None, _max_callback_gap_s=0., _max_publish_call_s=0.,
         _frame_id='imu_link', imu_pub=Mock(), _published=0,
