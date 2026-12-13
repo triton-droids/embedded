@@ -1,0 +1,56 @@
+"""PPO that trains only the critic, under Booster's frozen walking policy.
+
+Why: PPO improves a policy using the critic's predictions (advantages). If we
+fine-tune k1_walk.pt (towards a kick, say) with a fresh, random critic, the
+first updates push the policy along random advantages and can wreck a walk that
+already works. So the critic is trained first, with the policy held fixed:
+the robot walks with Booster's actor, and the critic learns to predict the
+returns that walking earns under our rewards. Afterwards both start the
+fine-tune together.
+
+How: this is rsl_rl's PPO with three changes, all in ``__init__``:
+1. the actor's weights are replaced by Booster's (``load_booster_actor``);
+2. every actor parameter, including the action noise std, is frozen;
+3. the optimizer holds only the critic's parameters.
+PPO's update still computes the policy loss, but nothing in it can change, so
+each update is a pure value-function regression.
+"""
+
+from __future__ import annotations
+
+import torch
+from rsl_rl.algorithms import PPO
+from rsl_rl.utils.utils import resolve_optimizer
+
+from k1_contract import CHECKPOINT
+
+
+def load_booster_actor(actor: torch.nn.Module, checkpoint=CHECKPOINT) -> None:
+    """Copy k1_walk.pt's MLP weights into an rsl_rl MLPModel actor.
+
+    Booster's file holds the MLP (690-512-256-128-20, ELU) and an observation
+    normalizer whose mean is 0 and std 1, which Booster's deploy code skips. So
+    the rsl_rl actor must be built without observation normalization.
+    """
+    if getattr(actor, "obs_normalization", False):
+        raise ValueError("Build the actor with obs_normalization=False.")
+    booster = torch.jit.load(str(checkpoint), map_location="cpu").actor
+    state = {k: v.to(next(actor.parameters()).device) for k, v in booster.state_dict().items()}
+    actor.mlp.load_state_dict(state)  # raises if any layer shape differs
+
+
+class CriticOnlyPPO(PPO):
+    def __init__(self, actor, critic, storage, **kwargs):
+        super().__init__(actor, critic, storage, **kwargs)
+        load_booster_actor(self.actor)
+        for parameter in self.actor.parameters():
+            parameter.requires_grad_(False)
+        self.optimizer = resolve_optimizer(kwargs.get("optimizer", "adam"))(
+            self.critic.parameters(), lr=self.learning_rate
+        )
+
+    @staticmethod
+    def construct_algorithm(obs, env, cfg, device):
+        # PPO.construct_algorithm builds the models, then calls the class named
+        # in cfg["algorithm"]["class_name"], i.e. this one.
+        return PPO.construct_algorithm(obs, env, cfg, device)

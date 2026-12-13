@@ -9,7 +9,10 @@ train a kick from it.
 |---|---|---|
 | `assets/K1/K1_22dof.xml` + `meshes/` | K1 MuJoCo model, 22 joints | `booster_assets` (BSD-3), see `UPSTREAM.txt` |
 | `policies/k1_walk.pt` | Booster's pre-trained K1 walking policy (TorchScript) | `booster_deploy` (Apache-2.0), see `UPSTREAM.txt` |
+| `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
+| `k1_mjlab/` | The K1 as an mjlab training environment, and critic training for `k1_walk.pt` | ours |
+| `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py` | ours |
 
 The files copied from Booster are unchanged. Each folder's `UPSTREAM.txt` names
 the upstream commit, so later changes upstream can be compared with `git diff`.
@@ -52,3 +55,41 @@ These are the inputs and outputs any policy must match to run on the K1 through
 `k1_walk.py` was checked against Booster's own controller. Fed the same MuJoCo
 state at every step, the two gave actions within 3e-6 of each other over 900
 steps.
+
+## K1 in mjlab: training a critic for `k1_walk.pt`
+
+`k1_mjlab/` turns the K1 into an mjlab environment that feeds `k1_walk.pt`
+exactly what Booster's robot code does. The observation frame matches
+`k1_walk.py` within 1e-5. In the environment the policy walks as it does in
+plain MuJoCo: 0.95 m/s at a 1.0 m/s command, 0.98 rad/s at a 1.0 rad/s turn,
+and no falls.
+
+The first task, `Booster-K1-Walk-Critic`, keeps Booster's actor frozen and
+trains only a critic, a value network for our velocity rewards. A later
+fine-tune, such as the kick, then starts with an actor that walks and a critic
+that already understands walking. Starting it with a random critic would send
+the first updates in random directions.
+
+Use mjlab's Python environment from the repository root. Run every command from
+the repository root.
+
+```bash
+export PYTHONPATH=booster MUJOCO_GL=disable
+```
+```bash
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 5 checks
+```
+```bash
+mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
+```
+```bash
+mjlab/.venv/bin/python -m k1_mjlab.scripts.train Booster-K1-Walk-Critic \
+    --env.scene.num-envs 64 --agent.max-iterations 15 --gpu-ids None  # CPU smoke run, ~25 s
+```
+
+The full run uses `--env.scene.num-envs 4096` on a GPU (Antioch), for 500
+iterations by default. The result is good when:
+- `Mean value loss` falls and levels off;
+- `Mean surrogate loss` stays 0 and `Mean action std` stays 0.10, which shows
+  the actor is frozen;
+- `Episode_Termination/fell_over` stays near 0.

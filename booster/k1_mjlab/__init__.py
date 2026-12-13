@@ -1,0 +1,26 @@
+"""Booster K1 in mjlab. Importing this package registers its tasks.
+
+  Booster-K1-Walk-Critic   train a critic for Booster's frozen k1_walk.pt
+
+Files
+  robot.py         the K1 entity: Booster's XML, PD gains and default pose
+  mdp.py           Booster's observation frame and action as mjlab terms
+  env_cfg.py       the velocity-tracking environment (commands, rewards, ...)
+  critic_only.py   PPO that loads Booster's actor, freezes it, trains the critic
+  rl_cfg.py        network sizes and PPO settings
+  scripts/         check_walk.py (does k1_walk.pt walk here?) and train.py
+
+The policy contract (joint order, gains, scales) is in ../k1_contract.py.
+"""
+
+from mjlab.tasks.registry import register_mjlab_task
+
+from k1_mjlab.env_cfg import make_k1_walk_env_cfg
+from k1_mjlab.rl_cfg import make_k1_critic_rl_cfg
+
+register_mjlab_task(
+    task_id="Booster-K1-Walk-Critic",
+    env_cfg=make_k1_walk_env_cfg(),
+    play_env_cfg=make_k1_walk_env_cfg(play=True),
+    rl_cfg=make_k1_critic_rl_cfg(),
+)

@@ -1,0 +1,191 @@
+"""K1 velocity-tracking environment, built around Booster's k1_walk.pt.
+
+Starts from mjlab's velocity task (the same base the humanoid walk task uses)
+and changes only what the K1 and Booster's policy need:
+
+- robot: K1 with Booster's PD gains (robot.py), 2 ms physics, 50 Hz policy;
+- actor observation: Booster's 10 x 69 frame stack (mdp.booster_frame), no
+  noise, so k1_walk.pt sees exactly what it saw in training;
+- action: Booster's 20 actions, scale, elbow offset and filter (mdp.py);
+- critic observation: privileged state the robot cannot measure (true base
+  velocity, foot contacts and heights, body height) plus the current frame;
+- rewards: mjlab's velocity-task rewards, pointed at the K1's bodies and feet.
+  The critic learns to predict the discounted sum of exactly these, so they are
+  the rewards a later fine-tune (for example the kick) starts from.
+"""
+
+from __future__ import annotations
+
+import math
+
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs import mdp as envs_mdp
+from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
+from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef, RingPatternCfg
+from mjlab.tasks.velocity import mdp as vel_mdp
+from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
+from mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
+
+from k1_contract import DECIMATION, HISTORY, POLICY_DT
+from k1_mjlab.mdp import BoosterWalkActionCfg, booster_frame, trunk_height
+from k1_mjlab.robot import FOOT_BODIES, FOOT_SITES, TRUNK, k1_robot_cfg
+
+PHYSICS_DT = POLICY_DT / DECIMATION  # 0.002 s
+
+# Commands. Booster's joystick reaches vx 1.6 m/s, but the policy tracks 1.0
+# m/s well (0.93 measured) and we do not know its training range, so stay at
+# speeds it handles: a critic trained on falls would learn nothing useful.
+VX_RANGE = (-0.3, 1.0)
+VY_RANGE = (-0.3, 0.3)
+WZ_RANGE = (-1.0, 1.0)
+
+FOOT_CLEARANCE = 0.06  # m, swing height target; K1 legs are ~0.5 m long
+MIN_TRUNK_HEIGHT = 0.30  # m; standing is 0.547
+
+# Posture reward: how far (rad) each joint may stray from the default pose
+# before the reward drops off. Looser for the legs while walking.
+POSE_STD_STANDING = {".*": 0.1}
+POSE_STD_WALKING = {
+    ".*hip_pitch.*": 0.4,
+    ".*hip_roll.*": 0.15,
+    ".*hip_yaw.*": 0.15,
+    ".*knee.*": 0.5,
+    ".*ankle_pitch.*": 0.3,
+    ".*ankle_roll.*": 0.15,
+    ".*shoulder.*": 0.3,
+    ".*elbow.*": 0.3,
+    ".*head.*": 0.1,
+}
+POSE_STD_RUNNING = {k: v * 1.5 for k, v in POSE_STD_WALKING.items()}
+
+
+def foot_contact_sensor() -> ContactSensorCfg:
+    """Sole-to-ground contact per foot, with air time (for gait rewards)."""
+    return ContactSensorCfg(
+        name="feet_ground_contact",
+        primary=ContactMatch(mode="body", pattern=FOOT_BODIES, entity="robot"),
+        secondary=ContactMatch(mode="body", pattern="terrain"),
+        fields=("found", "force"),
+        reduce="netforce",
+        num_slots=1,
+        track_air_time=True,
+    )
+
+
+def make_k1_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+    cfg = make_velocity_env_cfg()
+
+    # --- Scene: K1 on flat ground.
+    cfg.scene.num_envs = 4096
+    cfg.scene.entities = {"robot": k1_robot_cfg()}
+    cfg.scene.terrain.terrain_type = "plane"
+    cfg.scene.terrain.terrain_generator = None
+    foot_height = next(s for s in cfg.scene.sensors if s.name == "foot_height_scan")
+    foot_height.frame = tuple(
+        ObjRef(type="site", name=name, entity="robot") for name in FOOT_SITES
+    )
+    foot_height.pattern = RingPatternCfg.single_ring(radius=0.03, num_samples=6)
+    cfg.scene.sensors = (foot_height, foot_contact_sensor())
+
+    # --- Time: 2 ms physics, 10 steps per policy step (50 Hz), as Booster.
+    cfg.sim.mujoco.timestep = PHYSICS_DT
+    cfg.decimation = DECIMATION
+    cfg.sim.njmax = 300
+    cfg.sim.nconmax = None
+
+    # --- Action: Booster's 20 joint actions (mdp.BoosterWalkAction).
+    cfg.actions = {"joint_pos": BoosterWalkActionCfg(entity_name="robot")}
+
+    # --- Command: random walking velocities, resampled every 3-8 s.
+    cfg.commands["twist"] = UniformVelocityCommandCfg(
+        entity_name="robot",
+        resampling_time_range=(3.0, 8.0),
+        heading_command=False,
+        rel_heading_envs=0.0,
+        rel_standing_envs=0.1,
+        rel_forward_envs=0.2,
+        debug_vis=True,
+        ranges=UniformVelocityCommandCfg.Ranges(
+            lin_vel_x=VX_RANGE, lin_vel_y=VY_RANGE, ang_vel_z=WZ_RANGE
+        ),
+    )
+
+    # --- Observations.
+    # Actor: Booster's frame, 10 frames of history, oldest first, no noise.
+    actor = ObservationGroupCfg(
+        terms={
+            "booster_frame": ObservationTermCfg(
+                func=booster_frame, history_length=HISTORY
+            )
+        },
+        concatenate_terms=True,
+        enable_corruption=False,
+    )
+    # Critic: the current frame plus what only a simulator knows. Rewards depend
+    # on these (true velocity, feet), so the critic can predict them.
+    feet = "feet_ground_contact"
+    critic = ObservationGroupCfg(
+        terms={
+            "booster_frame": ObservationTermCfg(func=booster_frame),
+            "base_lin_vel": ObservationTermCfg(func=envs_mdp.base_lin_vel),
+            "trunk_height": ObservationTermCfg(func=trunk_height),
+            "foot_height": ObservationTermCfg(
+                func=vel_mdp.foot_height, params={"sensor_name": "foot_height_scan"}
+            ),
+            "foot_air_time": ObservationTermCfg(
+                func=vel_mdp.foot_air_time, params={"sensor_name": feet}
+            ),
+            "foot_contact": ObservationTermCfg(
+                func=vel_mdp.foot_contact, params={"sensor_name": feet}
+            ),
+            "foot_contact_forces": ObservationTermCfg(
+                func=vel_mdp.foot_contact_forces, params={"sensor_name": feet}
+            ),
+        },
+        concatenate_terms=True,
+        enable_corruption=False,
+    )
+    cfg.observations = {"actor": actor, "critic": critic}
+
+    # --- Rewards: mjlab's velocity rewards, pointed at K1 parts.
+    rewards = cfg.rewards
+    rewards["upright"].params["asset_cfg"].body_names = (TRUNK,)
+    rewards["body_ang_vel"].params["asset_cfg"].body_names = (TRUNK,)
+    rewards["body_ang_vel"].weight = -0.05
+    rewards["pose"].params["std_standing"] = POSE_STD_STANDING
+    rewards["pose"].params["std_walking"] = POSE_STD_WALKING
+    rewards["pose"].params["std_running"] = POSE_STD_RUNNING
+    rewards["air_time"].weight = 1.0
+    for name in ("foot_clearance", "foot_slip"):
+        rewards[name].params["asset_cfg"].site_names = FOOT_SITES
+    for name in ("foot_clearance", "foot_swing_height"):
+        rewards[name].params["target_height"] = FOOT_CLEARANCE
+    del rewards["angular_momentum"]  # needs a sensor the K1 XML does not have
+
+    # --- Events: random start position and heading; no pushes or
+    # randomization yet (first get the critic right on the nominal robot).
+    cfg.events["reset_base"].params["pose_range"] = {
+        "x": (-0.5, 0.5),
+        "y": (-0.5, 0.5),
+        "yaw": (-math.pi, math.pi),
+    }
+    for name in ("push_robot", "foot_friction", "encoder_bias", "base_com"):
+        del cfg.events[name]
+
+    # --- Terminations: fell over (70 deg tilt), trunk too low, or time out.
+    del cfg.terminations["out_of_terrain_bounds"]
+    cfg.terminations["trunk_too_low"] = TerminationTermCfg(
+        func=envs_mdp.root_height_below_minimum,
+        params={"minimum_height": MIN_TRUNK_HEIGHT},
+    )
+    cfg.curriculum = {}  # mjlab's terrain curriculum needs rough terrain
+
+    cfg.viewer.body_name = TRUNK
+
+    if play:
+        cfg.scene.num_envs = 1
+        cfg.episode_length_s = int(1e9)
+
+    return cfg
+
