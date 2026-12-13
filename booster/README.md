@@ -105,3 +105,31 @@ walk already does well on is fine. A term it scores badly on would pull a
 fine-tuned policy away from Booster's gait. The posture std was calibrated this
 way: first guesses scored 0.40, std set to about 2× Booster's own joint motion
 scores 0.80.
+
+### Results: `critic_v1` (Antioch, 2026-12-13)
+
+The run used 4096 envs for 500 iterations at 0.54 s each, about 4.5 minutes.
+Results are in `runs/antioch/k1_walk_critic/2026-12-13_07-32-52_critic_v1/`, which is not
+tracked in git.
+
+- Value loss fell from 0.61 to about 0.012 and was flat after iteration 200.
+- Action std stayed at 0.10 and the surrogate loss at 0.
+- No falls: `fell_over` and `trunk_too_low` stayed at 0, and every episode
+  ran the full 20 s.
+
+`check_critic` tests the critic on fresh rollouts:
+
+```bash
+mjlab/.venv/bin/python -m k1_mjlab.scripts.check_critic --checkpoint runs/antioch/k1_walk_critic/<run>/model_499.pt
+```
+
+| checkpoint | explained variance, λ-returns (what PPO trains on) | mean error | explained variance, full returns |
+|---|---|---|---|
+| 0 | 0.08 | 1.96 | 0.00 |
+| 100 | 0.86 | 0.37 | −0.10 |
+| 499 | 0.94 | 0.09 (0.4% of 22.4) | 0.46 |
+
+Full discounted returns also carry noise that no state predicts, such as the
+action noise and the timing of footfalls. That is why their explained variance
+is lower. The critic is about 3% optimistic on them: it predicts 22.46 where the
+return is 21.81.
