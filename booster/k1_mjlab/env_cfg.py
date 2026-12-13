@@ -21,14 +21,28 @@ import math
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs import mdp as envs_mdp
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg, ObjRef, RingPatternCfg
 from mjlab.tasks.velocity import mdp as vel_mdp
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
 
-from k1_contract import DECIMATION, HISTORY, POLICY_DT
-from k1_mjlab.mdp import BoosterWalkActionCfg, booster_frame, trunk_height
+import torch
+
+from k1_contract import DECIMATION, EFFORT_LIMIT, HISTORY, POLICY_DT
+from k1_mjlab.mdp import (
+    BoosterWalkActionCfg,
+    booster_frame,
+    feet_distance,
+    feet_roll_l2,
+    feet_yaw_diff_l2,
+    lin_vel_z_l2,
+    positive_power,
+    torque_tiredness,
+    trunk_height,
+    trunk_height_l2,
+)
 from k1_mjlab.robot import FOOT_BODIES, FOOT_SITES, TRUNK, k1_robot_cfg
 
 PHYSICS_DT = POLICY_DT / DECIMATION  # 0.002 s
@@ -79,6 +93,30 @@ POSE_STD_WALKING = {
 POSE_STD_RUNNING = {k: v * 1.5 for k, v in POSE_STD_WALKING.items()}
 
 
+# Targets of the booster_gym terms, calibrated on Booster's K1 walk
+# (scripts/reward_audit.py prints the measured values).
+TRUNK_HEIGHT_TARGET = 0.52  # m; the walk's mean 0.524 (5-95%: 0.48-0.55)
+FEET_MIN_DISTANCE = 0.12  # m, sideways; the walk never goes below 0.13 (1%)
+# booster_gym's -2e-3 costs the K1 walk 0.39 per step (193 W summed over the
+# joints), 40% of the whole upright reward: on this smaller robot with other
+# motors the T1 weight would make a fine-tune trade the gait for less power.
+# One tenth keeps the term (energy matters for a kick) at ~0.04 per step.
+POWER_WEIGHT = -2.0e-4
+
+
+def body_ground_contact_sensor() -> ContactSensorCfg:
+    """Every robot body except the feet touching the ground (booster_gym's
+    "collision" term counts these)."""
+    return ContactSensorCfg(
+        name="body_ground_contact",
+        primary=ContactMatch(mode="body", pattern=".*", entity="robot", exclude=FOOT_BODIES),
+        secondary=ContactMatch(mode="body", pattern="terrain"),
+        fields=("found",),
+        reduce="netforce",
+        num_slots=1,
+    )
+
+
 def foot_contact_sensor() -> ContactSensorCfg:
     """Sole-to-ground contact per foot, with air time (for gait rewards)."""
     return ContactSensorCfg(
@@ -105,7 +143,7 @@ def make_k1_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         ObjRef(type="site", name=name, entity="robot") for name in FOOT_SITES
     )
     foot_height.pattern = RingPatternCfg.single_ring(radius=0.03, num_samples=6)
-    cfg.scene.sensors = (foot_height, foot_contact_sensor())
+    cfg.scene.sensors = (foot_height, foot_contact_sensor(), body_ground_contact_sensor())
 
     # --- Time: 2 ms physics, 10 steps per policy step (50 Hz), as Booster.
     cfg.sim.mujoco.timestep = PHYSICS_DT
@@ -181,6 +219,39 @@ def make_k1_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     for name in ("foot_clearance", "foot_swing_height"):
         rewards[name].params["target_height"] = FOOT_CLEARANCE
     del rewards["angular_momentum"]  # needs a sensor the K1 XML does not have
+
+    # Terms borrowed from Booster's booster_gym T1 walking reward, with its
+    # weights (both scale rewards by dt) except power (see POWER_WEIGHT). Not taken: feet_swing (needs a gait
+    # clock input that k1_walk.pt does not have), action_rate -1 (T1 actions
+    # are in radians, K1's are 4x smaller units; ours stays -0.1),
+    # only_positive_rewards (clipping the total would change what the critic
+    # predicts) and orientation (``upright`` already covers it).
+    feet_params = {"foot_bodies": FOOT_BODIES}
+    rewards["survival"] = RewardTermCfg(func=envs_mdp.is_alive, weight=0.25)
+    rewards["trunk_height"] = RewardTermCfg(
+        func=trunk_height_l2, weight=-20.0, params={"target": TRUNK_HEIGHT_TARGET}
+    )
+    rewards["lin_vel_z"] = RewardTermCfg(func=lin_vel_z_l2, weight=-2.0)
+    rewards["torque_tiredness"] = RewardTermCfg(
+        func=torque_tiredness,
+        weight=-1.0e-2,
+        params={"effort_limit": torch.tensor(EFFORT_LIMIT)},
+    )
+    rewards["power"] = RewardTermCfg(func=positive_power, weight=POWER_WEIGHT)
+    rewards["collision"] = RewardTermCfg(
+        func=vel_mdp.self_collision_cost,
+        weight=-1.0,
+        params={"sensor_name": "body_ground_contact"},
+    )
+    rewards["feet_distance"] = RewardTermCfg(
+        func=feet_distance,
+        weight=-1.0,
+        params={**feet_params, "min_distance": FEET_MIN_DISTANCE},
+    )
+    rewards["feet_roll"] = RewardTermCfg(func=feet_roll_l2, weight=-0.1, params=feet_params)
+    rewards["feet_yaw_diff"] = RewardTermCfg(
+        func=feet_yaw_diff_l2, weight=-1.0, params=feet_params
+    )
 
     # --- Events: random start position and heading; no pushes or
     # randomization yet (first get the critic right on the nominal robot).

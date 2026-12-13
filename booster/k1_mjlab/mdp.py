@@ -122,3 +122,76 @@ class BoosterWalkAction(ActionTerm):
             env_ids = slice(None)
         self._raw[env_ids] = 0.0
         self._filtered[env_ids] = self._entity.data.default_joint_pos[env_ids]
+
+
+# --- Rewards borrowed from Booster's booster_gym (envs/t1.py, T1 walking).
+# Each is a cost (positive value, negative weight) unless said otherwise. Their
+# targets are calibrated to Booster's K1 walk in env_cfg.py (reward_audit).
+
+
+def _foot_ids(robot: Entity, foot_bodies: tuple[str, ...]) -> list[int]:
+    ids, names = robot.find_bodies(foot_bodies, preserve_order=True)
+    assert tuple(names) == tuple(foot_bodies), names
+    return list(ids)
+
+
+def _roll_yaw(quat_wxyz: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    w, x, y, z = quat_wxyz.unbind(-1)
+    roll = torch.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return roll, yaw
+
+
+def _wrap(angle: torch.Tensor) -> torch.Tensor:
+    return torch.remainder(angle + torch.pi, 2 * torch.pi) - torch.pi
+
+
+def trunk_height_l2(env: ManagerBasedRlEnv, target: float) -> torch.Tensor:
+    """(trunk height - target)^2: neither crouch nor stand up straight."""
+    robot: Entity = env.scene["robot"]
+    return torch.square(robot.data.root_link_pos_w[:, 2] - target)
+
+
+def lin_vel_z_l2(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """Vertical trunk velocity squared: no bouncing."""
+    robot: Entity = env.scene["robot"]
+    return torch.square(robot.data.root_link_lin_vel_w[:, 2])
+
+
+def torque_tiredness(env: ManagerBasedRlEnv, effort_limit: torch.Tensor) -> torch.Tensor:
+    """sum (torque / limit)^2, each joint capped at 1: stay away from the limits."""
+    robot: Entity = env.scene["robot"]
+    ratio = robot.data.qfrc_actuator / effort_limit.to(env.device)
+    return torch.square(ratio).clamp(max=1.0).sum(dim=1)
+
+
+def positive_power(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """Mechanical power the motors put in, sum max(torque * velocity, 0) (W)."""
+    robot: Entity = env.scene["robot"]
+    return (robot.data.qfrc_actuator * robot.data.joint_vel).clamp(min=0.0).sum(dim=1)
+
+
+def feet_distance(env: ManagerBasedRlEnv, foot_bodies: tuple[str, ...], min_distance: float) -> torch.Tensor:
+    """How much closer than ``min_distance`` the feet are sideways (trunk-yaw
+    frame), capped at 0.1 m: do not cross or clip the feet."""
+    robot: Entity = env.scene["robot"]
+    ids = _foot_ids(robot, foot_bodies)
+    left, right = robot.data.body_link_pos_w[:, ids[0], :2], robot.data.body_link_pos_w[:, ids[1], :2]
+    _, yaw = _roll_yaw(robot.data.root_link_quat_w)
+    delta = left - right
+    lateral = (-torch.sin(yaw) * delta[:, 0] + torch.cos(yaw) * delta[:, 1]).abs()
+    return (min_distance - lateral).clamp(min=0.0, max=0.1)
+
+
+def feet_roll_l2(env: ManagerBasedRlEnv, foot_bodies: tuple[str, ...]) -> torch.Tensor:
+    """Sum of foot roll angles squared: keep the soles flat sideways."""
+    robot: Entity = env.scene["robot"]
+    roll, _ = _roll_yaw(robot.data.body_link_quat_w[:, _foot_ids(robot, foot_bodies)])
+    return torch.square(roll).sum(dim=1)
+
+
+def feet_yaw_diff_l2(env: ManagerBasedRlEnv, foot_bodies: tuple[str, ...]) -> torch.Tensor:
+    """(right foot yaw - left foot yaw)^2: feet point the same way."""
+    robot: Entity = env.scene["robot"]
+    _, yaw = _roll_yaw(robot.data.body_link_quat_w[:, _foot_ids(robot, foot_bodies)])
+    return torch.square(_wrap(yaw[:, 1] - yaw[:, 0]))

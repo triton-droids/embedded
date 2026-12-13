@@ -23,6 +23,7 @@ import torch
 
 from k1_contract import CHECKPOINT, JOINTS
 from k1_mjlab.env_cfg import make_k1_walk_env_cfg
+from k1_mjlab.robot import FOOT_BODIES
 from mjlab.envs import ManagerBasedRlEnv
 
 
@@ -45,6 +46,8 @@ def main() -> None:
     obs, _ = env.reset()
     total = torch.zeros(len(names), device=env.device)
     dev = {"standing": [], "walking": []}
+    heights, lateral = [], []
+    foot_ids, _ = robot.find_bodies(FOOT_BODIES, preserve_order=True)
     falls, steps = 0, round(args.seconds / env.step_dt)
     for _ in range(steps):
         with torch.no_grad():
@@ -56,12 +59,22 @@ def main() -> None:
         offset = robot.data.joint_pos - robot.data.default_joint_pos
         dev["walking"].append(offset[moving])
         dev["standing"].append(offset[~moving])
+        heights.append(robot.data.root_link_pos_w[:, 2].clone())
+        feet = robot.data.body_link_pos_w[:, foot_ids, :2]
+        quat = robot.data.root_link_quat_w
+        yaw = torch.atan2(2 * (quat[:, 0] * quat[:, 3] + quat[:, 1] * quat[:, 2]),
+                          1 - 2 * (quat[:, 2] ** 2 + quat[:, 3] ** 2))
+        delta = feet[:, 0] - feet[:, 1]
+        lateral.append((-torch.sin(yaw) * delta[:, 0] + torch.cos(yaw) * delta[:, 1]).abs())
 
     print(f"\n{steps} steps x {env.num_envs} envs, falls: {falls}")
     print(f"{'term':24s} {'weight':>8s} {'reward/weight per step':>24s}")
     for name, w, value in zip(names, weights.tolist(), (total / steps).tolist()):
         print(f"{name:24s} {w:+8.3g} {value / w if w else 0.0:+24.4f}")
 
+    h, d = torch.cat(heights), torch.cat(lateral)
+    print(f"\ntrunk height: mean {h.mean():.3f} m (5%-95%: {h.quantile(0.05):.3f}-{h.quantile(0.95):.3f})")
+    print(f"feet sideways distance: mean {d.mean():.3f} m, 1% {d.quantile(0.01):.3f}, 5% {d.quantile(0.05):.3f}")
     print("\nRMS joint offset from the default pose (rad):")
     print(f"{'joint':30s} {'standing':>9s} {'walking':>9s}")
     rms = {k: torch.cat(v).pow(2).mean(dim=0).sqrt() for k, v in dev.items()}

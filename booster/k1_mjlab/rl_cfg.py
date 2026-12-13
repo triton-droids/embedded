@@ -40,7 +40,7 @@ def make_k1_critic_rl_cfg() -> RslRlOnPolicyRunnerCfg:
             entropy_coef=0.0,
             num_learning_epochs=5,
             num_mini_batches=4,
-            gamma=0.99,
+            gamma=0.995,  # booster_gym's: a ~4 s horizon (1 / (1 - gamma) steps)
             lam=0.95,
             value_loss_coef=1.0,
             use_clipped_value_loss=True,
