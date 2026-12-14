@@ -9,6 +9,7 @@
 #include <behaviortree_cpp/contrib/json.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -78,6 +79,23 @@ public:
     cfg.chase_max_speed = declare_parameter<double>("chase_max_speed", cfg.chase_max_speed);
     cfg.search_sweep_s = declare_parameter<double>("search_sweep_s", cfg.search_sweep_s);
     cfg.search_turn_s = declare_parameter<double>("search_turn_s", cfg.search_turn_s);
+    cfg.orbit_enabled = declare_parameter<bool>("orbit_enabled", cfg.orbit_enabled);
+    cfg.orbit_enter_rad = declare_parameter<double>("orbit_enter_rad", cfg.orbit_enter_rad);
+    cfg.orbit_exit_rad = declare_parameter<double>("orbit_exit_rad", cfg.orbit_exit_rad);
+    cfg.orbit_radius_m = declare_parameter<double>("orbit_radius_m", cfg.orbit_radius_m);
+    cfg.orbit_vy_speed = declare_parameter<double>("orbit_vy_speed", cfg.orbit_vy_speed);
+    cfg.field_guard_enabled = declare_parameter<bool>(
+        "field_guard_enabled", cfg.field_guard_enabled);
+    cfg.field_half_length_m = declare_parameter<double>(
+        "field_half_length_m", cfg.field_half_length_m);
+    cfg.field_half_width_m = declare_parameter<double>(
+        "field_half_width_m", cfg.field_half_width_m);
+    cfg.field_margin_m = declare_parameter<double>("field_margin_m", cfg.field_margin_m);
+    cfg.active_glance_enabled = declare_parameter<bool>(
+        "active_glance_enabled", cfg.active_glance_enabled);
+    cfg.glance_sigma_xy_m = declare_parameter<double>(
+        "glance_sigma_xy_m", cfg.glance_sigma_xy_m);
+    global_pose_timeout_s_ = declare_parameter<double>("global_pose_timeout_s", 2.0);
 
     base_frame_ = get_parameter("base_frame").as_string();
     ball_timeout_s_ = get_parameter("ball_status_timeout_s").as_double();
@@ -153,6 +171,18 @@ public:
           g.header = msg->header;
           g.point = msg->pose.position;
           goal_world_ = g;
+        });
+
+    global_pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        "/localization/global_pose", 5,
+        [this](const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg) {
+          onGlobalPose(*msg);
+        });
+
+    global_status_sub_ = create_subscription<std_msgs::msg::String>(
+        "/localization/global_status", 5,
+        [this](const std_msgs::msg::String::SharedPtr msg) {
+          onGlobalStatus(msg->data);
         });
 
     cmd_vel_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(cmd_vel_topic_, 2);
@@ -311,6 +341,32 @@ private:
     }
   }
 
+  void onGlobalPose(const geometry_msgs::msg::PoseWithCovarianceStamped& msg)
+  {
+    const double px = msg.pose.pose.position.x;
+    const double py = msg.pose.pose.position.y;
+    const auto& q = msg.pose.pose.orientation;
+    const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                  1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    if (std::isfinite(px) && std::isfinite(py) && std::isfinite(yaw)) {
+      robot_field_xy_ = Point2D{px, py};
+      robot_field_yaw_ = yaw;
+      last_global_pose_rx_ = nowSec();
+    }
+  }
+
+  void onGlobalStatus(const std::string& raw)
+  {
+    auto j = nlohmann::json::parse(raw, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+      return;
+    }
+    if (j.contains("sigma_xy") && j["sigma_xy"].is_number()) {
+      loc_sigma_xy_ = j["sigma_xy"].get<double>();
+      last_global_status_rx_ = nowSec();
+    }
+  }
+
   void onTestOverride(const std::string& raw)
   {
     auto j = nlohmann::json::parse(raw, nullptr, false);
@@ -411,6 +467,16 @@ private:
           Point2D{goal_world_->point.x, goal_world_->point.y});
     }
 
+    if (last_global_pose_rx_.has_value() &&
+        (now - *last_global_pose_rx_) <= global_pose_timeout_s_) {
+      obs.robot_field_xy = robot_field_xy_;
+      obs.robot_field_yaw = robot_field_yaw_;
+    }
+    if (last_global_status_rx_.has_value() &&
+        (now - *last_global_status_rx_) <= global_pose_timeout_s_) {
+      obs.loc_sigma_xy = loc_sigma_xy_;
+    }
+
     if (allow_test_override_ && test_override_.active) {
       // Real latched estop remains fail-closed: override can trigger test estop
       // but never clear a real estop from humanoid_safety.
@@ -444,6 +510,7 @@ private:
     cmd.header.stamp = get_clock()->now();
     cmd.header.frame_id = base_frame_;
     cmd.twist.linear.x = intent.vx;
+    cmd.twist.linear.y = intent.vy;
     cmd.twist.angular.z = intent.wz;
     cmd_vel_pub_->publish(cmd);
 
@@ -467,6 +534,7 @@ private:
       {"high_level_state", intent.high_level_state},
       {"active_node", intent.active_node},
       {"vx", intent.vx},
+      {"vy", intent.vy},
       {"wz", intent.wz},
       {"head_track_ball", intent.head_track_ball},
       {"kick_foot", intent.kick_foot},
@@ -581,6 +649,12 @@ private:
   std::optional<double> last_ball_rx_;
 
   std::optional<geometry_msgs::msg::PointStamped> goal_world_;
+  double global_pose_timeout_s_{2.0};
+  std::optional<Point2D> robot_field_xy_;
+  std::optional<double> robot_field_yaw_;
+  std::optional<double> last_global_pose_rx_;
+  double loc_sigma_xy_{0.0};
+  std::optional<double> last_global_status_rx_;
 
   std::mutex bt_mutex_;  // guards bt_ against reload vs tick (multi-threaded executors)
   std::unique_ptr<SoccerBehaviorTree> bt_;
@@ -592,6 +666,8 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr walk_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr ball_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr global_pose_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr global_status_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sim_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr test_override_sub_;
 

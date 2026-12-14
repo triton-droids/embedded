@@ -1042,6 +1042,10 @@ class BallChaseVision(Node):
             "velocity": floats(out.x[2:]) if out is not None else None,
             "position_std_m": (float(math.sqrt(max(out.P[0, 0], out.P[1, 1])))
                                if out is not None else None),
+            "position_cov": (
+                [float(out.P[0, 0]), float(out.P[0, 1]), float(out.P[1, 1])]
+                if out is not None else None
+            ),
             "since_seen_s": float(now_ros - out.last_seen) if out is not None else None,
             "confidence": float(out.confidence) if out is not None else 0.0,
             "chase": chase.mode,

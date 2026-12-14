@@ -89,6 +89,8 @@ void registerSoccerNodes(BT::BehaviorTreeFactory& factory,
   factory.registerNodeType<HaltAndClearMemory>("HaltAndClearMemory", ctx);
   factory.registerNodeType<IsNavHold>("IsNavHold", ctx);
   factory.registerNodeType<HoldAndScanFeatures>("HoldAndScanFeatures", ctx);
+  factory.registerNodeType<IsNearFieldBoundary>("IsNearFieldBoundary", ctx);
+  factory.registerNodeType<RecoverInsideField>("RecoverInsideField", ctx);
 
   factory.registerNodeType<IsKickInFlightOrCooldown>("IsKickInFlightOrCooldown", ctx);
   factory.registerNodeType<HoldZeroForKick>("HoldZeroForKick", ctx);
@@ -101,6 +103,8 @@ void registerSoccerNodes(BT::BehaviorTreeFactory& factory,
   factory.registerNodeType<HoldZeroForSettle>("HoldZeroForSettle", ctx);
   factory.registerNodeType<SlowLineUpApproach>("SlowLineUpApproach", ctx);
   factory.registerNodeType<TurnToLineUpFoot>("TurnToLineUpFoot", ctx);
+  factory.registerNodeType<NeedsOrbitBehindBall>("NeedsOrbitBehindBall", ctx);
+  factory.registerNodeType<OrbitBehindBall>("OrbitBehindBall", ctx);
 
   factory.registerNodeType<CanDribble>("CanDribble", ctx);
   factory.registerNodeType<DribblePush>("DribblePush", ctx);
@@ -209,6 +213,91 @@ BT::NodeStatus HoldAndScanFeatures::tick()
   setOutput("wz", 0.0);
   setOutput("has_head_yaw", true);
   setOutput("head_yaw", head_yaw);
+  setOutput("high_level", std::string("safety"));
+  setOutput("active_node", name());
+  return BT::NodeStatus::SUCCESS;
+}
+
+IsNearFieldBoundary::IsNearFieldBoundary(const std::string& name,
+                                         const BT::NodeConfig& config,
+                                         std::shared_ptr<RuntimeContext> ctx)
+: BT::ConditionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList IsNearFieldBoundary::providedPorts()
+{
+  return {};
+}
+
+BT::NodeStatus IsNearFieldBoundary::tick()
+{
+  const auto& cfg = ctx_->cfg;
+  const auto& obs = ctx_->obs;
+  if (!cfg.field_guard_enabled || obs.nav_mode != "navigate" ||
+      !obs.robot_field_xy.has_value() || !obs.robot_field_xy->isFinite() ||
+      !obs.robot_field_yaw.has_value() || !std::isfinite(*obs.robot_field_yaw)) {
+    ctx_->hysteresis["field_boundary"] = false;
+    return BT::NodeStatus::FAILURE;
+  }
+  const double limit_x = std::max(0.2, cfg.field_half_length_m - cfg.field_margin_m);
+  const double limit_y = std::max(0.2, cfg.field_half_width_m - cfg.field_margin_m);
+  const double max_over = std::max(
+      std::abs(obs.robot_field_xy->x) - limit_x,
+      std::abs(obs.robot_field_xy->y) - limit_y);
+  const bool prev = ctx_->hysteresis["field_boundary"];
+  const bool active = prev ? (max_over > -cfg.field_exit_hysteresis_m) : (max_over > 0.0);
+  ctx_->hysteresis["field_boundary"] = active;
+  return active ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+RecoverInsideField::RecoverInsideField(const std::string& name,
+                                       const BT::NodeConfig& config,
+                                       std::shared_ptr<RuntimeContext> ctx)
+: BT::SyncActionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList RecoverInsideField::providedPorts()
+{
+  return {
+    BT::OutputPort<double>("vx"),
+    BT::OutputPort<double>("vy"),
+    BT::OutputPort<double>("wz"),
+    BT::OutputPort<std::string>("high_level"),
+    BT::OutputPort<std::string>("active_node")
+  };
+}
+
+BT::NodeStatus RecoverInsideField::tick()
+{
+  const auto& cfg = ctx_->cfg;
+  const auto& obs = ctx_->obs;
+  double vx = 0.0;
+  double wz = 0.0;
+  if (obs.robot_field_xy.has_value() && obs.robot_field_xy->isFinite() &&
+      obs.robot_field_yaw.has_value() && std::isfinite(*obs.robot_field_yaw)) {
+    const double safe_x = std::max(
+        0.0, cfg.field_half_length_m - cfg.field_margin_m - cfg.field_exit_hysteresis_m - 0.15);
+    const double safe_y = std::max(
+        0.0, cfg.field_half_width_m - cfg.field_margin_m - cfg.field_exit_hysteresis_m - 0.15);
+    const double rx = obs.robot_field_xy->x;
+    const double ry = obs.robot_field_xy->y;
+    const double tx = clampVal(rx, -safe_x, safe_x);
+    const double ty = clampVal(ry, -safe_y, safe_y);
+    const double dx = tx - rx;
+    const double dy = ty - ry;
+    const double dist = std::hypot(dx, dy);
+    if (dist > 1e-3) {
+      const double desired_yaw = std::atan2(dy, dx);
+      const double yaw_err = wrapAngle(desired_yaw - *obs.robot_field_yaw);
+      wz = clampVal(1.5 * yaw_err, -cfg.boundary_max_wz, cfg.boundary_max_wz);
+      if (std::abs(yaw_err) <= 0.45) {
+        vx = clampVal(0.8 * dist, 0.05, cfg.boundary_return_speed);
+      }
+    }
+  }
+  setOutput("vx", vx);
+  setOutput("vy", 0.0);
+  setOutput("wz", wz);
   setOutput("high_level", std::string("safety"));
   setOutput("active_node", name());
   return BT::NodeStatus::SUCCESS;
@@ -545,6 +634,105 @@ BT::NodeStatus TurnToLineUpFoot::tick()
   return BT::NodeStatus::SUCCESS;
 }
 
+NeedsOrbitBehindBall::NeedsOrbitBehindBall(const std::string& name,
+                                           const BT::NodeConfig& config,
+                                           std::shared_ptr<RuntimeContext> ctx)
+: BT::ConditionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList NeedsOrbitBehindBall::providedPorts()
+{
+  return {};
+}
+
+BT::NodeStatus NeedsOrbitBehindBall::tick()
+{
+  const auto& cfg = ctx_->cfg;
+  const auto& obs = ctx_->obs;
+  if (!cfg.orbit_enabled || !validBall(obs) ||
+      !obs.goal_base_xy.has_value() || !obs.goal_base_xy->isFinite()) {
+    ctx_->hysteresis["orbit_behind_ball"] = false;
+    ctx_->orbit_dir = 0;
+    return BT::NodeStatus::FAILURE;
+  }
+  const double gerr = goalHeadingError(obs);
+  const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
+  (void)bearing;
+  const bool prev = ctx_->hysteresis["orbit_behind_ball"];
+  const double enter_tol = (dist <= cfg.kick_target_x + 0.18)
+      ? std::min(cfg.orbit_enter_rad, cfg.goal_align_tol_rad)
+      : cfg.orbit_enter_rad;
+  const double exit_tol = std::min(cfg.orbit_exit_rad, cfg.goal_align_tol_rad * 0.8);
+  const bool active = prev ? (std::abs(gerr) > exit_tol)
+                           : (std::abs(gerr) > enter_tol);
+  ctx_->hysteresis["orbit_behind_ball"] = active;
+  if (!active) {
+    ctx_->orbit_dir = 0;
+    return BT::NodeStatus::FAILURE;
+  }
+  if (ctx_->orbit_dir == 0) {
+    ctx_->orbit_dir = (gerr >= 0.0) ? -1 : 1;
+  }
+  return BT::NodeStatus::SUCCESS;
+}
+
+OrbitBehindBall::OrbitBehindBall(const std::string& name,
+                                 const BT::NodeConfig& config,
+                                 std::shared_ptr<RuntimeContext> ctx)
+: BT::SyncActionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList OrbitBehindBall::providedPorts()
+{
+  return {
+    BT::OutputPort<double>("vx"),
+    BT::OutputPort<double>("vy"),
+    BT::OutputPort<double>("wz"),
+    BT::OutputPort<bool>("track_ball"),
+    BT::OutputPort<std::string>("high_level"),
+    BT::OutputPort<std::string>("active_node")
+  };
+}
+
+BT::NodeStatus OrbitBehindBall::tick()
+{
+  const auto& cfg = ctx_->cfg;
+  const auto& obs = ctx_->obs;
+  const auto& ball = *obs.ball_base_xy;
+  const auto [dist, bearing] = ballDistBearing(ball);
+
+  if (obs.goal_base_xy.has_value() && obs.goal_base_xy->isFinite()) {
+    const double gx = obs.goal_base_xy->x - ball.x;
+    const double gy = obs.goal_base_xy->y - ball.y;
+    const double gdist = std::hypot(gx, gy);
+    if (gdist > 1e-4) {
+      ctx_->orbit_target_base_xy = Point2D{
+        ball.x - cfg.orbit_radius_m * (gx / gdist),
+        ball.y - cfg.orbit_radius_m * (gy / gdist)
+      };
+    }
+  }
+
+  const double dir = (ctx_->orbit_dir != 0)
+      ? static_cast<double>(ctx_->orbit_dir)
+      : ((goalHeadingError(obs) >= 0.0) ? -1.0 : 1.0);
+  const double wz = clampVal(1.6 * bearing, -cfg.orbit_max_wz, cfg.orbit_max_wz);
+  double vx = 0.0;
+  double vy = 0.0;
+  if (std::abs(bearing) <= cfg.orbit_bearing_gate_rad) {
+    vx = clampVal(0.8 * (dist - cfg.orbit_radius_m), -cfg.orbit_max_vx, cfg.orbit_max_vx);
+    vy = dir * cfg.orbit_vy_speed;
+  }
+
+  setOutput("vx", vx);
+  setOutput("vy", vy);
+  setOutput("wz", wz);
+  setOutput("track_ball", true);
+  setOutput("high_level", std::string("kick"));
+  setOutput("active_node", name());
+  return BT::NodeStatus::SUCCESS;
+}
+
 // ============================================================================
 // 3. Dribble State Nodes
 // ============================================================================
@@ -647,11 +835,46 @@ AimHeadAtBall::AimHeadAtBall(const std::string& name, const BT::NodeConfig& conf
 
 BT::PortsList AimHeadAtBall::providedPorts()
 {
-  return {BT::OutputPort<bool>("track_ball")};
+  return {
+    BT::OutputPort<bool>("track_ball"),
+    BT::OutputPort<bool>("has_head_yaw"),
+    BT::OutputPort<double>("head_yaw")
+  };
 }
 
 BT::NodeStatus AimHeadAtBall::tick()
 {
+  const auto& cfg = ctx_->cfg;
+  const auto& obs = ctx_->obs;
+  if (cfg.active_glance_enabled && validBall(obs) && obs.ball_state == "tracking" &&
+      std::isfinite(obs.loc_sigma_xy) && obs.loc_sigma_xy >= cfg.glance_sigma_xy_m) {
+    const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
+    (void)bearing;
+    if (dist >= cfg.glance_min_ball_dist_m) {
+      const bool in_window = ctx_->last_glance_started_at.has_value() &&
+          (obs.now - *ctx_->last_glance_started_at) >= 0.0 &&
+          (obs.now - *ctx_->last_glance_started_at) < cfg.glance_duration_s;
+      const bool due = !ctx_->last_glance_started_at.has_value() ||
+          (obs.now - *ctx_->last_glance_started_at) >= cfg.glance_interval_s;
+      if (in_window || due) {
+        if (!in_window) {
+          ctx_->last_glance_started_at = obs.now;
+          ctx_->glance_side = -ctx_->glance_side;
+        }
+        double yaw = static_cast<double>(ctx_->glance_side) * cfg.glance_head_yaw_rad;
+        if (obs.goal_base_xy.has_value() && obs.goal_base_xy->isFinite()) {
+          yaw = clampVal(std::atan2(obs.goal_base_xy->y, obs.goal_base_xy->x),
+                         -cfg.glance_head_yaw_rad, cfg.glance_head_yaw_rad);
+        }
+        ctx_->active_glance_now = true;
+        setOutput("track_ball", false);
+        setOutput("has_head_yaw", true);
+        setOutput("head_yaw", yaw);
+        return BT::NodeStatus::SUCCESS;
+      }
+    }
+  }
+  ctx_->active_glance_now = false;
   setOutput("track_ball", true);
   return BT::NodeStatus::SUCCESS;
 }

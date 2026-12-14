@@ -225,6 +225,7 @@ void SoccerBehaviorTree::syncBlackboardInputs()
 
   // Reset single-writer intent keys to safe defaults before ticking.
   bb->set("out_vx", 0.0);
+  bb->set("out_vy", 0.0);
   bb->set("out_wz", 0.0);
   bb->set("out_track_ball", false);
   bb->set("out_has_head_yaw", false);
@@ -239,6 +240,7 @@ void SoccerBehaviorTree::syncIntentFromBlackboard()
   auto bb = tree_.rootBlackboard();
   Intent out;
   out.vx = bb->get<double>("out_vx");
+  out.vy = bb->get<double>("out_vy");
   out.wz = bb->get<double>("out_wz");
   out.head_track_ball = bb->get<bool>("out_track_ball");
   if (bb->get<bool>("out_has_head_yaw")) {
@@ -297,6 +299,9 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"ball_speed", finiteOrNull(obs.ball_speed)},
     {"ball_pos_std", finiteOrNull(obs.ball_pos_std)},
     {"goal_base_xy", optPoint(obs.goal_base_xy)},
+    {"robot_field_xy", optPoint(obs.robot_field_xy)},
+    {"robot_field_yaw", optVal(obs.robot_field_yaw)},
+    {"loc_sigma_xy", finiteOrNull(obs.loc_sigma_xy)},
     {"standing", obs.standing},
     {"walk_kick", obs.walk_kick},
     {"walk_kicks", obs.walk_kicks},
@@ -308,11 +313,15 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"cooldown_until", optVal(c.cooldown_until)},
     {"standing_since", optVal(c.standing_since)},
     {"last_ball_bearing_rad", finiteOrNull(c.last_ball_bearing_rad)},
+    {"orbit_dir", c.orbit_dir},
+    {"orbit_target_base_xy", optPoint(c.orbit_target_base_xy)},
+    {"active_glance_now", c.active_glance_now},
     {"hysteresis", hyst},
     {"reject_reason", c.reject_reason},
   };
   j["intent"] = {
     {"vx", in.vx},
+    {"vy", in.vy},
     {"wz", in.wz},
     {"head_track_ball", in.head_track_ball},
     {"head_yaw_offset_rad", optVal(in.head_yaw_offset_rad)},
@@ -333,6 +342,13 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"shoot_range_m", cfg.shoot_range_m},
     {"kick_enabled", cfg.kick_enabled},
     {"dribble_enabled", cfg.dribble_enabled},
+    {"orbit_enabled", cfg.orbit_enabled},
+    {"orbit_radius_m", cfg.orbit_radius_m},
+    {"field_guard_enabled", cfg.field_guard_enabled},
+    {"field_half_length_m", cfg.field_half_length_m},
+    {"field_half_width_m", cfg.field_half_width_m},
+    {"field_margin_m", cfg.field_margin_m},
+    {"active_glance_enabled", cfg.active_glance_enabled},
   };
   return j.dump();
 }

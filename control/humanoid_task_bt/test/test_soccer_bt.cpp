@@ -426,10 +426,10 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
   const auto snap = nlohmann::json::parse(bt.exportTreeSnapshotJson(42.5));
   EXPECT_DOUBLE_EQ(snap["tick_us"].get<double>(), 42.5);
   ASSERT_TRUE(snap["nodes"].is_array());
-  // soccer_bt.xml: 1 root + 3 safety/kick-lock groups (3 each) + KickBall (15)
-  // + Dribble (4) + Chase (4) + Search (4) = 37 nodes.
-  EXPECT_EQ(snap["nodes"].size(), 37u);
-  EXPECT_EQ(snap["node_count"].get<std::size_t>(), 37u);
+  // soccer_bt.xml: 1 root + 4 safety/kick-lock/field-guard groups (3 each)
+  // + KickBall (18, incl. OrbitToGoalLine) + Dribble (4) + Chase (4) + Search (4) = 43 nodes.
+  EXPECT_EQ(snap["nodes"].size(), 43u);
+  EXPECT_EQ(snap["node_count"].get<std::size_t>(), 43u);
 
   std::set<int> uids;
   std::map<int, nlohmann::json> by_uid;
@@ -445,7 +445,7 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
     uids.insert(n["uid"].get<int>());
     by_uid[n["uid"].get<int>()] = n;
   }
-  EXPECT_EQ(uids.size(), 37u) << "UIDs must be unique";
+  EXPECT_EQ(uids.size(), 43u) << "UIDs must be unique";
 
   // Root is first with parent -1; every child link is mirrored by parent_uid.
   EXPECT_EQ(snap["nodes"][0]["parent_uid"].get<int>(), -1);
@@ -467,7 +467,9 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
   EXPECT_EQ(named["SafetyBodyGuard"]["status"], "FAILURE");
   EXPECT_EQ(named["IsBodyNotControllable"]["type"], "Condition");
   EXPECT_EQ(named["IsBodyNotControllable"]["ports"]["estop"], "{estop}");
-  EXPECT_EQ(named["RootPriority"]["children_uids"].size(), 7u);
+  EXPECT_EQ(named["RootPriority"]["children_uids"].size(), 8u);
+  EXPECT_TRUE(named.count("FieldBoundaryGuard"));
+  EXPECT_TRUE(named.count("OrbitToGoalLine"));
 
   EXPECT_EQ(snap["intent"]["high_level_state"], "search");
   EXPECT_EQ(snap["intent"]["active_node"], "SweepHeadLastKnown");
@@ -617,6 +619,122 @@ TEST(SoccerBTReload, InvalidXmlRejectedAndActiveTreePreserved)
   const auto intent = bt.tick(obs);
   EXPECT_EQ(intent.high_level_state, "safety");
   EXPECT_EQ(intent.active_node, "HaltAndClearMemory");
+}
+
+TEST(SoccerBT, OrbitBehindBallWhenGoalMisalignedAndHysteresis)
+{
+  SoccerBTConfig cfg;
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+
+  Observation obs;
+  obs.now = 1.0;
+  obs.robot_mode = "walk";
+  obs.nav_mode = "navigate";
+  obs.ball_state = "tracking";
+  obs.ball_base_xy = Point2D{0.42, 0.0};
+  obs.ball_pos_std = 0.03;
+  // Goal is to the left (+y) of the ball -> robot needs to strafe right (vy < 0) to get behind ball.
+  obs.goal_base_xy = Point2D{0.42, 1.5};
+
+  auto intent = bt.tick(obs);
+  EXPECT_EQ(intent.high_level_state, "kick");
+  EXPECT_EQ(intent.active_node, "OrbitBehindBall");
+  EXPECT_LT(intent.vy, 0.0);
+  EXPECT_TRUE(intent.head_track_ball);
+  const auto snap = nlohmann::json::parse(bt.exportTreeSnapshotJson());
+  EXPECT_FALSE(snap["memory"]["orbit_target_base_xy"].is_null());
+
+  // Goal now roughly aligned straight ahead (< orbit_exit_rad) -> exits orbit into line-up.
+  obs.now = 1.2;
+  obs.goal_base_xy = Point2D{1.8, 0.05};
+  intent = bt.tick(obs);
+  EXPECT_NE(intent.active_node, "OrbitBehindBall");
+  EXPECT_DOUBLE_EQ(intent.vy, 0.0);
+}
+
+TEST(SoccerBT, FieldBoundaryGuardRecoversInsideFieldWithoutPreemptingKick)
+{
+  SoccerBTConfig cfg;
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+
+  Observation obs;
+  obs.now = 2.0;
+  obs.robot_mode = "walk";
+  obs.nav_mode = "navigate";
+  obs.ball_state = "tracking";
+  obs.ball_base_xy = Point2D{1.5, 0.0};
+  obs.ball_pos_std = 0.04;
+  // Beyond safe x limit (4.5 - 0.35 = 4.15), facing outward (+x, yaw=0).
+  obs.robot_field_xy = Point2D{4.30, 0.0};
+  obs.robot_field_yaw = 0.0;
+
+  auto intent = bt.tick(obs);
+  EXPECT_EQ(intent.high_level_state, "safety");
+  EXPECT_EQ(intent.active_node, "RecoverInsideField");
+  EXPECT_DOUBLE_EQ(intent.vx, 0.0);
+  EXPECT_NE(intent.wz, 0.0);
+
+  // Turned back toward field interior (yaw=pi) -> walks back inside.
+  obs.now = 2.5;
+  obs.robot_field_yaw = 3.14159;
+  intent = bt.tick(obs);
+  EXPECT_EQ(intent.active_node, "RecoverInsideField");
+  EXPECT_GT(intent.vx, 0.0);
+
+  // Ongoing kick must NOT be preempted by FieldBoundaryGuard.
+  obs.now = 2.6;
+  obs.walk_kick = "kicking";
+  intent = bt.tick(obs);
+  EXPECT_EQ(intent.high_level_state, "kick");
+  EXPECT_EQ(intent.active_node, "HoldZeroForKick");
+
+  // Back safely inside field hysteresis band -> resumes normal chase.
+  obs.now = 3.0;
+  obs.walk_kick = "";
+  obs.robot_field_xy = Point2D{3.80, 0.0};
+  intent = bt.tick(obs);
+  EXPECT_EQ(intent.high_level_state, "chase");
+  EXPECT_EQ(intent.active_node, "WalkTowardBall");
+}
+
+TEST(SoccerBT, ActiveVisionGlanceDuringFarChaseWithHighLocSigma)
+{
+  SoccerBTConfig cfg;
+  cfg.glance_duration_s = 0.6;
+  cfg.glance_interval_s = 5.0;
+  cfg.glance_sigma_xy_m = 0.35;
+  cfg.glance_min_ball_dist_m = 1.2;
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+
+  Observation obs;
+  obs.now = 10.0;
+  obs.robot_mode = "walk";
+  obs.nav_mode = "navigate";
+  obs.ball_state = "tracking";
+  obs.ball_base_xy = Point2D{2.0, 0.0};
+  obs.ball_pos_std = 0.05;
+  obs.goal_base_xy = Point2D{2.5, 1.5};
+  obs.loc_sigma_xy = 0.50;
+
+  // Far chase with high loc_sigma_xy triggers a brief glance toward goal.
+  auto intent = bt.tick(obs);
+  EXPECT_EQ(intent.high_level_state, "chase");
+  EXPECT_FALSE(intent.head_track_ball);
+  ASSERT_TRUE(intent.head_yaw_offset_rad.has_value());
+  EXPECT_GT(*intent.head_yaw_offset_rad, 0.0);
+
+  // After glance_duration_s elapses, head locks back onto the ball.
+  obs.now = 10.7;
+  intent = bt.tick(obs);
+  EXPECT_TRUE(intent.head_track_ball);
+  EXPECT_FALSE(intent.head_yaw_offset_rad.has_value());
+
+  // Close ball (dribble zone) never triggers glance even if interval has elapsed.
+  obs.now = 20.0;
+  obs.ball_base_xy = Point2D{0.65, 0.0};
+  intent = bt.tick(obs);
+  EXPECT_EQ(intent.high_level_state, "dribble");
+  EXPECT_TRUE(intent.head_track_ball);
 }
 
 }  // namespace

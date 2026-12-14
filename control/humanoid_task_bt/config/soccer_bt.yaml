@@ -28,3 +28,16 @@ task_bt_node:
     chase_max_speed: 0.22
     search_sweep_s: 2.5
     search_turn_s: 5.0
+
+    # Tactical extensions: orbit-behind-ball, field boundary guard, active vision glance
+    orbit_enabled: true
+    orbit_enter_rad: 0.30
+    orbit_exit_rad: 0.12
+    orbit_radius_m: 0.42
+    orbit_vy_speed: 0.10
+    field_guard_enabled: true
+    field_half_length_m: 4.5
+    field_half_width_m: 3.0
+    field_margin_m: 0.35
+    active_glance_enabled: true
+    glance_sigma_xy_m: 0.35

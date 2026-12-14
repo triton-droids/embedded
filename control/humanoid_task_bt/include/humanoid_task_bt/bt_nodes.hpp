@@ -65,6 +65,30 @@ private:
   std::shared_ptr<RuntimeContext> ctx_;
 };
 
+class IsNearFieldBoundary : public BT::ConditionNode
+{
+public:
+  IsNearFieldBoundary(const std::string& name, const BT::NodeConfig& config,
+                      std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+};
+
+class RecoverInsideField : public BT::SyncActionNode
+{
+public:
+  RecoverInsideField(const std::string& name, const BT::NodeConfig& config,
+                     std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+};
+
 // ---- 2. Kick State Nodes ----
 class IsKickInFlightOrCooldown : public BT::ConditionNode
 {
@@ -191,6 +215,30 @@ class TurnToLineUpFoot : public BT::SyncActionNode
 public:
   TurnToLineUpFoot(const std::string& name, const BT::NodeConfig& config,
                    std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+};
+
+class NeedsOrbitBehindBall : public BT::ConditionNode
+{
+public:
+  NeedsOrbitBehindBall(const std::string& name, const BT::NodeConfig& config,
+                       std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+};
+
+class OrbitBehindBall : public BT::SyncActionNode
+{
+public:
+  OrbitBehindBall(const std::string& name, const BT::NodeConfig& config,
+                  std::shared_ptr<RuntimeContext> ctx);
   static BT::PortsList providedPorts();
   BT::NodeStatus tick() override;
 

@@ -25,6 +25,13 @@
                          high_level="{high_level}" active_node="{active_node}"/>
       </ReactiveSequence>
 
+      <!-- Field boundary guard: keep robot inside safe field margin (after OngoingKickLock) -->
+      <ReactiveSequence name="FieldBoundaryGuard">
+        <IsNearFieldBoundary/>
+        <RecoverInsideField vx="{out_vx}" vy="{out_vy}" wz="{out_wz}"
+                            high_level="{high_level}" active_node="{active_node}"/>
+      </ReactiveSequence>
+
       <ReactiveSequence name="KickBall">
         <CanAttemptKick/>
         <ReactiveFallback name="KickPhaseSelector">
@@ -42,6 +49,12 @@
                                  high_level="{high_level}" active_node="{active_node}"/>
             </ReactiveFallback>
           </ReactiveSequence>
+          <ReactiveSequence name="OrbitToGoalLine">
+            <NeedsOrbitBehindBall/>
+            <OrbitBehindBall vx="{out_vx}" vy="{out_vy}" wz="{out_wz}"
+                             track_ball="{out_track_ball}"
+                             high_level="{high_level}" active_node="{active_node}"/>
+          </ReactiveSequence>
           <ReactiveSequence name="LineUpApproach">
             <FootBearingOK/>
             <SlowLineUpApproach vx="{out_vx}" wz="{out_wz}" track_ball="{out_track_ball}"
@@ -55,7 +68,8 @@
       <!-- 3. Dribble state: push ball toward goal/forward inside close control zone -->
       <ReactiveSequence name="DribbleBall">
         <CanDribble/>
-        <AimHeadAtBall track_ball="{out_track_ball}"/>
+        <AimHeadAtBall track_ball="{out_track_ball}"
+                       has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"/>
         <DribblePush vx="{out_vx}" wz="{out_wz}"
                      high_level="{high_level}" active_node="{active_node}"/>
       </ReactiveSequence>
@@ -63,7 +77,8 @@
       <!-- 4. Chase state: approach tracked or coasting ball -->
       <ReactiveSequence name="ChaseBall">
         <HasBallTrack/>
-        <AimHeadAtBall track_ball="{out_track_ball}"/>
+        <AimHeadAtBall track_ball="{out_track_ball}"
+                       has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"/>
         <WalkTowardBall vx="{out_vx}" wz="{out_wz}"
                         high_level="{high_level}" active_node="{active_node}"/>
       </ReactiveSequence>
@@ -87,6 +102,8 @@
   <!-- Auto-generated manifest for Groot 2 (BT::writeTreeNodesModelXML) -->
   <TreeNodesModel>
     <Action ID="AimHeadAtBall">
+      <output_port name="has_head_yaw" type="bool"/>
+      <output_port name="head_yaw" type="double"/>
       <output_port name="track_ball" type="bool"/>
     </Action>
     <Condition ID="CanAttemptKick"/>
@@ -144,6 +161,23 @@
     <Condition ID="IsNavHold">
       <input_port name="nav_mode" type="std::string"/>
     </Condition>
+    <Condition ID="IsNearFieldBoundary"/>
+    <Condition ID="NeedsOrbitBehindBall"/>
+    <Action ID="OrbitBehindBall">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="track_ball" type="bool"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="vy" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="RecoverInsideField">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="vy" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
     <Action ID="SearchIdleHold">
       <output_port name="active_node" type="std::string"/>
       <output_port name="high_level" type="std::string"/>

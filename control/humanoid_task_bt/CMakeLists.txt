@@ -55,6 +55,21 @@ ament_target_dependencies(task_bt_node
   ament_index_cpp
 )
 
+# Deterministic closed-loop BT tactical benchmark CLI (zero rclcpp dependency)
+add_executable(soccer_bt_bench
+  src/soccer_bt_bench.cpp
+)
+set_target_properties(soccer_bt_bench PROPERTIES
+  BUILD_RPATH "$ORIGIN"
+  INSTALL_RPATH "$ORIGIN"
+)
+target_link_libraries(soccer_bt_bench
+  humanoid_task_bt_core
+)
+ament_target_dependencies(soccer_bt_bench
+  behaviortree_cpp
+)
+
 install(TARGETS
   humanoid_task_bt_core
   EXPORT export_${PROJECT_NAME}
@@ -65,6 +80,7 @@ install(TARGETS
 
 install(TARGETS
   task_bt_node
+  soccer_bt_bench
   DESTINATION lib/${PROJECT_NAME}
 )
 

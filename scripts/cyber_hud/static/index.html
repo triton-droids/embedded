@@ -274,9 +274,41 @@
   .tab-btn.active.motor-tab {
     background: rgba(245, 158, 11, 0.18); color: var(--amber); border-color: var(--amber);
   }
+  .tab-btn.active.tactical-tab {
+    background: rgba(52, 211, 153, 0.16); color: var(--emerald); border-color: var(--emerald);
+  }
   .tab-view { display: none !important; }
   .tab-view.active { display: grid !important; }
-  .tab-view.motor-view.active { display: flex !important; }
+  .tab-view.motor-view.active, .tab-view.tactical-view.active { display: flex !important; }
+  .pill.rec { background: rgba(244,63,94,0.22); color: #fda4af; border-color: var(--red); cursor: pointer; }
+  #pillRec { cursor: pointer; }
+
+  /* Tab 3: Tactical Field Map & Flight Recorder */
+  .tactical-view {
+    flex: 1; min-height: 0; flex-direction: column;
+    padding: 10px; gap: 8px; overflow: hidden;
+  }
+  .tac-layout {
+    display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(330px, 0.95fr);
+    gap: 10px; flex: 1; min-height: 0;
+  }
+  .tac-layout > .panel { min-height: 0; }
+  .tac-aside { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+  .tac-aside > .panel { min-height: 0; }
+  .tac-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tac-chk { font-size: 10px; color: var(--muted); display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+  .tac-chk input { accent-color: var(--emerald); }
+  .tac-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 4px; }
+  .tac-kv div { background: var(--card); border: 1px solid var(--border); border-radius: 4px; padding: 5px 7px; }
+  .tac-kv dt { font-size: 9.2px; color: var(--muted); }
+  .tac-kv dd { font-size: 11.8px; font-weight: 700; color: var(--text); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bb-list { list-style: none; margin-top: 6px; display: flex; flex-direction: column; gap: 4px; overflow: auto; flex: 1; min-height: 0; }
+  .bb-item {
+    background: var(--card); border: 1px solid var(--border); border-radius: 4px;
+    padding: 5px 7px; font-size: 10px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .bb-item a { color: var(--cyan); text-decoration: none; font-weight: 700; }
+  .bb-item a:hover { text-decoration: underline; }
 
   /* Tab 2: Motor & Calibration Console */
   .motor-view {
@@ -377,12 +409,14 @@
     <div class="tab-bar" role="tablist">
       <button class="tab-btn active" id="tabBtnHud" role="tab" aria-selected="true">01 · CYBER-HUD</button>
       <button class="tab-btn motor-tab" id="tabBtnMotor" role="tab" aria-selected="false">02 · MOTOR &amp; SAFETY</button>
+      <button class="tab-btn tactical-tab" id="tabBtnTactical" role="tab" aria-selected="false">03 · TACTICAL &amp; BLACKBOX</button>
     </div>
     <div class="header-right">
       <div class="host-box" title="Bridge URL (works standalone as static HTML)">
         <input id="hostInput" type="text" spellcheck="false" />
         <button id="connectBtn">LINK</button>
       </div>
+      <div class="pill dim" id="pillRec" title="Flight Recorder / Blackbox (click to open)">BB: 0s</div>
       <div class="pill dim" id="pillTime">T+000.0s</div>
       <div class="pill ok" id="pillEstop">ESTOP: CLEAR</div>
       <div class="pill cyan" id="pillMode">MODE: BOOT</div>
@@ -448,11 +482,13 @@
           <div class="bt-col">
             <div class="bt-head" data-branch="loc">2. SafetyLoc</div>
             <div class="bt-node" data-node="HoldAndScan">HoldAndScan<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="RecoverInsideField">FieldGuard<span class="st">IDLE</span></div>
           </div>
           <div class="bt-col">
             <div class="bt-head" data-branch="kick">3. KickBall</div>
             <div class="bt-node" data-node="SendKick">SendKick<span class="st">IDLE</span></div>
             <div class="bt-node" data-node="HoldSettle">HoldSettle<span class="st">IDLE</span></div>
+            <div class="bt-node" data-node="OrbitBehindBall">OrbitBall<span class="st">IDLE</span></div>
             <div class="bt-node" data-node="SlowLineUp">SlowLineUp<span class="st">IDLE</span></div>
             <div class="bt-node" data-node="TurnLineUp">TurnLineUp<span class="st">IDLE</span></div>
           </div>
@@ -694,6 +730,74 @@
       </section>
       </div>
     </details>
+  </section>
+
+  <!-- Tab 3: 2D Soccer Tactical Map & Flight Recorder / Blackbox -->
+  <section id="tabTactical" class="tab-view tactical-view" role="tabpanel" aria-labelledby="tabBtnTactical">
+    <div class="tac-layout">
+      <section class="panel accent-emerald">
+        <div class="panel-hdr">
+          <span style="color:var(--emerald)">01 // 2D Soccer Tactical Map (Field + Ball Cov + Intercept + STVL + BT)</span>
+          <div class="tac-controls">
+            <button class="mini" id="tacViewBtn">VIEW: FIELD (9×6m)</button>
+            <label class="tac-chk"><input type="checkbox" id="tacChkField" checked />Field</label>
+            <label class="tac-chk"><input type="checkbox" id="tacChkStvl" checked />STVL</label>
+            <label class="tac-chk"><input type="checkbox" id="tacChkCov" checked />Cov 1σ/2σ</label>
+            <label class="tac-chk"><input type="checkbox" id="tacChkPlan" checked />Orbit/Path</label>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="canvas-wrap" id="tacWrap">
+            <canvas id="tacticalCanvas"></canvas>
+          </div>
+          <div class="footer-strip" id="tacFooter">
+            Robot (--, --) | Ball (--) | Cov σ=-- | Intercept: -- | BT: --
+          </div>
+        </div>
+      </section>
+
+      <div class="tac-aside">
+        <section class="panel accent-cyan" style="flex:0 0 auto">
+          <div class="panel-hdr">
+            <span style="color:var(--cyan)">02 // Tactical Brain &amp; World Model</span>
+            <span class="tag" id="tacBtTag">BT: INIT</span>
+          </div>
+          <div class="panel-body" style="padding:7px 8px">
+            <dl class="tac-kv">
+              <div><dt>ACTIVE NODE</dt><dd id="tacActiveNode">—</dd></div>
+              <div><dt>STATE / NAV</dt><dd id="tacStateNav">—</dd></div>
+              <div><dt>CMD (vx, vy, wz)</dt><dd id="tacCmdVel">0.00, 0.00, 0.00</dd></div>
+              <div><dt>BALL (state / std)</dt><dd id="tacBallInfo">lost</dd></div>
+              <div><dt>LOC σ_xy / POSE</dt><dd id="tacLocInfo">—</dd></div>
+              <div><dt>ORBIT / GLANCE</dt><dd id="tacTactics">idle</dd></div>
+            </dl>
+          </div>
+        </section>
+
+        <section class="panel accent-amber" style="flex:1">
+          <div class="panel-hdr">
+            <span style="color:var(--amber)">03 // Flight Recorder &amp; Blackbox</span>
+            <span class="tag" id="bbStatusTag">RING 0/300</span>
+          </div>
+          <div class="panel-body" style="padding:7px 8px;gap:5px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px">
+              <span id="bbRingSummary" style="color:var(--muted)">Ring buffer: 0 frames (0.0s / 30s)</span>
+              <label class="tac-chk" style="color:var(--text)">
+                <input type="checkbox" id="bbAutoEstopChk" checked />Auto-dump on ESTOP
+              </label>
+            </div>
+            <div class="m-btn-row">
+              <button class="m-btn primary" id="bbDumpBtn" type="button">DUMP RING BUFFER</button>
+              <button class="m-btn danger" id="bbMcapBtn" type="button">START MCAP REC</button>
+            </div>
+            <div id="bbFeedback" style="font-size:10px;color:var(--cyan);min-height:14px">
+              Ready · Ring captures are compatible with --replay
+            </div>
+            <ul class="bb-list" id="bbCaptureList"></ul>
+          </div>
+        </section>
+      </div>
+    </div>
   </section>
 
   <dialog id="mActionDialog" class="m-dialog">
@@ -1463,19 +1567,26 @@
   }
 
   // ---------------- Tab Switcher + Motor Console Logic ----------------
-  let activeTab = (params.get('tab') || '').toLowerCase() === 'motor' ? 'motor' : 'hud';
+  const initTab = (params.get('tab') || '').toLowerCase();
+  let activeTab = (initTab === 'motor' || initTab === 'tactical') ? initTab : 'hud';
   function setTab(name) {
     activeTab = name;
     document.getElementById('tabHud').classList.toggle('active', name === 'hud');
     document.getElementById('tabMotor').classList.toggle('active', name === 'motor');
+    document.getElementById('tabTactical').classList.toggle('active', name === 'tactical');
     document.getElementById('tabBtnHud').classList.toggle('active', name === 'hud');
     document.getElementById('tabBtnMotor').classList.toggle('active', name === 'motor');
+    document.getElementById('tabBtnTactical').classList.toggle('active', name === 'tactical');
     document.getElementById('tabBtnHud').setAttribute('aria-selected', String(name === 'hud'));
     document.getElementById('tabBtnMotor').setAttribute('aria-selected', String(name === 'motor'));
+    document.getElementById('tabBtnTactical').setAttribute('aria-selected', String(name === 'tactical'));
     if (name === 'motor') pollMotorOnce();
+    if (name === 'tactical') pollBlackboxOnce();
   }
   document.getElementById('tabBtnHud').onclick = () => setTab('hud');
   document.getElementById('tabBtnMotor').onclick = () => setTab('motor');
+  document.getElementById('tabBtnTactical').onclick = () => setTab('tactical');
+  document.getElementById('pillRec').onclick = () => setTab('tactical');
 
   const mEl = id => document.getElementById(id);
   const mFmt = v => Number.isFinite(v) ? v.toFixed(3) : '—';
@@ -1853,6 +1964,365 @@
   setInterval(() => { if (activeTab === 'motor' && !stillMode) pollMotorOnce(); }, 200);
   setTab(activeTab);
 
+  // ---------------- Tab 3: 2D Soccer Tactical Map & Blackbox Recorder ----------------
+  let tacViewMode = 'field'; // 'field' | 'local'
+  let bbState = null;
+
+  const tacViewBtn = document.getElementById('tacViewBtn');
+  if (tacViewBtn) {
+    tacViewBtn.onclick = () => {
+      tacViewMode = tacViewMode === 'field' ? 'local' : 'field';
+      tacViewBtn.textContent = tacViewMode === 'field' ? 'VIEW: FIELD (9×6m)' : 'VIEW: LOCAL (5×5m)';
+    };
+  }
+
+  function drawCovEllipse(ctx, cx, cy, cov3, scalePx, sigmaMult, strokeStyle, fillStyle) {
+    if (!Array.isArray(cov3) || cov3.length < 3) return;
+    const a = Number(cov3[0]), b = Number(cov3[1]), d = Number(cov3[2]);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(d)) return;
+    const tr = a + d;
+    const disc = Math.sqrt(Math.max(0, (a - d) * (a - d) + 4 * b * b));
+    const l1 = Math.max(1e-6, 0.5 * (tr + disc));
+    const l2 = Math.max(1e-6, 0.5 * (tr - disc));
+    const rx = Math.sqrt(l1) * sigmaMult * scalePx;
+    const ry = Math.sqrt(l2) * sigmaMult * scalePx;
+    const angle = 0.5 * Math.atan2(2 * b, a - d);
+    ctx.save();
+    ctx.translate(cx, cy);
+    // Canvas y points down while world y points up -> negate angle
+    ctx.rotate(-angle);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, Math.max(2, rx), Math.max(2, ry), 0, 0, Math.PI * 2);
+    if (fillStyle) { ctx.fillStyle = fillStyle; ctx.fill(); }
+    if (strokeStyle) { ctx.strokeStyle = strokeStyle; ctx.lineWidth = 1.4; ctx.stroke(); }
+    ctx.restore();
+  }
+
+  function drawTacticalMap() {
+    const c = document.getElementById('tacticalCanvas');
+    if (!c) return;
+    const f = fitCanvas(c);
+    if (!f) return;
+    const { ctx, w, h } = f;
+    ctx.clearRect(0, 0, w, h);
+
+    const s = latest || {};
+    const gp = s.global_pose;
+    const lo = s.leg_odom;
+    const gt = s.gt_odom;
+    const rx = gp ? gp.x : (lo ? lo[0] : (gt ? gt[0] : 0));
+    const ry = gp ? gp.y : (lo ? lo[1] : (gt ? gt[1] : 0));
+    const ryaw = gp ? gp.yaw : (lo ? lo[3] : (gt ? gt[3] : 0));
+
+    const showField = document.getElementById('tacChkField')?.checked ?? true;
+    const showStvl = document.getElementById('tacChkStvl')?.checked ?? true;
+    const showCov = document.getElementById('tacChkCov')?.checked ?? true;
+    const showPlan = document.getElementById('tacChkPlan')?.checked ?? true;
+
+    const btCfg = s.bt_tree?.cfg || {};
+    const fieldHalfL = Number(btCfg.field_half_length_m || 4.5);
+    const fieldHalfW = Number(btCfg.field_half_width_m || 3.0);
+    const fieldMargin = Number(btCfg.field_margin_m || 0.35);
+
+    let cxW = 0, cyW = 0, spanX = fieldHalfL * 2 + 1.6, spanY = fieldHalfW * 2 + 1.4;
+    if (tacViewMode === 'local') {
+      cxW = rx; cyW = ry; spanX = 5.4; spanY = 5.4;
+    }
+    const scale = Math.min((w - 28) / spanX, (h - 28) / spanY);
+    const toX = x => w * 0.5 + (x - cxW) * scale;
+    const toY = y => h * 0.5 - (y - cyW) * scale;
+
+    // Background grid (1 m)
+    ctx.strokeStyle = 'rgba(148,163,184,0.09)';
+    ctx.lineWidth = 1;
+    const gx0 = Math.floor(cxW - spanX * 0.6), gx1 = Math.ceil(cxW + spanX * 0.6);
+    const gy0 = Math.floor(cyW - spanY * 0.6), gy1 = Math.ceil(cyW + spanY * 0.6);
+    for (let x = gx0; x <= gx1; x++) {
+      ctx.beginPath(); ctx.moveTo(toX(x), 0); ctx.lineTo(toX(x), h); ctx.stroke();
+    }
+    for (let y = gy0; y <= gy1; y++) {
+      ctx.beginPath(); ctx.moveTo(0, toY(y)); ctx.lineTo(w, toY(y)); ctx.stroke();
+    }
+
+    // Standard 9x6m KidSize Soccer Field + BT boundary guard margin
+    if (showField) {
+      const fx0 = toX(-fieldHalfL), fy0 = toY(fieldHalfW);
+      const fw = fieldHalfL * 2 * scale, fh = fieldHalfW * 2 * scale;
+      ctx.fillStyle = 'rgba(16, 68, 48, 0.22)';
+      ctx.fillRect(fx0, fy0, fw, fh);
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(fx0, fy0, fw, fh);
+      // Center line & circle
+      ctx.beginPath(); ctx.moveTo(toX(0), fy0); ctx.lineTo(toX(0), fy0 + fh); ctx.stroke();
+      ctx.beginPath(); ctx.arc(toX(0), toY(0), 0.75 * scale, 0, Math.PI * 2); ctx.stroke();
+      // Goals (2.6m wide, 0.6m deep)
+      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2;
+      ctx.strokeRect(toX(-fieldHalfL - 0.6), toY(1.3), 0.6 * scale, 2.6 * scale);
+      ctx.strokeRect(toX(fieldHalfL), toY(1.3), 0.6 * scale, 2.6 * scale);
+      // BT FieldBoundaryGuard safe margin
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = 'rgba(244, 63, 94, 0.45)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(
+        toX(-(fieldHalfL - fieldMargin)),
+        toY(fieldHalfW - fieldMargin),
+        (fieldHalfL - fieldMargin) * 2 * scale,
+        (fieldHalfW - fieldMargin) * 2 * scale
+      );
+      ctx.restore();
+    }
+
+    // STVL persistent obstacles & dynamic tracked robot obstacles
+    if (showStvl) {
+      const pObs = s.persist_obs || [];
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.50)';
+      for (const p of pObs) {
+        ctx.fillRect(toX(p[0]) - 2, toY(p[1]) - 2, 4, 4);
+      }
+      const tObs = s.track_obs || [];
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.78)';
+      for (const p of tObs) {
+        ctx.beginPath(); ctx.arc(toX(p[0]), toY(p[1]), 3.5, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // Trails (GT & Leg Odom)
+    const drawTrail = (pts, color) => {
+      if (!Array.isArray(pts) || pts.length < 2) return;
+      ctx.strokeStyle = color; ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const px = toX(p[0]), py = toY(p[1]);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    };
+    drawTrail(s.gt_trail, 'rgba(52, 211, 153, 0.55)');
+    drawTrail(s.leg_trail, 'rgba(34, 211, 238, 0.65)');
+
+    // Planned paths (Global A* & Local A* detour)
+    if (showPlan) {
+      drawTrail(s.global_path, 'rgba(168, 85, 247, 0.75)');
+      drawTrail(s.astar_path, s.astar_blocked ? 'rgba(245, 158, 11, 0.92)' : 'rgba(56, 189, 248, 0.85)');
+    }
+
+    // Robot pose + localization covariance ellipse
+    if (showCov && gp?.cov) {
+      drawCovEllipse(ctx, toX(rx), toY(ry), gp.cov, scale, 2.0, 'rgba(34,211,238,0.65)', 'rgba(34,211,238,0.10)');
+    }
+    ctx.save();
+    ctx.translate(toX(rx), toY(ry));
+    ctx.rotate(-ryaw);
+    ctx.fillStyle = '#22d3ee';
+    ctx.strokeStyle = '#0b111b';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(12, 0); ctx.lineTo(-8, -7); ctx.lineTo(-5, 0); ctx.lineTo(-8, 7); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+    // Goal marker
+    if (s.goal_pose) {
+      const gx = toX(s.goal_pose.x), gy = toY(s.goal_pose.y);
+      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(gx, gy, 7, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#fbbf24'; ctx.font = '10px monospace';
+      ctx.fillText('GOAL', gx + 9, gy + 3);
+    }
+
+    // Ball world model + anisotropic covariance ellipse + velocity + intercept lead point
+    const wm = s.ball_status?.world_model || {};
+    const bPos = wm.position || wm.ball_odom;
+    if (Array.isArray(bPos) && bPos.length >= 2) {
+      const bx = Number(bPos[0]), by = Number(bPos[1]);
+      const bpx = toX(bx), bpy = toY(by);
+      if (showCov) {
+        if (Array.isArray(wm.position_cov) && wm.position_cov.length >= 3) {
+          drawCovEllipse(ctx, bpx, bpy, wm.position_cov, scale, 2.0, 'rgba(245,158,11,0.45)', 'rgba(245,158,11,0.08)');
+          drawCovEllipse(ctx, bpx, bpy, wm.position_cov, scale, 1.0, 'rgba(251,191,36,0.85)', 'rgba(251,191,36,0.14)');
+        } else if (Number.isFinite(wm.position_std_m)) {
+          const r1 = Math.max(3, wm.position_std_m * scale);
+          ctx.strokeStyle = 'rgba(251,191,36,0.8)'; ctx.lineWidth = 1.3;
+          ctx.beginPath(); ctx.arc(bpx, bpy, r1, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
+      // Ball velocity vector
+      if (Array.isArray(wm.velocity) && wm.velocity.length >= 2) {
+        const vx = Number(wm.velocity[0]), vy = Number(wm.velocity[1]);
+        if (Math.hypot(vx, vy) > 0.03) {
+          ctx.strokeStyle = '#fde047'; ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.moveTo(bpx, bpy); ctx.lineTo(toX(bx + vx * 0.8), toY(by + vy * 0.8)); ctx.stroke();
+        }
+      }
+      // Intercept / lead point
+      if (showPlan && Array.isArray(wm.chase_point) && wm.chase_point.length >= 2) {
+        const ix = toX(wm.chase_point[0]), iy = toY(wm.chase_point[1]);
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = '#34d399'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(bpx, bpy); ctx.lineTo(ix, iy); ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#34d399';
+        ctx.beginPath();
+        ctx.moveTo(ix, iy - 6); ctx.lineTo(ix + 6, iy); ctx.lineTo(ix, iy + 6); ctx.lineTo(ix - 6, iy); ctx.closePath();
+        ctx.fill();
+      }
+      // Ball dot
+      ctx.fillStyle = '#f97316';
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(bpx, bpy, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+
+    // BT Orbit target (transformed from base_footprint to world via robot pose)
+    const orb = s.bt_tree?.memory?.orbit_target_base_xy;
+    if (showPlan && orb && Number.isFinite(orb.x) && Number.isFinite(orb.y)) {
+      const ox = rx + orb.x * Math.cos(ryaw) - orb.y * Math.sin(ryaw);
+      const oy = ry + orb.x * Math.sin(ryaw) + orb.y * Math.cos(ryaw);
+      const opx = toX(ox), opy = toY(oy);
+      ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(opx, opy, 7, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(opx - 9, opy); ctx.lineTo(opx + 9, opy);
+      ctx.moveTo(opx, opy - 9); ctx.lineTo(opx, opy + 9); ctx.stroke();
+    }
+
+    // Update Tactical Brain DOM card & footer
+    const bt = s.bt || {};
+    const mem = s.bt_tree?.memory || {};
+    const gs = s.global_status || {};
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt('tacBtTag', `BT: ${(bt.high_level_state || 'init').toUpperCase()}`);
+    setTxt('tacActiveNode', bt.active_node || '—');
+    setTxt('tacStateNav', `${bt.high_level_state || '—'} / ${bt.nav_mode || '—'}`);
+    setTxt('tacCmdVel', `${Number(bt.vx || 0).toFixed(2)}, ${Number(bt.vy || 0).toFixed(2)}, ${Number(bt.wz || 0).toFixed(2)}`);
+    setTxt('tacBallInfo', `${wm.status || bt.ball_state || 'lost'} · σ=${Number.isFinite(wm.position_std_m) ? wm.position_std_m.toFixed(2) + 'm' : '—'}`);
+    setTxt('tacLocInfo', `${Number.isFinite(gs.sigma_xy) ? gs.sigma_xy.toFixed(2) + 'm' : '—'} · (${rx.toFixed(2)}, ${ry.toFixed(2)})`);
+    const tacFlags = [];
+    if (mem.orbit_dir) tacFlags.push(`ORBIT(${mem.orbit_dir > 0 ? 'CCW' : 'CW'})`);
+    if (mem.active_glance_now) tacFlags.push('GLANCE');
+    if (wm.lead) tacFlags.push('INTERCEPT');
+    setTxt('tacTactics', tacFlags.length ? tacFlags.join(' · ') : 'nominal');
+    setTxt(
+      'tacFooter',
+      `Robot (${rx.toFixed(2)}, ${ry.toFixed(2)})m yaw=${(ryaw * 57.3).toFixed(0)}° | ` +
+      `Ball ${Array.isArray(bPos) ? `(${bPos[0].toFixed(2)}, ${bPos[1].toFixed(2)})` : '(--)'} | ` +
+      `Intercept: ${wm.lead ? 'LEAD' : 'direct'} | BT: ${bt.active_node || '--'}`
+    );
+  }
+
+  function renderBlackbox(data) {
+    bbState = data;
+    const ring = data.ring || {};
+    const mcap = data.mcap || {};
+    const pill = document.getElementById('pillRec');
+    if (pill) {
+      if (mcap.recording) {
+        pill.className = 'pill rec';
+        pill.textContent = `● REC ${Number(mcap.duration_s || 0).toFixed(0)}s`;
+      } else {
+        pill.className = 'pill dim';
+        pill.textContent = `BB: ${Number(ring.span_s || 0).toFixed(0)}s`;
+      }
+    }
+    const tag = document.getElementById('bbStatusTag');
+    if (tag) tag.textContent = mcap.recording ? `MCAP REC ${mcap.duration_s}s` : `RING ${ring.frames || 0}/${ring.max_frames || 300}`;
+    const sum = document.getElementById('bbRingSummary');
+    if (sum) sum.textContent = `Ring buffer: ${ring.frames || 0} frames (${Number(ring.span_s || 0).toFixed(1)}s / ${ring.window_s || 30}s)`;
+    const chk = document.getElementById('bbAutoEstopChk');
+    if (chk) chk.checked = Boolean(ring.auto_dump_on_estop);
+    const mcapBtn = document.getElementById('bbMcapBtn');
+    if (mcapBtn) {
+      mcapBtn.textContent = mcap.recording ? 'STOP MCAP REC' : 'START MCAP REC';
+      mcapBtn.disabled = !mcap.recording && !mcap.ros2_available;
+    }
+    const ul = document.getElementById('bbCaptureList');
+    if (ul) {
+      const caps = data.captures || [];
+      if (!caps.length) {
+        ul.innerHTML = '<li class="bb-item" style="color:var(--muted)">No saved blackbox captures yet.</li>';
+      } else {
+        ul.replaceChildren(...caps.map(cap => {
+          const li = document.createElement('li');
+          li.className = 'bb-item';
+          const kb = ((cap.size_bytes || 0) / 1024).toFixed(1);
+          const left = document.createElement('span');
+          left.textContent = `${cap.name} · ${cap.kind === 'rosbag2_mcap' ? 'MCAP' : (cap.frames || 0) + 'f'} · ${kb} KB`;
+          li.append(left);
+          if (cap.downloadable) {
+            const a = document.createElement('a');
+            a.href = `${baseUrl}/api/blackbox/download?name=${encodeURIComponent(cap.name)}`;
+            a.textContent = 'DOWNLOAD';
+            li.append(a);
+          }
+          return li;
+        }));
+      }
+    }
+  }
+
+  async function pollBlackboxOnce() {
+    try {
+      const resp = await fetch(`${baseUrl}/api/blackbox/status`, { cache: 'no-store' });
+      if (resp.ok) renderBlackbox(await resp.json());
+    } catch (_) {}
+  }
+
+  const bbDumpBtn = document.getElementById('bbDumpBtn');
+  if (bbDumpBtn) {
+    bbDumpBtn.onclick = async () => {
+      const fb = document.getElementById('bbFeedback');
+      try {
+        const resp = await fetch(`${baseUrl}/api/blackbox/dump`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'manual' }),
+        });
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(res.error || `HTTP ${resp.status}`);
+        if (fb) fb.textContent = `Saved ${res.capture.name} (${res.capture.frames} frames, ${res.capture.span_s}s)`;
+        pollBlackboxOnce();
+      } catch (err) {
+        if (fb) fb.textContent = `Dump failed: ${err.message}`;
+      }
+    };
+  }
+
+  const bbMcapBtn = document.getElementById('bbMcapBtn');
+  if (bbMcapBtn) {
+    bbMcapBtn.onclick = async () => {
+      const fb = document.getElementById('bbFeedback');
+      const stop = Boolean(bbState?.mcap?.recording);
+      try {
+        const resp = await fetch(`${baseUrl}/api/blackbox/mcap/${stop ? 'stop' : 'start'}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tag: 'hud_mcap' }),
+        });
+        const res = await resp.json();
+        if (!resp.ok) throw new Error(res.error || `HTTP ${resp.status}`);
+        if (fb) fb.textContent = stop
+          ? `MCAP saved: ${res.name || 'done'} (${res.duration_s || 0}s)`
+          : `MCAP recording started (${res.status?.topics_count || 0} topics)`;
+        pollBlackboxOnce();
+      } catch (err) {
+        if (fb) fb.textContent = `MCAP action failed: ${err.message}`;
+      }
+    };
+  }
+
+  const bbAutoChk = document.getElementById('bbAutoEstopChk');
+  if (bbAutoChk) {
+    bbAutoChk.onchange = async () => {
+      try {
+        await fetch(`${baseUrl}/api/blackbox/auto_estop`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: bbAutoChk.checked }),
+        });
+      } catch (_) {}
+    };
+  }
+  setInterval(() => { if (!stillMode) pollBlackboxOnce(); }, 1000);
+  pollBlackboxOnce();
+
   // ---------------- 30-60 fps Smooth Canvas Render Loop ----------------
   function loop() {
     if (activeTab === 'hud') {
@@ -1860,6 +2330,8 @@
       drawYoloOverlay();
       drawSlamMap();
       drawImuAndNeck();
+    } else if (activeTab === 'tactical') {
+      drawTacticalMap();
     }
     requestAnimationFrame(loop);
   }

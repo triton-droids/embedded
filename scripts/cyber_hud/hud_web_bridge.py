@@ -34,7 +34,13 @@ from urllib.parse import parse_qs, urlsplit
 import cv2
 import numpy as np
 
+try:
+    from blackbox_recorder import BlackboxRecorder
+except ImportError:
+    from scripts.cyber_hud.blackbox_recorder import BlackboxRecorder
+
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _quat_to_rpy(x: float, y: float, z: float, w: float):
@@ -185,6 +191,11 @@ class TelemetryStore:
         self.leg_trail: deque = deque(maxlen=260)
         self.gt_trail: deque = deque(maxlen=260)
         self.leg_status: dict = {}
+        self.global_pose: dict | None = None
+        self.global_status: dict = {}
+        self.goal_pose: dict | None = None
+        self.track_obs: list[list[float]] = []
+        self.global_path: list[list[float]] = []
 
         self.body_imu = {'r': 0.0, 'p': 0.0, 'y': 0.0, 'an': 9.81, 'gn': 0.0}
         self.imu_hist: deque = deque(maxlen=90)
@@ -291,7 +302,7 @@ class TelemetryStore:
             start = (self.leg_odom[0], self.leg_odom[1]) if self.leg_odom else (0.0, 0.0)
             goal = None
             wm = self.ball_status.get('world_model', {}) if isinstance(self.ball_status, dict) else {}
-            b_odom = wm.get('ball_odom') or wm.get('position_odom')
+            b_odom = wm.get('position') or wm.get('ball_odom') or wm.get('position_odom')
             if isinstance(b_odom, (list, tuple)) and len(b_odom) >= 2:
                 goal = (float(b_odom[0]), float(b_odom[1]))
             elif self.ball_3d is not None and self.leg_odom is not None:
@@ -357,6 +368,41 @@ class TelemetryStore:
         with self.lock:
             self.walk_status = payload
             self._bump('walk_status')
+
+    def update_global_pose(self, x: float, y: float, yaw: float, cov_xx: float, cov_xy: float, cov_yy: float):
+        with self.lock:
+            self.global_pose = {
+                'x': round(float(x), 3),
+                'y': round(float(y), 3),
+                'yaw': round(float(yaw), 4),
+                'cov': [round(float(cov_xx), 5), round(float(cov_xy), 5), round(float(cov_yy), 5)],
+            }
+            self._bump('global_pose')
+
+    def update_global_status(self, payload: dict):
+        with self.lock:
+            self.global_status = payload
+            self._bump('global_status')
+
+    def update_goal_pose(self, frame_id: str, x: float, y: float):
+        with self.lock:
+            self.goal_pose = {'frame': frame_id, 'x': round(float(x), 3), 'y': round(float(y), 3)}
+            self._bump('goal_pose')
+
+    def update_track_grid(self, grid_i8: np.ndarray, ox: float, oy: float, res: float):
+        ys, xs = np.where(grid_i8 >= 50)
+        pts = []
+        step = max(1, len(xs) // 160)
+        for r, c in zip(ys[::step], xs[::step]):
+            pts.append([round(float(ox + (c + 0.5) * res), 2), round(float(oy + (r + 0.5) * res), 2)])
+        with self.lock:
+            self.track_obs = pts
+            self._bump('track_grid')
+
+    def update_global_path(self, pts: list[list[float]]):
+        with self.lock:
+            self.global_path = pts[:200]
+            self._bump('global_path')
 
     def update_ball_status(self, payload: dict):
         with self.lock:
@@ -561,6 +607,11 @@ class TelemetryStore:
                 'leg_trail': list(self.leg_trail),
                 'gt_trail': list(self.gt_trail),
                 'leg_status': dict(self.leg_status),
+                'global_pose': dict(self.global_pose) if self.global_pose is not None else None,
+                'global_status': dict(self.global_status),
+                'goal_pose': dict(self.goal_pose) if self.goal_pose is not None else None,
+                'track_obs': list(self.track_obs),
+                'global_path': list(self.global_path),
                 'costmap_meta': dict(self._cm_meta) if self._cm_meta is not None else None,
                 'persist_obs': persist_pts,
                 'astar_blocked': self.astar_blocked,
@@ -578,8 +629,8 @@ class TelemetryStore:
 def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: threading.Event):
     import rclpy
     from diagnostic_msgs.msg import DiagnosticArray
-    from geometry_msgs.msg import PointStamped, TwistStamped
-    from nav_msgs.msg import OccupancyGrid, Odometry
+    from geometry_msgs.msg import PointStamped, PoseStamped, PoseWithCovarianceStamped, TwistStamped
+    from nav_msgs.msg import OccupancyGrid, Odometry, Path as NavPath
     from rclpy.node import Node
     from rclpy.parameter import Parameter
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -635,6 +686,14 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
             self.create_subscription(Odometry, '/visual_slam/tracking/odometry', self._on_vio_odom, rel)
             self.create_subscription(String, '/leg_odometry/status', self._on_leg_status, rel)
             self.create_subscription(String, '/localization/leg_odometry/status', self._on_leg_status, rel)
+            self.create_subscription(PoseWithCovarianceStamped, '/localization/global_pose',
+                                     self._on_global_pose, qos_profile_sensor_data)
+            self.create_subscription(PoseWithCovarianceStamped, '/localization/global_pose',
+                                     self._on_global_pose, rel)
+            self.create_subscription(String, '/localization/global_status', self._on_global_status, rel)
+            self.create_subscription(PoseStamped, '/ball_chase/goal', self._on_goal_pose, rel)
+            self.create_subscription(OccupancyGrid, '/obstacles/track_grid', self._on_track_grid, rel)
+            self.create_subscription(NavPath, '/ball_chase/global_path', self._on_global_path, rel)
             # Body IMU & Joints
             self.create_subscription(Imu, '/imu/data_raw', self._on_imu, qos_profile_sensor_data)
             self.create_subscription(JointState, '/joint_states', self._on_joints, qos_profile_sensor_data)
@@ -830,6 +889,35 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
                        for s in msg.status), default=0)
             txt = '; '.join(f'{s.name}:{s.message}' for s in msg.status[:2]) if msg.status else 'ok'
             store.update_safety(lvl, txt)
+
+        def _on_global_pose(self, msg):
+            p = msg.pose.pose.position
+            q = msg.pose.pose.orientation
+            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            cov = msg.pose.covariance
+            store.update_global_pose(p.x, p.y, yaw, cov[0], cov[1], cov[7])
+
+        def _on_global_status(self, msg):
+            try:
+                store.update_global_status(json.loads(msg.data))
+            except Exception:
+                pass
+
+        def _on_goal_pose(self, msg):
+            p = msg.pose.position
+            store.update_goal_pose(msg.header.frame_id or 'world', p.x, p.y)
+
+        def _on_track_grid(self, msg):
+            w, h = msg.info.width, msg.info.height
+            if w > 0 and h > 0:
+                grid = np.asarray(msg.data, dtype=np.int8).reshape((h, w))
+                store.update_track_grid(grid, msg.info.origin.position.x,
+                                        msg.info.origin.position.y, msg.info.resolution)
+
+        def _on_global_path(self, msg):
+            pts = [[round(float(ps.pose.position.x), 3), round(float(ps.pose.position.y), 3)]
+                   for ps in msg.poses]
+            store.update_global_path(pts)
 
     from rclpy.signals import SignalHandlerOptions
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
@@ -1096,7 +1184,13 @@ class MotorProxy:
             return 502, json.dumps({'error': f'Upstream motor_web_node error: {e}'}).encode('utf-8')
 
 
-def make_handler(store: TelemetryStore, motor_proxy: MotorProxy, stream_hz: float, stop_ev: threading.Event):
+def make_handler(
+    store: TelemetryStore,
+    motor_proxy: MotorProxy,
+    stream_hz: float,
+    stop_ev: threading.Event,
+    blackbox: BlackboxRecorder | None = None,
+):
     period = 1.0 / max(1.0, min(30.0, stream_hz))
 
     class HudHttpHandler(BaseHTTPRequestHandler):
@@ -1126,27 +1220,77 @@ def make_handler(store: TelemetryStore, motor_proxy: MotorProxy, stream_hz: floa
             self.end_headers()
             self.wfile.write(body)
 
-        def do_POST(self):
-            parsed = urlsplit(self.path)
-            if parsed.path != '/api/motor/action':
-                self._send_bytes(405, 'application/json', json.dumps({'error': 'Unsupported endpoint'}).encode(), cors=False)
-                return
+        def _check_same_origin(self) -> bool:
             origin = self.headers.get('Origin')
             if ((origin and urlsplit(origin).netloc != self.headers.get('Host'))
                     or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
-                self._send_bytes(403, 'application/json', json.dumps({'error': 'Same-origin requests required'}).encode(), cors=False)
-                return
+                self._send_bytes(403, 'application/json',
+                                 json.dumps({'error': 'Same-origin requests required'}).encode(), cors=False)
+                return False
+            return True
+
+        def _read_json_body(self, optional: bool = False) -> tuple[bool, bytes, dict]:
             try:
                 length = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                self._send_bytes(400, 'application/json', json.dumps({'error': 'Invalid Content-Length'}).encode(), cors=False)
+                return False, b'', {}
+            if length == 0 and optional:
+                return True, b'{}', {}
+            try:
                 if not 0 < length <= 4096 or self.headers.get_content_type() != 'application/json':
                     raise ValueError('Expected a JSON body of at most 4096 bytes')
                 raw = self.rfile.read(length)
-                json.loads(raw.decode('utf-8'))
+                data = json.loads(raw.decode('utf-8'))
+                if not isinstance(data, dict):
+                    raise ValueError('Expected JSON object')
+                return True, raw, data
             except (ValueError, TypeError, UnicodeError) as error:
                 self._send_bytes(400, 'application/json', json.dumps({'error': str(error)}).encode(), cors=False)
+                return False, b'', {}
+
+        def do_POST(self):
+            parsed = urlsplit(self.path)
+            path = parsed.path
+
+            if path == '/api/motor/action':
+                if not self._check_same_origin():
+                    return
+                ok, raw, _ = self._read_json_body(optional=False)
+                if not ok:
+                    return
+                code, body = motor_proxy.forward_action(raw)
+                self._send_bytes(code, 'application/json', body, cors=False)
                 return
-            code, body = motor_proxy.forward_action(raw)
-            self._send_bytes(code, 'application/json', body, cors=False)
+
+            if path.startswith('/api/blackbox/'):
+                if blackbox is None:
+                    self._send_bytes(503, 'application/json', json.dumps({'error': 'Blackbox disabled'}).encode(), cors=False)
+                    return
+                if not self._check_same_origin():
+                    return
+                ok, _, data = self._read_json_body(optional=True)
+                if not ok:
+                    return
+                if path == '/api/blackbox/dump':
+                    meta = blackbox.dump_ring(reason=str(data.get('reason', 'manual')))
+                    self._send_bytes(200, 'application/json', json.dumps({'ok': True, 'capture': meta}).encode(), cors=False)
+                    return
+                if path == '/api/blackbox/auto_estop':
+                    blackbox.set_auto_estop(bool(data.get('enabled', True)))
+                    self._send_bytes(200, 'application/json', json.dumps({'ok': True, 'status': blackbox.status()}).encode(), cors=False)
+                    return
+                if path == '/api/blackbox/mcap/start':
+                    topics = data.get('topics') if isinstance(data.get('topics'), list) else None
+                    code, resp = blackbox.start_mcap(topics=topics, tag=str(data.get('tag', 'mcap')))
+                    self._send_bytes(code, 'application/json', json.dumps(resp).encode(), cors=False)
+                    return
+                if path == '/api/blackbox/mcap/stop':
+                    code, resp = blackbox.stop_mcap()
+                    self._send_bytes(code, 'application/json', json.dumps(resp).encode(), cors=False)
+                    return
+
+            self._send_bytes(405, 'application/json', json.dumps({'error': 'Unsupported endpoint'}).encode(), cors=False)
 
         def do_GET(self):
             parsed = urlsplit(self.path)
@@ -1177,6 +1321,35 @@ def make_handler(store: TelemetryStore, motor_proxy: MotorProxy, stream_hz: floa
             if path == '/api/motor/status':
                 body = json.dumps(motor_proxy.get_status(), separators=(',', ':')).encode()
                 self._send_bytes(200, 'application/json', body)
+                return
+
+            if path == '/api/blackbox/status':
+                if blackbox is None:
+                    self._send_bytes(503, 'application/json', json.dumps({'error': 'Blackbox disabled'}).encode())
+                    return
+                body = json.dumps(blackbox.status(), separators=(',', ':')).encode()
+                self._send_bytes(200, 'application/json', body)
+                return
+
+            if path == '/api/blackbox/download':
+                if blackbox is None:
+                    self._send_bytes(503, 'text/plain', b'Blackbox disabled')
+                    return
+                qs = parse_qs(parsed.query)
+                name = qs.get('name', [''])[0]
+                fpath = blackbox.resolve_download_file(name)
+                if fpath is None:
+                    self._send_bytes(404, 'text/plain', b'Capture not found')
+                    return
+                data = fpath.read_bytes()
+                self.send_response(200)
+                self._cors()
+                self.send_header('Content-Type', 'application/x-ndjson; charset=utf-8')
+                self.send_header('Content-Disposition', f'attachment; filename="{name}_events.jsonl"')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
                 return
 
             if path == '/api/stream':
@@ -1276,12 +1449,18 @@ def main():
     ap.add_argument('--replay', default='', help='Optional recorded capture dir to replay without ROS 2')
     ap.add_argument('--start-s', type=float, default=0.0, help='Replay start timestamp (s)')
     ap.add_argument('--speed', type=float, default=1.0, help='Replay speed multiplier')
+    ap.add_argument('--blackbox-dir', default=str(REPO_ROOT / 'log' / 'blackbox'),
+                    help='Directory for flight recorder ring dumps and MCAP bags')
+    ap.add_argument('--blackbox-sec', type=float, default=30.0,
+                    help='In-memory blackbox ring buffer window in seconds (default 30)')
     args = ap.parse_args()
 
     stop_ev = threading.Event()
     source = 'replay' if args.replay else 'ros2'
     store = TelemetryStore(source=source, jpeg_quality=args.jpeg_quality)
     motor_proxy = MotorProxy(store, motor_url=args.motor_url, enable_actions=args.enable_motor_actions)
+    blackbox = BlackboxRecorder(store, output_dir=Path(args.blackbox_dir), ring_seconds=args.blackbox_sec)
+    blackbox.start()
 
     if args.replay:
         feeder = threading.Thread(
@@ -1297,7 +1476,10 @@ def main():
         )
     feeder.start()
 
-    server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, motor_proxy, args.hz, stop_ev))
+    server = ThreadingHTTPServer(
+        (args.bind, args.port),
+        make_handler(store, motor_proxy, args.hz, stop_ev, blackbox=blackbox),
+    )
     server.daemon_threads = True
 
     def _handle_sig(_sig, _frame):
@@ -1313,6 +1495,7 @@ def main():
         server.serve_forever()
     finally:
         stop_ev.set()
+        blackbox.stop()
         server.server_close()
         feeder.join(timeout=2.0)
         print('[HUD] Shutdown complete', flush=True)

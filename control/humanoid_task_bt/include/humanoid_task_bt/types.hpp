@@ -75,6 +75,33 @@ struct SoccerBTConfig
 
   // Localization hold scan
   double hold_head_amp_rad{0.45};
+
+  // Orbit-behind-ball parameters (align robot behind ball toward goal)
+  bool orbit_enabled{true};
+  double orbit_enter_rad{0.30};
+  double orbit_exit_rad{0.12};
+  double orbit_radius_m{0.42};
+  double orbit_max_vx{0.10};
+  double orbit_vy_speed{0.10};
+  double orbit_max_wz{0.30};
+  double orbit_bearing_gate_rad{0.45};
+
+  // Field boundary guard (active when nav_mode=="navigate" and robot_field_xy is valid)
+  bool field_guard_enabled{true};
+  double field_half_length_m{4.5};
+  double field_half_width_m{3.0};
+  double field_margin_m{0.35};
+  double field_exit_hysteresis_m{0.20};
+  double boundary_return_speed{0.14};
+  double boundary_max_wz{0.30};
+
+  // Active vision glance during far chase when localization uncertainty grows
+  bool active_glance_enabled{true};
+  double glance_interval_s{6.0};
+  double glance_duration_s{0.7};
+  double glance_sigma_xy_m{0.35};
+  double glance_min_ball_dist_m{1.2};
+  double glance_head_yaw_rad{0.55};
 };
 
 struct Observation
@@ -88,6 +115,9 @@ struct Observation
   double ball_speed{0.0};
   double ball_pos_std{std::numeric_limits<double>::infinity()};
   std::optional<Point2D> goal_base_xy;
+  std::optional<Point2D> robot_field_xy;
+  std::optional<double> robot_field_yaw;
+  double loc_sigma_xy{0.0};
   bool standing{false};
   std::string walk_kick;                // "" | "requested" | "armed" | "kicking"
   int walk_kicks{0};
@@ -96,6 +126,7 @@ struct Observation
 struct Intent
 {
   double vx{0.0};
+  double vy{0.0};
   double wz{0.0};
   bool head_track_ball{false};
   std::optional<double> head_yaw_offset_rad;
@@ -117,12 +148,19 @@ struct RuntimeContext
   std::optional<double> cooldown_until;
   std::optional<double> standing_since;
   double last_ball_bearing_rad{0.0};
+  int orbit_dir{0};
+  std::optional<Point2D> orbit_target_base_xy;
+  std::optional<double> last_glance_started_at;
+  bool active_glance_now{false};
+  int glance_side{1};
   std::unordered_map<std::string, bool> hysteresis;
   std::string reject_reason;
 
   void resetIntent()
   {
     intent = Intent{};
+    orbit_target_base_xy.reset();
+    active_glance_now = false;
   }
 
   bool band(const std::string& key, double value, double enter_le, double exit_gt)
@@ -144,6 +182,10 @@ struct RuntimeContext
     kicks_at_request = 0;
     cooldown_until.reset();
     standing_since.reset();
+    orbit_dir = 0;
+    orbit_target_base_xy.reset();
+    last_glance_started_at.reset();
+    active_glance_now = false;
     hysteresis.clear();
     reject_reason.clear();
   }
