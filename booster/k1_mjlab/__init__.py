@@ -11,6 +11,7 @@ Files
   finetune.py      PPO that loads Booster's actor and critic_v1, trains both
   kick.py          task mode (loco/kick) and the kick observations it gates
   gated.py         MLP whose first layer gates the kick inputs (hard zero)
+  gating.py        wraps a reward/termination term to count in one mode only
   rl_cfg.py        network sizes and PPO settings
   scripts/         check_walk.py (does k1_walk.pt walk here?) and train.py
 

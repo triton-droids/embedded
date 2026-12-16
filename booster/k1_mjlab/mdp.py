@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
-
 from k1_contract import (
     ACTION_FILTER,
     ACTION_SCALE,

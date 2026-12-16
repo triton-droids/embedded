@@ -21,14 +21,13 @@ from __future__ import annotations
 import argparse
 
 import torch
+from k1_contract import CHECKPOINT
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.rl import RslRlVecEnvWrapper
 from rsl_rl.models import MLPModel
 
 from k1_mjlab.env_cfg import make_k1_walk_env_cfg
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, make_k1_critic_rl_cfg
-from mjlab.envs import ManagerBasedRlEnv
-from mjlab.rl import RslRlVecEnvWrapper
-
-from k1_contract import CHECKPOINT
 
 
 def main() -> None:

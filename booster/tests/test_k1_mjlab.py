@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import unittest
 
+import k1_walk
 import mujoco
 import numpy as np
 import torch
-
-import k1_walk
 from k1_contract import (
     ACTION_FILTER,
     CHECKPOINT,

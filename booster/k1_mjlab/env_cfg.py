@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import math
 
+import torch
+from k1_contract import DECIMATION, EFFORT_LIMIT, HISTORY, POLICY_DT
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs import mdp as envs_mdp
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
@@ -28,9 +30,6 @@ from mjlab.tasks.velocity import mdp as vel_mdp
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
 
-import torch
-
-from k1_contract import DECIMATION, EFFORT_LIMIT, HISTORY, POLICY_DT
 from k1_mjlab.mdp import (
     BoosterWalkActionCfg,
     booster_frame,
@@ -291,12 +290,18 @@ def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
       mode          2  one-hot [loco, kick]
     The network sees "actor" + "actor_kick" + "mode" (rl_cfg obs_groups), in
     that order, which the gated first layer relies on.
+
+    Rewards: every walk term, unchanged, gated to loco mode; kick terms
+    ("kick_*") gated to kick mode.
     """
+    from k1_mjlab.gating import KICK, LOCO, gate
     from k1_mjlab.kick import (
         KICK_ACTOR_TERMS,
         KICK_CRITIC_EXTRA_TERMS,
+        KICK_GROUP_SCALE,
         TaskModeCommandCfg,
         gated_kick_obs,
+        kick_alive,
         task_mode,
     )
 
@@ -320,4 +325,28 @@ def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
         concatenate_terms=True,
         enable_corruption=False,
     )
+
+    # --- Rewards, hard-gated by mode (gating.py). Every walk term is kept
+    # exactly as it is, but counts only in loco mode: in loco mode the reward
+    # is the walk's reward to the last digit, so critic_v1 stays correct there.
+    rewards = {name: gate(term, LOCO) for name, term in cfg.rewards.items()}
+    # Kick-mode terms. Each belongs to one of the paper's groups, whose scale
+    # multiplies its weight: tracking 2x, shooting 0.5x, everything else 1x.
+    # Now present: alive and the safety/regularization terms (same physical
+    # meaning and weights as the walk's copies). Phase 2b adds tracking (needs
+    # a kick clip), shooting (needs the ball), post-strike posture and the
+    # balance potential.
+    def kick(func, weight, group="other", **params):
+        term = RewardTermCfg(func=func, weight=weight * KICK_GROUP_SCALE[group], params=params)
+        return gate(term, KICK)
+
+    walk = cfg.rewards
+    rewards["kick_alive"] = kick(kick_alive, 4.0, pre_contact_scale=0.1)
+    for name in ("dof_pos_limits", "action_rate_l2", "torque_tiredness", "power", "collision"):
+        rewards[f"kick_{name}"] = kick(walk[name].func, walk[name].weight, **walk[name].params)
+    cfg.rewards = rewards
+    # Terminations stay shared: all three are plain fall criteria (tilt over
+    # 70 deg, trunk below 0.30 m) or the time limit, true for either mode.
+    # The paper's kick mode also uses "a strict fall criterion". A kick-only
+    # termination (e.g. too far from the clip) would be gate(term, KICK).
     return cfg

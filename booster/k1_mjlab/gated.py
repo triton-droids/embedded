@@ -33,8 +33,8 @@ updated from kick-mode rows only.
 from __future__ import annotations
 
 import torch
-from torch import nn
 from rsl_rl.models import MLPModel
+from torch import nn
 
 MODE_GROUP = "mode"
 KICK_SUFFIX = "_kick"

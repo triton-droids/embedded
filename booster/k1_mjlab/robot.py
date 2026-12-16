@@ -18,7 +18,6 @@ The inertias, joint limits, armature and collision geoms are untouched.
 from __future__ import annotations
 
 import mujoco
-
 from k1_contract import DEFAULT_POS, EFFORT_LIMIT, JOINTS, KD, KP, MJCF
 from mjlab.actuator import IdealPdActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg

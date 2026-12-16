@@ -20,11 +20,11 @@ from __future__ import annotations
 import argparse
 
 import torch
-
 from k1_contract import ACTION_SCALE, CHECKPOINT, POLICY_JOINTS
+from mjlab.envs import ManagerBasedRlEnv
+
 from k1_mjlab.env_cfg import make_k1_walk_env_cfg
 from k1_mjlab.robot import FOOT_BODIES
-from mjlab.envs import ManagerBasedRlEnv
 
 
 def load_actor(checkpoint, device):

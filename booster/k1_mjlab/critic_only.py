@@ -19,10 +19,9 @@ each update is a pure value-function regression.
 from __future__ import annotations
 
 import torch
+from k1_contract import CHECKPOINT
 from rsl_rl.algorithms import PPO
 from rsl_rl.utils.utils import resolve_optimizer
-
-from k1_contract import CHECKPOINT
 
 
 def load_booster_actor(actor: torch.nn.Module, checkpoint=CHECKPOINT) -> None:

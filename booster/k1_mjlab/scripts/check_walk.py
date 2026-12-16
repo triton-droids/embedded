@@ -15,11 +15,11 @@ import argparse
 import sys
 
 import torch
+from k1_contract import CHECKPOINT
+from mjlab.envs import ManagerBasedRlEnv
 
 import k1_mjlab  # noqa: F401  (registers the tasks)
-from k1_contract import CHECKPOINT
 from k1_mjlab.env_cfg import make_k1_walk_env_cfg
-from mjlab.envs import ManagerBasedRlEnv
 
 # (seconds, (vx, vy, wz), label), as booster/k1_walk.py.
 SCHEDULE = [

@@ -78,6 +78,8 @@ KICK_CRITIC_EXTRA_TERMS = (
 KICK_ACTOR_DIM = sum(w for _, w in KICK_ACTOR_TERMS)
 KICK_CRITIC_DIM = KICK_ACTOR_DIM + sum(w for _, w in KICK_CRITIC_EXTRA_TERMS)
 MODE_DIM = 2
+# The paper's reward group scales for kick mode (Sec. III / Table III).
+KICK_GROUP_SCALE = {"tracking": 2.0, "shooting": 0.5, "other": 1.0}
 
 
 @dataclass(kw_only=True)
@@ -106,6 +108,9 @@ class TaskModeCommand(CommandTerm):
         n, dev = self.num_envs, self.device
         self.is_kick = torch.zeros(n, dtype=torch.bool, device=dev)
         self.aim_angle = torch.zeros(n, device=dev)
+        # Has the foot touched the ball this episode? Stays False until phase
+        # 2 adds the ball; the kick's alive reward is cut 10x before it.
+        self.ball_touched = torch.zeros(n, dtype=torch.bool, device=dev)
         # Kick content, filled in phase 2. Zeros until then.
         self.buffers = {
             name: torch.zeros(n, width, device=dev)
@@ -132,6 +137,7 @@ class TaskModeCommand(CommandTerm):
             -self.cfg.aim_range, self.cfg.aim_range
         )
         self.aim_angle[env_ids] = torch.where(self.is_kick[env_ids], aim, 0.0)
+        self.ball_touched[env_ids] = False
         self._zero_velocity_command()
 
     def _update_command(self, env_ids: torch.Tensor | None) -> None:
@@ -165,3 +171,16 @@ def gated_kick_obs(
     """One kick quantity times is_kick: exactly 0 in loco mode (the hard gate)."""
     mode = _mode(env, command_name)
     return mode.kick_value(name) * mode.is_kick.float().unsqueeze(1)
+
+
+# --- Kick reward terms (gated to kick mode in env_cfg) -----------------------
+
+
+def kick_alive(
+    env: ManagerBasedRlEnv, pre_contact_scale: float = 0.1, command_name: str = "task"
+) -> torch.Tensor:
+    """1 per step alive, but only ``pre_contact_scale`` before the ball is
+    touched: the paper's fix for a policy that learns to stand still, since
+    standing safely would otherwise already earn the full alive reward."""
+    touched = _mode(env, command_name).ball_touched
+    return torch.where(touched, 1.0, pre_contact_scale)

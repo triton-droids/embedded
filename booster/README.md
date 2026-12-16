@@ -77,7 +77,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 13 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 20 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -131,6 +131,7 @@ mode, walk or kick:
 
 `make_k1_kick_env_cfg` and `make_k1_kick_rl_cfg` build the environment and the
 networks. `tests/test_k1_gated.py` checks that in walk mode the gated actor
-equals `k1_walk.pt` and the gated critic equals critic_v1. The kick content (a
-ball and a kick clip) comes in phase 2. Until then it is 0 and every env walks.
+equals `k1_walk.pt` and the gated critic equals critic_v1. Rewards are hard-gated the same way (`k1_mjlab/gating.py`): the walk terms
+count only in walk mode, unchanged, and the `kick_*` terms only in kick mode.
+The kick content (a ball and a kick clip) comes in phase 2. Until then it is 0 and every env walks.
 

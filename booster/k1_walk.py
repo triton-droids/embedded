@@ -39,11 +39,28 @@ from pathlib import Path
 import mujoco
 import numpy as np
 import torch
-
 from k1_contract import (  # booster/, this script's folder, is on sys.path
-    ACTION_FILTER, ACTION_SCALE, ARM_FIX_JOINT, ARM_FIX_OFFSET, CHECKPOINT, CLIP,
-    DECIMATION, DEFAULT_POS, DOF_VEL_SCALE, EFFORT_LIMIT, HISTORY, JOINTS, KD, KP,
-    MJCF, POLICY_DT, POLICY_JOINTS, POLICY_TO_MJ, VX_RANGE, VY_MAX, VYAW_MAX,
+    ACTION_FILTER,
+    ACTION_SCALE,
+    ARM_FIX_JOINT,
+    ARM_FIX_OFFSET,
+    CHECKPOINT,
+    CLIP,
+    DECIMATION,
+    DEFAULT_POS,
+    DOF_VEL_SCALE,
+    EFFORT_LIMIT,
+    HISTORY,
+    JOINTS,
+    KD,
+    KP,
+    MJCF,
+    POLICY_DT,
+    POLICY_JOINTS,
+    POLICY_TO_MJ,
+    VX_RANGE,
+    VY_MAX,
+    VYAW_MAX,
 )
 
 INIT_BASE = [0.0, 0.0, 0.6, 1.0, 0.0, 0.0, 0.0]  # pos, quat (w x y z)
