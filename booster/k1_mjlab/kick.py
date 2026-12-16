@@ -10,22 +10,33 @@ Every env is in one mode: walk (loco) or kick. The mode decides two things:
 2. Rewards (phase 2): every reward term is multiplied by the indicator of the
    mode it was written for, a hard 0 in the other mode.
 
-Kick observations, one frame each (no history):
+Kick observations (no history; the reference is given at FUTURE_FRAMES, i.e.
+now and 0.1, 0.2, 0.3 s ahead, so the policy sees the swing coming; past the
+clip's end the last frame repeats):
 
-  actor  (KICK_ACTOR_DIM = 51)
-    ref_joint_pos   20  reference joint position minus default, policy order
-    ref_joint_vel   20  reference joint velocity x 0.1 (Booster's scale)
-    ref_ori_b        6  reference root orientation seen from the robot's root,
-                        first two columns of the rotation matrix
-    ball_pos_b       3  ball position in the robot's root frame
-    aim              2  aim angle / 45 deg, and a reserved 0 (as the paper)
-  critic (KICK_CRITIC_DIM = 60): the actor's 51, plus what only the simulator
-    knows exactly
+  actor  (KICK_ACTOR_DIM = 129)
+    ref_joint_pos   20 x 4  reference joint position minus default, policy
+                            order, at each of FUTURE_FRAMES
+    ref_ori_b        6 x 4  reference root orientation seen from the robot's
+                            root (first two columns of the rotation matrix),
+                            at each of FUTURE_FRAMES
+    ref_joint_vel   20      reference joint velocity now, x 0.1 (Booster's scale)
+    ball_pos_b       3      ball position in the robot's root frame
+    aim              2      aim angle / 45 deg, and a reserved 0 (as the paper)
+  critic (KICK_CRITIC_DIM = 138): the actor's 129, plus what only the
+    simulator knows exactly
     ball_vel_b       3  ball velocity in the robot's root frame
     target_pos_b     2  target position, horizontal, in the robot's root frame
     ref_pos_b        3  reference root position seen from the robot's root
-    progress         1  time into the kick clip / clip length
+    progress         1  time into the kick clip / clip length. Critic only:
+                        the returns depend on how much of the clip is left,
+                        while the actor reads the timing from the future
+                        frames (DeepMimic and ASAP give a phase because they
+                        give no reference frames).
   mode (MODE_DIM = 2): one-hot [loco, kick], in both modes, never gated
+
+In kick mode the walk frame's velocity command is set to 0: the robot is not
+asked to walk while it kicks.
 
 Phase 1 (now): the mode, the gating and the widths are real; the kick content
 buffers stay 0 because there is no ball and no kick clip yet, and
@@ -40,7 +51,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
-
 from k1_contract import POLICY_JOINTS
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
 
@@ -48,13 +58,14 @@ if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
 
 AIM_REF = math.radians(45.0)  # aim angle that maps to 1.0, as in the paper
+FUTURE_FRAMES = (0, 5, 10, 15)  # policy steps ahead (50 Hz): 0, 0.1, 0.2, 0.3 s
 
 # (name, width) in the order they are concatenated. The tests and the gated
 # network read the widths from here.
 KICK_ACTOR_TERMS = (
-    ("ref_joint_pos", len(POLICY_JOINTS)),
+    ("ref_joint_pos", len(POLICY_JOINTS) * len(FUTURE_FRAMES)),
+    ("ref_ori_b", 6 * len(FUTURE_FRAMES)),
     ("ref_joint_vel", len(POLICY_JOINTS)),
-    ("ref_ori_b", 6),
     ("ball_pos_b", 3),
     ("aim", 2),
 )
@@ -77,6 +88,9 @@ class TaskModeCommandCfg(CommandTermCfg):
     """Aim angle drawn uniformly in [-aim_range, aim_range], as in the paper."""
     # One mode per episode: drawn at reset, never re-drawn in between.
     resampling_time_range: tuple[float, float] = (1.0e9, 1.0e9)
+    velocity_command_name: str = "twist"
+    """The walk's velocity command, zeroed in kick mode. It must come before
+    this term in cfg.commands, so this term runs after it each step."""
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
@@ -118,9 +132,16 @@ class TaskModeCommand(CommandTerm):
             -self.cfg.aim_range, self.cfg.aim_range
         )
         self.aim_angle[env_ids] = torch.where(self.is_kick[env_ids], aim, 0.0)
+        self._zero_velocity_command()
 
     def _update_command(self, env_ids: torch.Tensor | None) -> None:
-        pass  # phase 2: advance the clip, read the ball
+        # The velocity term may have re-drawn or re-aimed its command this step.
+        self._zero_velocity_command()
+        # phase 2: advance the clip, read the ball
+
+    def _zero_velocity_command(self) -> None:
+        twist = self._env.command_manager.get_term(self.cfg.velocity_command_name)
+        twist.vel_command_b[self.is_kick] = 0.0
 
     def _update_metrics(self) -> None:
         pass

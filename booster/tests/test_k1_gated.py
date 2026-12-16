@@ -20,17 +20,17 @@ from __future__ import annotations
 import unittest
 
 import torch
-from rsl_rl.models import MLPModel
-
-from k1_contract import CHECKPOINT
+from k1_contract import CHECKPOINT, HISTORY
 from k1_mjlab.critic_only import load_booster_actor
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg
 from k1_mjlab.finetune import load_critic
 from k1_mjlab.gated import GatedMLPModel
 from k1_mjlab.kick import KICK_ACTOR_DIM, KICK_CRITIC_DIM, MODE_DIM
+from k1_mjlab.mdp import FRAME_SIZE
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
+from rsl_rl.models import MLPModel
 
 
 def gated(obs, obs_set, out, normalize, std=None):
@@ -127,6 +127,44 @@ class GatedKickTest(unittest.TestCase):
         kick = {id(p) for p in actor.kick_parameters()}
         widths = sorted(p.shape for p in actor.parameters() if id(p) in kick)
         self.assertEqual(widths, sorted([torch.Size([HIDDEN[0], KICK_ACTOR_DIM]), torch.Size([HIDDEN[0]])]))
+
+
+class KickModeTest(unittest.TestCase):
+    """With every env in kick mode (kick_probability 1)."""
+
+    @classmethod
+    def setUpClass(cls):
+        torch.manual_seed(0)
+        cfg = make_k1_kick_env_cfg(kick_probability=1.0)
+        cfg.scene.num_envs = 8
+        cls.env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=cfg, device="cpu"))
+        booster = torch.jit.load(str(CHECKPOINT), map_location="cpu").actor
+        obs = cls.env.get_observations()
+        with torch.no_grad():
+            for _ in range(10):
+                obs, *_ = cls.env.step(booster(obs["actor"]))
+        cls.obs = obs
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.env.close()
+
+    def test_mode_is_kick(self):
+        mode = torch.tensor([[0.0, 1.0]]).expand(self.obs["mode"].shape[0], MODE_DIM)
+        self.assertTrue(torch.equal(self.obs["mode"], mode))
+
+    def test_velocity_command_is_zero(self):
+        twist = self.env.unwrapped.command_manager.get_command("twist")
+        self.assertTrue(torch.equal(twist, torch.zeros_like(twist)))
+        # And so is the command inside every frame of Booster's observation.
+        frames = self.obs["actor"].view(-1, HISTORY, FRAME_SIZE)
+        self.assertTrue(torch.equal(frames[:, -1, 6:9], torch.zeros_like(frames[:, -1, 6:9])))
+
+    def test_aim_is_in_the_kick_observation(self):
+        aim = self.obs["actor_kick"][:, -2:]  # the last term, see KICK_ACTOR_TERMS
+        self.assertTrue((aim[:, 0].abs() > 0).all())
+        self.assertTrue((aim[:, 0].abs() <= 1 / 3 + 1e-6).all())  # +-15 deg / 45 deg
+        self.assertTrue(torch.equal(aim[:, 1], torch.zeros_like(aim[:, 1])))
 
 
 if __name__ == "__main__":

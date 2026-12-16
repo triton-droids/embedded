@@ -286,8 +286,8 @@ def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
 
     Nothing of the walk changes: the "actor" and "critic" groups are the same
     690 and 85 numbers. Three groups are added (see kick.py):
-      actor_kick   51  kick inputs for the actor, 0 in loco mode
-      critic_kick  60  kick inputs for the critic, 0 in loco mode
+      actor_kick   129  kick inputs for the actor, 0 in loco mode
+      critic_kick  138  kick inputs for the critic, 0 in loco mode
       mode          2  one-hot [loco, kick]
     The network sees "actor" + "actor_kick" + "mode" (rl_cfg obs_groups), in
     that order, which the gated first layer relies on.
