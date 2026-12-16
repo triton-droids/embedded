@@ -12,6 +12,7 @@ train a kick from it.
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
 | `k1_mjlab/` | The K1 as an mjlab training environment, and critic training for `k1_walk.pt` | ours |
+| `motions/*.pt` | Retargeted K1 kick clips (50 Hz), made from our own videos | ours, `~/UCSD/droid/models` (`kick.sh`) |
 | `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py` | ours |
 
 The files copied from Booster are unchanged. Each folder's `UPSTREAM.txt` names
@@ -77,7 +78,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 20 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 26 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -135,3 +136,42 @@ equals `k1_walk.pt` and the gated critic equals critic_v1. Rewards are hard-gate
 count only in walk mode, unchanged, and the `kick_*` terms only in kick mode.
 The kick content (a ball and a kick clip) comes in phase 2. Until then it is 0 and every env walks.
 
+## Kick tracking: replaying a retargeted clip
+
+The kick clips are made outside this repo, from videos of a person kicking:
+GVHMR (video to human motion) and GMR (human to K1) in `~/UCSD/droid/models`
+(see its README). `./kick.sh all <name> --mirror` writes
+`models/motions/<name>.pt` and its left/right mirror. Copy both into
+`booster/motions/`.
+
+`Booster-K1-Kick-Track` is mjlab's motion-tracking task (BeyondMimic) on the
+K1. The policy learns to replay one clip with Booster's gains and Booster's
+20-joint action. The task answers whether the K1 can physically do a clip at
+all, before that clip is used in the gated kick. Details:
+`k1_mjlab/track_cfg.py`. Reading a `.pt` clip: `k1_mjlab/motion.py`.
+
+```bash
+mjlab/.venv/bin/python -m unittest booster/tests/test_k1_track.py      # clip format, poses vs the K1 model, env
+```
+```bash
+mjlab/.venv/bin/python -m k1_mjlab.scripts.train Booster-K1-Kick-Track \
+    --env.scene.num-envs 32 --agent.max-iterations 4 --gpu-ids None   # CPU smoke run, ~10 s
+```
+
+To pick a clip, add `--env.commands.motion.motion-file booster/motions/<name>.pt`
+(default: `kick_R_p000_t01.pt`). The full run uses `--env.scene.num-envs 4096`
+on a GPU (Antioch), for 5000 iterations by default. Each checkpoint also
+writes an ONNX file. It takes `obs` and `time_step`, returns the actions and
+the reference frame, and carries Booster's action contract as metadata.
+
+The run is good when:
+- `Mean episode length` reaches the episode cap (500 steps);
+- the `Episode_Termination` terms other than `time_out` fall to near 0;
+- the `error_body_pos` metric levels off at a few centimetres.
+
+To watch a trained policy:
+
+```bash
+mjlab/.venv/bin/python -m k1_mjlab.scripts.play Booster-K1-Kick-Track \
+    --checkpoint-file <run>/model_4999.pt --motion-file booster/motions/kick_R_p000_t01.pt
+```
