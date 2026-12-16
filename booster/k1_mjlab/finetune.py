@@ -31,9 +31,10 @@ CRITIC_CHECKPOINT = Path(__file__).resolve().parent.parent / "policies" / "k1_wa
 
 def load_critic(critic: torch.nn.Module, checkpoint=CRITIC_CHECKPOINT) -> None:
     """Copy a saved critic, observation normalizer included, into ``critic``."""
+    from k1_mjlab.gated import load_plain_into
+
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)["critic_state_dict"]
-    device = next(critic.parameters()).device
-    critic.load_state_dict({k: v.to(device) for k, v in state.items()})  # strict
+    load_plain_into(critic, state)  # strict; a gated critic's kick part stays 0
 
 
 class WarmStartPPO(PPO):

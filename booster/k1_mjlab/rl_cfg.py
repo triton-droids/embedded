@@ -73,3 +73,25 @@ def make_k1_walk_finetune_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     cfg.max_iterations = 1000
     cfg.save_interval = 100
     return cfg
+
+
+KICK_OBS_GROUPS = {
+    # Order matters: walk group, then "*_kick" groups, then "mode" (gated.py).
+    "actor": ("actor", "actor_kick", "mode"),
+    "critic": ("critic", "critic_kick", "mode"),
+}
+
+
+def make_k1_kick_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Gated actor and critic (gated.py) on make_k1_kick_env_cfg's groups.
+
+    Same hidden sizes as the walk networks, so Booster's actor and critic_v1
+    load into their walk parts. Phase 1 only builds and tests these; the
+    algorithm settings for the kick phases come later.
+    """
+    cfg = make_k1_critic_rl_cfg()
+    cfg.actor.class_name = "k1_mjlab.gated:GatedMLPModel"
+    cfg.critic.class_name = "k1_mjlab.gated:GatedMLPModel"
+    cfg.obs_groups = dict(KICK_OBS_GROUPS)
+    cfg.experiment_name = "k1_kick"
+    return cfg

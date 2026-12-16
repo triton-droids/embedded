@@ -279,3 +279,45 @@ def make_k1_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
     return cfg
 
+
+
+def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
+    """The walk environment plus a task mode and the gated kick observations.
+
+    Nothing of the walk changes: the "actor" and "critic" groups are the same
+    690 and 85 numbers. Three groups are added (see kick.py):
+      actor_kick   51  kick inputs for the actor, 0 in loco mode
+      critic_kick  60  kick inputs for the critic, 0 in loco mode
+      mode          2  one-hot [loco, kick]
+    The network sees "actor" + "actor_kick" + "mode" (rl_cfg obs_groups), in
+    that order, which the gated first layer relies on.
+    """
+    from k1_mjlab.kick import (
+        KICK_ACTOR_TERMS,
+        KICK_CRITIC_EXTRA_TERMS,
+        TaskModeCommandCfg,
+        gated_kick_obs,
+        task_mode,
+    )
+
+    cfg = make_k1_walk_env_cfg(play=play)
+    cfg.commands["task"] = TaskModeCommandCfg(kick_probability=kick_probability)
+
+    def group(terms):
+        return ObservationGroupCfg(
+            terms={
+                name: ObservationTermCfg(func=gated_kick_obs, params={"name": name})
+                for name, _ in terms
+            },
+            concatenate_terms=True,
+            enable_corruption=False,
+        )
+
+    cfg.observations["actor_kick"] = group(KICK_ACTOR_TERMS)
+    cfg.observations["critic_kick"] = group(KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS)
+    cfg.observations["mode"] = ObservationGroupCfg(
+        terms={"task_mode": ObservationTermCfg(func=task_mode)},
+        concatenate_terms=True,
+        enable_corruption=False,
+    )
+    return cfg

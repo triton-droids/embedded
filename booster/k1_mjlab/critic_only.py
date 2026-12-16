@@ -28,15 +28,20 @@ from k1_contract import CHECKPOINT
 def load_booster_actor(actor: torch.nn.Module, checkpoint=CHECKPOINT) -> None:
     """Copy k1_walk.pt's MLP weights into an rsl_rl MLPModel actor.
 
+    Works for a plain MLPModel and for a GatedMLPModel.
+
     Booster's file holds the MLP (690-512-256-128-20, ELU) and an observation
     normalizer whose mean is 0 and std 1, which Booster's deploy code skips. So
     the rsl_rl actor must be built without observation normalization.
     """
     if getattr(actor, "obs_normalization", False):
         raise ValueError("Build the actor with obs_normalization=False.")
+    from k1_mjlab.gated import load_plain_into
+
     booster = torch.jit.load(str(checkpoint), map_location="cpu").actor
-    state = {k: v.to(next(actor.parameters()).device) for k, v in booster.state_dict().items()}
-    actor.mlp.load_state_dict(state)  # raises if any layer shape differs
+    # Raises if any layer shape differs. A gated actor gets Booster's first
+    # layer in its walk part; its kick part stays 0 (see gated.py).
+    load_plain_into(actor, {"mlp." + k: v for k, v in booster.state_dict().items()})
 
 
 class CriticOnlyPPO(PPO):

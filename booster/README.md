@@ -77,7 +77,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 5 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 10 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -106,30 +106,31 @@ fine-tuned policy away from Booster's gait. The posture std was calibrated this
 way: first guesses scored 0.40, std set to about 2× Booster's own joint motion
 scores 0.80.
 
-### Results: `critic_v1` (Antioch, 2026-12-13)
-
-The run used 4096 envs for 500 iterations at 0.54 s each, about 4.5 minutes.
-Results are in `runs/antioch/k1_walk_critic/2026-12-13_07-32-52_critic_v1/`, which is not
-tracked in git.
-
-- Value loss fell from 0.61 to about 0.012 and was flat after iteration 200.
-- Action std stayed at 0.10 and the surrogate loss at 0.
-- No falls: `fell_over` and `trunk_too_low` stayed at 0, and every episode
-  ran the full 20 s.
-
-`check_critic` tests the critic on fresh rollouts:
+Two checks test a trained run. Their results are not kept in this README.
 
 ```bash
-mjlab/.venv/bin/python -m k1_mjlab.scripts.check_critic --checkpoint runs/antioch/k1_walk_critic/<run>/model_499.pt
+mjlab/.venv/bin/python -m k1_mjlab.scripts.check_critic --checkpoint <run>/model_499.pt  # critic vs real returns
+```
+```bash
+mjlab/.venv/bin/python -m k1_mjlab.scripts.check_drift --checkpoint <run>/model_999.pt   # fine-tuned walk vs Booster's
 ```
 
-| checkpoint | explained variance, λ-returns (what PPO trains on) | mean error | explained variance, full returns |
-|---|---|---|---|
-| 0 | 0.08 | 1.96 | 0.00 |
-| 100 | 0.86 | 0.37 | −0.10 |
-| 499 | 0.94 | 0.09 (0.4% of 22.4) | 0.46 |
+`Booster-K1-Walk-Finetune` is plain PPO with nothing frozen. It starts from
+`k1_walk.pt` and the trained critic (`policies/k1_walk_critic_v1.pt`), and tests
+whether our reward pulls Booster's gait somewhere else.
 
-Full discounted returns also carry noise that no state predicts, such as the
-action noise and the timing of footfalls. That is why their explained variance
-is lower. The critic is about 3% optimistic on them: it predicts 22.46 where the
-return is 21.81.
+### Kick, phase 1: gated observations and networks
+
+The kick follows the task-gated design of arXiv 2609.38852. Each env is in one
+mode, walk or kick:
+
+- The kick observations are multiplied by the kick bit, so they are exactly 0
+  in walk mode.
+- The network's first layer applies the same gate (`k1_mjlab/gated.py`).
+- Booster's 690 walk inputs stay on in both modes.
+
+`make_k1_kick_env_cfg` and `make_k1_kick_rl_cfg` build the environment and the
+networks. `tests/test_k1_gated.py` checks that in walk mode the gated actor
+equals `k1_walk.pt` and the gated critic equals critic_v1. The kick content (a
+ball and a kick clip) comes in phase 2. Until then it is 0 and every env walks.
+
