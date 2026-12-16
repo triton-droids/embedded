@@ -52,24 +52,36 @@
     </joint>
   </xacro:macro>
 
-  <!-- Unlimited rotation. The CAD export gives most joints no limits: set real ones once known. -->
-  <xacro:macro name="continuous_joint" params="name parent child xyz rpy axis">
+  <!-- RobStride motor limits (peak torque [N*m], max speed [rad/s]), matching
+       can_transport.py PROTOCOL_PROFILES (official 2026-07/10 manuals) and model.py PEAK_TORQUE. -->
+  <xacro:property name="rs02_effort" value="17.0"/>
+  <xacro:property name="rs02_velocity" value="44.0"/>
+  <xacro:property name="rs03_effort" value="60.0"/>
+  <xacro:property name="rs03_velocity" value="20.0"/>
+  <xacro:property name="rs04_effort" value="120.0"/>
+  <xacro:property name="rs04_velocity" value="15.0"/>
+
+  <!-- Unlimited rotation. Pass effort/velocity for motorized continuous joints. -->
+  <xacro:macro name="continuous_joint" params="name parent child xyz rpy axis effort:=0 velocity:=0">
     <joint name="${name}" type="continuous">
       <parent link="${parent}"/>
       <child link="${child}"/>
       <origin xyz="${xyz}" rpy="${rpy}"/>
       <axis xyz="${axis}"/>
+      <xacro:if value="${float(effort) > 0 or float(velocity) > 0}">
+        <limit effort="${effort}" velocity="${velocity}"/>
+      </xacro:if>
     </joint>
   </xacro:macro>
 
-  <!-- effort/velocity are 0 in the CAD export. MoveIt takes velocity limits from joint_limits.yaml. -->
-  <xacro:macro name="revolute_joint" params="name parent child xyz rpy axis lower upper">
+  <!-- effort [N*m] and velocity [rad/s] from motor specs (0 for passive joints). -->
+  <xacro:macro name="revolute_joint" params="name parent child xyz rpy axis lower upper effort:=0 velocity:=0">
     <joint name="${name}" type="revolute">
       <parent link="${parent}"/>
       <child link="${child}"/>
       <origin xyz="${xyz}" rpy="${rpy}"/>
       <axis xyz="${axis}"/>
-      <limit lower="${lower}" upper="${upper}" effort="0" velocity="0"/>
+      <limit lower="${lower}" upper="${upper}" effort="${effort}" velocity="${velocity}"/>
     </joint>
   </xacro:macro>
 
@@ -124,19 +136,22 @@
                   inertia="0.00215704 4.18874e-07 2.63315e-05 0.00175378 3.09155e-06 0.000749798"/>
   <xacro:continuous_joint name="left_shoulder_pitch_joint" parent="torso_link" child="left_base_link"
       xyz="-0.1972044 2.41505737238e-17 0.2922097" rpy="0.00221104723 0.0247092937 -1.57084917359"
-      axis="-5.28303544e-05 0.999997551 -0.00221235109"/>
+      axis="-5.28303544e-05 0.999997551 -0.00221235109" effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="left_shoulder_roll_joint" parent="left_base_link" child="left_link_001"
       xyz="0.0266166538 -0.094309571 0.000566191355" rpy="0 0 0"
-      axis="-0.999909744 -8.25207423e-05 -0.0134348988" lower="-0.261799388" upper="1.83259571"/>
+      axis="-0.999909744 -8.25207423e-05 -0.0134348988" lower="-0.261799388" upper="1.83259571"
+      effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="left_shoulder_yaw_joint" parent="left_link_001" child="left_link_002"
       xyz="-0.0223931296 -0.000262979347 -0.118339241" rpy="0 0 0"
-      axis="0.0134350484 -0.00221134321 -0.9999073" lower="-3.14159265" upper="3.14159265"/>
+      axis="0.0134350484 -0.00221134321 -0.9999073" lower="-3.14159265" upper="3.14159265"
+      effort="${rs02_effort}" velocity="${rs02_velocity}"/>
   <xacro:continuous_joint name="left_upper_arm_twist_joint" parent="left_link_002" child="left_link_003"
       xyz="6.71752421e-06 -1.10567161e-06 -0.00049995365" rpy="0 0 0"
-      axis="0.0134350484 -0.00221134321 -0.9999073"/>
+      axis="0.0134350484 -0.00221134321 -0.9999073" effort="${rs02_effort}" velocity="${rs02_velocity}"/>
   <xacro:revolute_joint name="left_elbow_joint" parent="left_link_003" child="left_link_004"
       xyz="0.00155821224 -0.0319538078 -0.0889827107" rpy="0 0 0"
-      axis="-0.00109990674 0.999996917 -0.00222632008" lower="0.0" upper="2.269"/>
+      axis="-0.00109990674 0.999996917 -0.00222632008" lower="0.0" upper="2.269"
+      effort="${rs02_effort}" velocity="${rs02_velocity}"/>
 
   <!-- Right arm: shoulder pitch, roll, yaw, upper-arm twist (coaxial with the yaw), elbow.
        Axis signs follow the conventions in the header. -->
@@ -157,19 +172,22 @@
                   inertia="0.00215704 -4.18874e-07 2.63315e-05 0.00175378 -3.09155e-06 0.000749798"/>
   <xacro:continuous_joint name="right_shoulder_pitch_joint" parent="torso_link" child="right_base_link"
       xyz="0.19722 -2.41524841728e-17 0.2922097" rpy="-0.00221104723 0.0247092937 -1.57074348359"
-      axis="5.28303544e-05 0.999997551 0.00221235109"/>
+      axis="5.28303544e-05 0.999997551 0.00221235109" effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="right_shoulder_roll_joint" parent="right_base_link" child="right_link_001"
       xyz="0.0266166538 0.094309571 0.000566191355" rpy="0 0 0"
-      axis="0.999909744 -8.25207423e-05 0.0134348988" lower="-0.261799388" upper="1.83259571"/>
+      axis="0.999909744 -8.25207423e-05 0.0134348988" lower="-0.261799388" upper="1.83259571"
+      effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="right_shoulder_yaw_joint" parent="right_link_001" child="right_link_002"
       xyz="-0.0223931296 0.000262979347 -0.118339241" rpy="0 0 0"
-      axis="-0.0134350484 -0.00221134321 0.9999073" lower="-3.14159265" upper="3.14159265"/>
+      axis="-0.0134350484 -0.00221134321 0.9999073" lower="-3.14159265" upper="3.14159265"
+      effort="${rs02_effort}" velocity="${rs02_velocity}"/>
   <xacro:continuous_joint name="right_upper_arm_twist_joint" parent="right_link_002" child="right_link_003"
       xyz="6.71752421e-06 1.10567161e-06 -0.00049995365" rpy="0 0 0"
-      axis="-0.0134350484 -0.00221134321 0.9999073"/>
+      axis="-0.0134350484 -0.00221134321 0.9999073" effort="${rs02_effort}" velocity="${rs02_velocity}"/>
   <xacro:revolute_joint name="right_elbow_joint" parent="right_link_003" child="right_link_004"
       xyz="0.00155821224 0.0319538078 -0.0889827107" rpy="0 0 0"
-      axis="0.00109990674 0.999996917 0.00222632008" lower="0.0" upper="2.269"/>
+      axis="0.00109990674 0.999996917 0.00222632008" lower="0.0" upper="2.269"
+      effort="${rs02_effort}" velocity="${rs02_velocity}"/>
 
   <!-- Left leg: hip pitch (hip1), hip roll (hip2), hip yaw (thigh), knee, ankle pitch. Names, axis signs and ranges
        follow the conventions in the header. Ranges: hip1 -17.5 / -15 deg (extension stop, left / right) .. +120 deg;
@@ -198,19 +216,24 @@
   <link name="left_ankle_rod_end"/>
   <xacro:revolute_joint name="left_hip1_joint" parent="pelvis_link" child="left_pelvis_hip_connector_link"
       xyz="0.162071443 -0.0953412766 0.557905363" rpy="2.76113083 -0.269845023 0.226998553"
-      axis="-0.984186863 -0.0862037448 -0.154742152" lower="-0.305" upper="2.094"/>
+      axis="-0.984186863 -0.0862037448 -0.154742152" lower="-0.305" upper="2.094"
+      effort="${rs04_effort}" velocity="${rs04_velocity}"/>
   <xacro:revolute_joint name="left_hip2_joint" parent="left_pelvis_hip_connector_link" child="left_hip_link"
       xyz="0.0737048714 0.0550664328 0.00563550961" rpy="4.23737092e-05 -0.000640310371 8.70081734e-05"
-      axis="-0.0654764958 0.988764442 -0.134378968" lower="-1.57" upper="0.436332"/>
+      axis="-0.0654764958 0.988764442 -0.134378968" lower="-1.57" upper="0.436332"
+      effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="left_thigh_joint" parent="left_hip_link" child="left_thigh_link"
       xyz="0.0295594845 -0.0547547636 -0.14407719" rpy="-0.0776151432 0.0924315186 0.551502114"
-      axis="-0.178036925 0.120931244 0.976564636" lower="-0.785398" upper="0.785398"/>
+      axis="-0.178036925 0.120931244 0.976564636" lower="-0.785398" upper="0.785398"
+      effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="left_knee_joint" parent="left_thigh_link" child="left_shank_link"
       xyz="0.0619897282 -0.0366673728 -0.105889876" rpy="0.437557176 -0.257361005 0.0553440268"
-      axis="-0.857488443 0.467770139 -0.214253745" lower="-2.0944" upper="0.0"/>
+      axis="-0.857488443 0.467770139 -0.214253745" lower="-2.0944" upper="0.0"
+      effort="${rs04_effort}" velocity="${rs04_velocity}"/>
   <xacro:revolute_joint name="left_ankle_joint" parent="left_shank_link" child="left_foot_link"
       xyz="-0.0449392869 -0.135544469 -0.236190673" rpy="-0.0865500603 0.0459238764 -0.0234921337"
-      axis="-0.857488443 0.467770139 -0.214253745" lower="-2.094" upper="1.686"/>
+      axis="-0.857488443 0.467770139 -0.214253745" lower="-2.094" upper="1.686"
+      effort="${rs02_effort}" velocity="${rs02_velocity}"/>
   <!-- left ankle four-bar (scripts/ankle_linkage.py): crank on the ankle motor, rod on the crank pin.
        Mimic joints: linear fit over the driven ankle range (max error crank 0.87 deg, rod 1.21 deg);
        the MuJoCo model closes the loop exactly. -->
@@ -219,7 +242,7 @@
     <child link="left_ankle_crank_link"/>
     <origin xyz="-0.0448447194 -0.0384508622 -0.10028534" rpy="0 0 0"/>
     <axis xyz="-0.857488443 0.467770139 -0.214253745"/>
-    <limit lower="-2.1016" upper="1.7008" effort="0" velocity="0"/>
+    <limit lower="-2.1016" upper="1.7008" effort="${rs02_effort}" velocity="${rs02_velocity}"/>
     <mimic joint="left_ankle_joint" multiplier="0.979465" offset="-0.000587"/>
   </joint>
   <joint name="left_ankle_rod_joint" type="revolute">
@@ -260,19 +283,24 @@
   <link name="right_ankle_rod_end"/>
   <xacro:revolute_joint name="right_hip1_joint" parent="pelvis_link" child="right_pelvis_hip_connector_link"
       xyz="-0.00969672135 -0.110386244 0.530898525" rpy="-3.13456088 -0.312485816 0.173623974"
-      axis="-0.984186863 -0.0862037448 -0.154742152" lower="-0.262" upper="2.094"/>
+      axis="-0.984186863 -0.0862037448 -0.154742152" lower="-0.262" upper="2.094"
+      effort="${rs04_effort}" velocity="${rs04_velocity}"/>
   <xacro:revolute_joint name="right_hip2_joint" parent="right_pelvis_hip_connector_link" child="right_hip_link"
       xyz="-0.0769224211 -0.038811057 0.00577311957" rpy="-0.00394139381 -0.118540604 0.0663964245"
-      axis="0 0.873591353 -0.486660197" lower="-0.436332" upper="1.57"/>
+      axis="0 0.873591353 -0.486660197" lower="-0.436332" upper="1.57"
+      effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="right_thigh_joint" parent="right_hip_link" child="right_thigh_link"
       xyz="2.36742928e-06 -0.0421839172 -0.151164152" rpy="5.61636194e-05 0.00791014937 0.0142000815"
-      axis="-0 -0.486660197 -0.873591353" lower="-0.785398" upper="0.785398"/>
+      axis="-0 -0.486660197 -0.873591353" lower="-0.785398" upper="0.785398"
+      effort="${rs03_effort}" velocity="${rs03_velocity}"/>
   <xacro:revolute_joint name="right_knee_joint" parent="right_thigh_link" child="right_shank_link"
       xyz="-0.0476200751 -0.0578377746 -0.103860526" rpy="-0.510161448 0 0"
-      axis="-1 -0 -0" lower="-2.0944" upper="0.0"/>
+      axis="-1 -0 -0" lower="-2.0944" upper="0.0"
+      effort="${rs04_effort}" velocity="${rs04_velocity}"/>
   <xacro:revolute_joint name="right_ankle_joint" parent="right_shank_link" child="right_foot_link"
       xyz="0.0519680999 0.000540779603 -0.274801069" rpy="-0.043064997 0 0"
-      axis="-1 -0 -0" lower="-2.094" upper="1.686"/>
+      axis="-1 -0 -0" lower="-2.094" upper="1.686"
+      effort="${rs02_effort}" velocity="${rs02_velocity}"/>
   <!-- right ankle four-bar (scripts/ankle_linkage.py): crank on the ankle motor, rod on the crank pin.
        Mimic joints: linear fit over the driven ankle range (max error crank 1.18 deg, rod 1.59 deg);
        the MuJoCo model closes the loop exactly. -->
@@ -281,7 +309,7 @@
     <child link="right_ankle_crank_link"/>
     <origin xyz="0.0422680005 0.000540784896 -0.108564364" rpy="0 0 0"/>
     <axis xyz="-1 5.67566097e-14 -4.74156719e-14"/>
-    <limit lower="-2.101" upper="1.6989" effort="0" velocity="0"/>
+    <limit lower="-2.101" upper="1.6989" effort="${rs02_effort}" velocity="${rs02_velocity}"/>
     <mimic joint="right_ankle_joint" multiplier="0.978816" offset="-0.001403"/>
   </joint>
   <joint name="right_ankle_rod_joint" type="revolute">
