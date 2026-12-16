@@ -5,3 +5,8 @@ Its runtime settings (observation, PD gains, default pose, filter) come from
 tasks/locomotion/locomotion.py and tasks/locomotion/robots/k1/__init__.py and are
 reproduced in booster/k1_walk.py.
 License: Apache 2.0 (LICENSE in this folder). Not modified.
+
+k1_walk_critic_v1.pt is ours, not Booster's: the critic (critic_state_dict,
+observation normalizer included) of k1_walk_critic/2026-12-13_07-32-52_critic_v1
+model_499.pt, trained under the frozen k1_walk.pt (see booster/README.md).
+k1_mjlab/finetune.py loads it to start PPO with a trained critic.
