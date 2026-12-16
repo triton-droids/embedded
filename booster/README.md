@@ -78,7 +78,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 32 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 37 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -135,10 +135,28 @@ networks. `tests/test_k1_gated.py` checks that in walk mode the gated actor
 equals `k1_walk.pt` and the gated critic equals critic_v1. Rewards are hard-gated the same way (`k1_mjlab/gating.py`): the walk terms
 count only in walk mode, unchanged, and the `kick_*` terms only in kick mode.
 The ball (`k1_mjlab/ball.py`) is a FIFA size 1 ball, the RoboCup KidSize ball.
-In kick mode it is placed in front of the robot; in walk mode it is parked
-100 m away. The kick observations read its position, velocity and whether the
-robot has touched it. The kick clip is still missing, so its reference inputs
-are 0, and by default every env walks.
+In kick mode it is placed where the clip's striking foot hits it; in walk mode
+it is parked 100 m away.
+
+### Kick, Stage 2: tracking the clip
+
+As the paper's Stage 2, kick mode is trained on motion tracking only
+(`k1_mjlab/kick_rewards.py`: its nine tracking terms, alive, regularization;
+no shooting terms). A kick episode lays the clip onto the standing robot,
+plays it one frame per step, then hands off to walk mode
+(`k1_mjlab/kick.py`). Only the actor's kick parameters are trained, so walk
+mode stays Booster's policy (`k1_mjlab/kick_train.py`). Two runs, critic
+first:
+
+```bash
+# 1. warm the critic, actor frozen
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
+    Booster-K1-Kick-Critic --env.scene.num-envs 4096
+# 2. train the kick; K1_KICK_CRITIC points at step 1's checkpoint
+#    (default: booster/policies/k1_kick_critic_warm.pt)
+K1_KICK_CRITIC=<model_499.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
+    Booster-K1-Kick --env.scene.num-envs 4096
+```
 
 ## Kick tracking: replaying a retargeted clip
 

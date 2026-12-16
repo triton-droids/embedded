@@ -121,8 +121,8 @@ def load_plain_into(model: nn.Module, state: dict[str, torch.Tensor]) -> None:
     keeps its zeros. For a plain MLPModel this is load_state_dict(strict)."""
     device = next(model.parameters()).device
     state = {k: v.to(device) for k, v in state.items()}
-    if not isinstance(model, GatedMLPModel):
-        model.load_state_dict(state)
+    if not isinstance(model, GatedMLPModel) or "mlp.0.loco.weight" in state:
+        model.load_state_dict(state)  # plain into plain, or gated into gated
         return
     own = model.state_dict()
     for key, value in state.items():

@@ -32,7 +32,6 @@ from rsl_rl.models import MLPModel
 from k1_mjlab.ball import (
     BALL,
     BALL_CONTACT_SENSOR,
-    BALL_OFFSET_B,
     BALL_OFFSET_NOISE,
     BALL_RADIUS,
     PARK_DISTANCE,
@@ -272,6 +271,8 @@ def walk_without_drawing(term, env_ids):
     term.is_kick[env_ids] = False
     term.aim_angle[env_ids] = 0.0
     term.ball_touched[env_ids] = False
+    term.clip_t[env_ids] = 0
+    term.handoff_steps[env_ids] = -1
     term._zero_velocity_command()
 
 
@@ -376,7 +377,7 @@ class BallTest(unittest.TestCase):
 
     def test_ball_in_front_of_the_robot_in_kick_mode(self):
         pos = self.critic("ball_pos_b")[self.is_kick]
-        offset = torch.tensor(BALL_OFFSET_B)
+        offset = self.task.clip.ball_offset_b
         # Offset plus its noise, and a little for the trunk's tilt.
         self.assertTrue(((pos[:, :2] - offset).abs() <= BALL_OFFSET_NOISE + 0.01).all(), pos)
         # On the ground: below the trunk by its height minus the radius.
@@ -400,7 +401,7 @@ class BallTest(unittest.TestCase):
         self.assertGreater(diff.abs().max().item(), 0.0)
 
     def test_touch_sets_flag_in_kick_mode_only(self):
-        self.assertTrue(torch.equal(self.critic("ball_touched"), torch.zeros(len(self.is_kick), 1)))
+        self.assertFalse(self.task.ball_touched.any())
         # Push every ball into the right foot, in both modes.
         robot = self.env.scene["robot"]
         foot = robot.data.body_link_pos_w[:, robot.body_names.index("right_ankle_roll_link")]
@@ -410,9 +411,8 @@ class BallTest(unittest.TestCase):
         state[:, 2] = BALL_RADIUS
         state[:, 3] = 1.0
         self.ball.write_root_state_to_sim(state)
-        obs, *_ = self.env.step(torch.zeros(len(foot), 20))
-        touched = obs["critic_kick"][:, term_slice("ball_touched", KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS)]
-        self.assertTrue(torch.equal(touched.squeeze(1).bool(), self.is_kick))
+        self.env.step(torch.zeros(len(foot), 20))
+        self.assertTrue(torch.equal(self.task.ball_touched, self.is_kick))
 
 
 if __name__ == "__main__":

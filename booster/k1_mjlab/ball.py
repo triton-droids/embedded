@@ -9,10 +9,9 @@ randomize.
 
 Where it is:
   kick mode  in front of the robot at an offset given in the robot's heading
-             frame (yaw only), plus a few cm of noise. The offset is a
-             placeholder in front of the right foot until a kick clip
-             exists; the clip loader then sets it per env from the striking
-             foot's position at the clip's contact frame.
+             frame (yaw only), plus up to 10 cm of noise (the paper's
+             training range). The offset comes from the kick clip: where its
+             striking foot hits the ball (kick_clip.py).
   loco mode  parked far away (PARK_DISTANCE m ahead of the env origin), so it
              never meets a walking robot.
 
@@ -46,11 +45,7 @@ BALL_MASS = 0.2  # kg, nominal
 # at 2 m/s rolls a few metres. Not measured; to be randomized.
 BALL_FRICTION = (0.6, 0.005, 0.003)
 
-# Placeholder kick-mode offset of the ball centre from the robot root, in the
-# heading frame: 0.25 m ahead, under the right foot (the feet are ~0.2 m
-# apart). Replaced per env by the clip's contact frame.
-BALL_OFFSET_B = (0.25, -0.10)
-BALL_OFFSET_NOISE = 0.03  # m, uniform in x and y
+BALL_OFFSET_NOISE = 0.10  # m, uniform in x and y (paper Sec. IV-C)
 PARK_DISTANCE = 100.0  # m; a walk episode covers at most 20 m
 
 BALL_CONTACT_SENSOR = "ball_robot_contact"

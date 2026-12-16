@@ -280,22 +280,29 @@ def make_k1_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
 
 
-def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
-    """The walk environment plus a ball, a task mode and the gated kick
-    observations.
+def make_k1_kick_env_cfg(
+    play: bool = False,
+    kick_probability: float = 0.0,
+    handoff_window_s: float | None = None,
+):
+    """The walk environment plus a ball, a task mode with its kick clip, and
+    the gated kick observations, rewards and terminations (kick.py).
 
     Nothing of the walk changes: the "actor" and "critic" groups are the same
     690 and 85 numbers, and in loco mode the ball is parked 100 m away. Three
-    groups are added (see kick.py):
+    groups are added:
       actor_kick   129  kick inputs for the actor, 0 in loco mode
-      critic_kick  139  kick inputs for the critic, 0 in loco mode
+      critic_kick  138  kick inputs for the critic, 0 in loco mode
       mode          2  one-hot [loco, kick]
     The network sees "actor" + "actor_kick" + "mode" (rl_cfg obs_groups), in
     that order, which the gated first layer relies on.
 
     Rewards: every walk term, unchanged, gated to loco mode; kick terms
-    ("kick_*") gated to kick mode.
+    ("kick_*", the paper's Stage 2: tracking, alive, regularization) gated to
+    kick mode. Terminations: the walk's falls in both modes, clip-tracking
+    failures in kick mode only (kick_rewards.py).
     """
+    from k1_mjlab import kick_rewards
     from k1_mjlab.ball import BALL, ball_cfg, ball_contact_sensor
     from k1_mjlab.gating import KICK, LOCO, gate
     from k1_mjlab.kick import (
@@ -312,7 +319,9 @@ def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
     cfg = make_k1_walk_env_cfg(play=play)
     cfg.scene.entities[BALL] = ball_cfg()
     cfg.scene.sensors = (*cfg.scene.sensors, ball_contact_sensor())
-    cfg.commands["task"] = TaskModeCommandCfg(kick_probability=kick_probability)
+    cfg.commands["task"] = TaskModeCommandCfg(
+        kick_probability=kick_probability, handoff_window_s=handoff_window_s
+    )
 
     # The actor sees the ball through a noisy camera; the critic exactly.
     # The noise is added inside the term, before the gate (kick.py).
@@ -344,21 +353,31 @@ def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
     rewards = {name: gate(term, LOCO) for name, term in cfg.rewards.items()}
     # Kick-mode terms. Each belongs to one of the paper's groups, whose scale
     # multiplies its weight: tracking 2x, shooting 0.5x, everything else 1x.
-    # Now present: alive and the safety/regularization terms (same physical
-    # meaning and weights as the walk's copies). Phase 2b adds tracking (needs
-    # a kick clip), shooting (needs the ball), post-strike posture and the
-    # balance potential.
+    # The paper's Stage 2: tracking (9 terms), alive, and the safety and
+    # regularization terms (same physical meaning and weights as the walk's
+    # copies). Shooting stays at 0 in Stage 2, so it is not added.
     def kick(func, weight, group="other", **params):
         term = RewardTermCfg(func=func, weight=weight * KICK_GROUP_SCALE[group], params=params)
         return gate(term, KICK)
 
     walk = cfg.rewards
+    for name, (weight, std) in kick_rewards.TRACKING_TERMS.items():
+        rewards[f"kick_track_{name}"] = kick(kick_rewards.TRACKING_FUNCS[name], weight, "tracking", std=std)
     rewards["kick_alive"] = kick(kick_alive, 4.0, pre_contact_scale=0.1)
     for name in ("dof_pos_limits", "action_rate_l2", "torque_tiredness", "power", "collision"):
         rewards[f"kick_{name}"] = kick(walk[name].func, walk[name].weight, **walk[name].params)
     cfg.rewards = rewards
-    # Terminations stay shared: all three are plain fall criteria (tilt over
-    # 70 deg, trunk below 0.30 m) or the time limit, true for either mode.
-    # The paper's kick mode also uses "a strict fall criterion". A kick-only
-    # termination (e.g. too far from the clip) would be gate(term, KICK).
+
+    # --- Terminations. The walk's three (tilt over 70 deg, trunk below
+    # 0.30 m, time limit) are plain falls, true in either mode, so they stay
+    # shared. Losing the clip ends a kick episode (BeyondMimic's criteria).
+    for name, func in (
+        ("kick_bad_root_height", kick_rewards.bad_root_height),
+        ("kick_bad_root_tilt", kick_rewards.bad_root_tilt),
+        ("kick_bad_feet_height", kick_rewards.bad_feet_height),
+    ):
+        cfg.terminations[name] = gate(TerminationTermCfg(func=func), KICK)
+    cfg.terminations["kick_handoff_timeout"] = TerminationTermCfg(
+        func=kick_rewards.handoff_timeout, time_out=True
+    )
     return cfg

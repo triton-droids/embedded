@@ -95,3 +95,34 @@ def make_k1_kick_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     cfg.obs_groups = dict(KICK_OBS_GROUPS)
     cfg.experiment_name = "k1_kick"
     return cfg
+
+
+def make_k1_kick_critic_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Step 1 of the kick: warm the gated critic under the frozen actor
+    (kick_train.KickCriticWarmupPPO). Same settings as critic_v1's run."""
+    cfg = make_k1_kick_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickCriticWarmupPPO"
+    cfg.experiment_name = "k1_kick_critic"
+    cfg.max_iterations = 500
+    cfg.save_interval = 50
+    return cfg
+
+
+def make_k1_kick_train_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Step 2: train the kick parameters with the warmed critic
+    (kick_train.KickPPO).
+
+    Adaptive learning rate as in the drift test. The action std starts at
+    Booster's 0.1 and may grow; entropy_coef is BeyondMimic's 0.005, a small
+    push to explore, since the kick has to move far from standing still.
+    """
+    cfg = make_k1_kick_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickPPO"
+    cfg.algorithm.learning_rate = 1.0e-4
+    cfg.algorithm.schedule = "adaptive"
+    cfg.algorithm.desired_kl = 0.01
+    cfg.algorithm.entropy_coef = 0.005
+    cfg.experiment_name = "k1_kick"
+    cfg.max_iterations = 5000
+    cfg.save_interval = 250
+    return cfg

@@ -1,4 +1,5 @@
-"""Task mode and the kick observations, gated by it (arXiv 2609.38852's design).
+"""Task mode, the kick clip it plays, and the kick observations it gates
+(arXiv 2609.38852's design).
 
 Every env is in one mode: walk (loco) or kick. The mode decides two things:
 
@@ -7,8 +8,22 @@ Every env is in one mode: walk (loco) or kick. The mode decides two things:
    The walk observation (Booster's 690 numbers) is on in both modes. The paper
    zeros it in kick mode; we keep it so a kick starts from a robot that can
    still stand and walk.
-2. Rewards (phase 2): every reward term is multiplied by the indicator of the
-   mode it was written for, a hard 0 in the other mode.
+2. Rewards and terminations: every term is multiplied by the indicator of the
+   mode it was written for, a hard 0 in the other mode (gating.py).
+
+A kick episode (the paper's Sec. III-C):
+- starts from the walk's reset state (standing, default pose). The clip is
+  laid onto the robot: its first root pose is moved and turned (yaw only)
+  onto the robot's root, so the reference starts where the robot stands;
+- puts the ball where the clip's striking foot hits it (kick_clip.py), at the
+  same offset from the robot, plus +-BALL_OFFSET_NOISE (paper: +-10 cm);
+- advances one clip frame per policy step (50 fps);
+- when the clip runs out, hands off: the mode becomes loco, the walk's
+  observations and rewards take over (the paper's handoff). With
+  ``handoff_window_s`` set, the episode then ends as a time-out after that
+  long (kick_rewards.handoff_timeout): the walk is frozen during kick
+  training, so only the first steps after the handoff, which show whether
+  the kick left the robot able to walk, are worth simulating.
 
 Kick observations (no history; the reference is given at FUTURE_FRAMES, i.e.
 now and 0.1, 0.2, 0.3 s ahead, so the policy sees the swing coming; past the
@@ -25,55 +40,52 @@ clip's end the last frame repeats):
                             frame; the actor's copy has +-BALL_POS_NOISE of
                             uniform noise (camera error), the critic's none
     aim              2      aim angle / 45 deg, and a reserved 0 (as the paper)
-  critic (KICK_CRITIC_DIM = 139): the actor's 129, plus what only the
+  critic (KICK_CRITIC_DIM = 138): the actor's 129, plus what only the
     simulator knows exactly
-    ball_vel_b       3  ball velocity in the robot's root frame (a camera
-                        estimates it badly, and before the kick it is 0)
-    target_pos_b     2  target position, horizontal, in the robot's root frame
+    ball_vel_b       3  ball velocity in the robot's root frame
+    target_pos_b     2  target (paper Eq. 3: 5 m from the ball, along the
+                        clip's kick direction turned by the aim), horizontal,
+                        in the robot's root frame
     ref_pos_b        3  reference root position seen from the robot's root
-    progress         1  time into the kick clip / clip length. Critic only:
-                        the returns depend on how much of the clip is left,
-                        while the actor reads the timing from the future
-                        frames (DeepMimic and ASAP give a phase because they
-                        give no reference frames).
-    ball_touched     1  1 once the robot touched the ball this episode: the
-                        kick's alive reward is 10x larger from then on, so
-                        the value depends on it
+    progress         1  clip frame / last frame. Critic only: the returns
+                        depend on how much of the clip is left, while the
+                        actor reads the timing from the future frames
   mode (MODE_DIM = 2): one-hot [loco, kick], in both modes, never gated
 
 In kick mode the walk frame's velocity command is set to 0: the robot is not
 asked to walk while it kicks.
-
-The ball terms (ball_pos_b, ball_vel_b, ball_touched) are read live from the
-ball entity (ball.py). The reference terms, target_pos_b and progress stay 0
-until a retargeted K1 kick clip is loaded. ``kick_probability`` is 0 by
-default, so every env walks.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import torch
-from k1_contract import POLICY_JOINTS
+from k1_contract import DOF_VEL_SCALE, POLICY_JOINTS
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
-from mjlab.utils.lab_api.math import quat_apply_inverse
-
-from k1_mjlab.ball import (
-    BALL,
-    BALL_CONTACT_SENSOR,
-    BALL_OFFSET_B,
-    BALL_OFFSET_NOISE,
-    place_ball,
+from mjlab.utils.lab_api.math import (
+    matrix_from_quat,
+    quat_apply,
+    quat_apply_inverse,
+    quat_inv,
+    quat_mul,
+    yaw_quat,
 )
+
+from k1_mjlab.ball import BALL, BALL_CONTACT_SENSOR, BALL_OFFSET_NOISE, place_ball
+from k1_mjlab.kick_clip import KickClip
+from k1_mjlab.motion import MOTION_DIR
+from k1_mjlab.track_cfg import TRACKED_BODIES
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
 
+DEFAULT_KICK_CLIP = MOTION_DIR / "kick_R_p000_t01.pt"
 AIM_REF = math.radians(45.0)  # aim angle that maps to 1.0, as in the paper
 FUTURE_FRAMES = (0, 5, 10, 15)  # policy steps ahead (50 Hz): 0, 0.1, 0.2, 0.3 s
+TARGET_DISTANCE = 5.0  # m, the paper's D (Eq. 3)
 
 # (name, width) in the order they are concatenated. The tests and the gated
 # network read the widths from here.
@@ -89,10 +101,7 @@ KICK_CRITIC_EXTRA_TERMS = (
     ("target_pos_b", 2),
     ("ref_pos_b", 3),
     ("progress", 1),
-    ("ball_touched", 1),
 )
-# Read from the simulation each step, not from a buffer.
-LIVE_TERMS = ("ball_pos_b", "ball_vel_b", "ball_touched", "aim")
 KICK_ACTOR_DIM = sum(w for _, w in KICK_ACTOR_TERMS)
 KICK_CRITIC_DIM = KICK_ACTOR_DIM + sum(w for _, w in KICK_CRITIC_EXTRA_TERMS)
 MODE_DIM = 2
@@ -104,7 +113,7 @@ KICK_GROUP_SCALE = {"tracking": 2.0, "shooting": 0.5, "other": 1.0}
 @dataclass(kw_only=True)
 class TaskModeCommandCfg(CommandTermCfg):
     kick_probability: float = 0.0
-    """Chance that an episode is a kick. 0 in phase 1: everyone walks."""
+    """Chance that an episode is a kick. 0: everyone walks."""
     aim_range: float = math.radians(15.0)
     """Aim angle drawn uniformly in [-aim_range, aim_range], as in the paper."""
     # One mode per episode: drawn at reset, never re-drawn in between.
@@ -114,36 +123,51 @@ class TaskModeCommandCfg(CommandTermCfg):
     this term in cfg.commands, so this term runs after it each step."""
     robot_name: str = "robot"
     ball_name: str = BALL
-    ball_offset_b: tuple[float, float] = BALL_OFFSET_B
-    """Ball centre from the robot root, heading frame, until a clip sets it."""
+    clip_file: str = str(DEFAULT_KICK_CLIP)
+    tracked_bodies: tuple[str, ...] = field(default_factory=lambda: TRACKED_BODIES)
     ball_offset_noise: float = BALL_OFFSET_NOISE
+    handoff_window_s: float | None = None
+    """Seconds of walking after the clip before a time-out (None: none)."""
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
 
 
 class TaskModeCommand(CommandTerm):
-    """Holds each env's mode and the kick quantities the observations read."""
+    """Each env's mode, its place in the kick clip, and what the kick
+    observations and rewards read from them."""
 
     cfg: TaskModeCommandCfg
 
     def __init__(self, cfg: TaskModeCommandCfg, env: ManagerBasedRlEnv):
         super().__init__(cfg, env)
         n, dev = self.num_envs, self.device
+        robot = env.scene[cfg.robot_name]
+        self.clip = KickClip(cfg.clip_file, list(robot.joint_names), list(robot.body_names),
+                             cfg.tracked_bodies, dev)
+        self.robot_body_ids = torch.tensor(
+            [robot.body_names.index(b) for b in cfg.tracked_bodies], device=dev
+        )
+        self.policy_joint_ids = torch.tensor(
+            [robot.joint_names.index(j) for j in POLICY_JOINTS], device=dev
+        )
+
         self.is_kick = torch.zeros(n, dtype=torch.bool, device=dev)
         self.aim_angle = torch.zeros(n, device=dev)
-        # Has the robot touched the ball this episode? The kick's alive
-        # reward is cut 10x before it.
+        # Has the robot touched the ball? The kick's alive reward is cut 10x
+        # before it. Not an observation: the critic can tell from the ball.
         self.ball_touched = torch.zeros(n, dtype=torch.bool, device=dev)
-        # Where the ball goes in a kick episode (heading frame). The clip
-        # loader will set it per env from the clip's contact frame.
-        self.ball_offset_b = torch.tensor(cfg.ball_offset_b, device=dev).repeat(n, 1)
-        # Kick content from the clip. Zeros until a clip is loaded.
-        self.buffers = {
-            name: torch.zeros(n, width, device=dev)
-            for name, width in KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS
-            if name not in LIVE_TERMS
-        }
+        # Clip playback: frame index, and the transform that lays the clip
+        # onto the robot (world = align_quat * clip + align_pos).
+        self.clip_t = torch.zeros(n, dtype=torch.long, device=dev)
+        self.align_quat = torch.zeros(n, 4, device=dev)
+        self.align_quat[:, 0] = 1.0
+        self.align_pos = torch.zeros(n, 3, device=dev)
+        self.target_w = torch.zeros(n, 3, device=dev)
+        # Steps since the clip ended and the env handed off to loco; -1 if
+        # it has not (yet) in this episode.
+        self.handoff_steps = torch.full((n,), -1, dtype=torch.long, device=dev)
+        self.ball_offset_b = self.clip.ball_offset_b.repeat(n, 1)
 
     @property
     def command(self) -> torch.Tensor:
@@ -151,46 +175,122 @@ class TaskModeCommand(CommandTerm):
         kick = self.is_kick.float().unsqueeze(1)
         return torch.cat([1.0 - kick, kick], dim=1)
 
+    # --- the reference, laid onto the robot ---------------------------------
+
+    def ref_frame(self, ahead: int = 0) -> torch.Tensor:
+        return self.clip.frame(self.clip_t + ahead)
+
+    def ref_body_pos_w(self, ahead: int = 0) -> torch.Tensor:
+        pos = self.clip.body_pos_w[self.ref_frame(ahead)]  # (n, B, 3)
+        quat = self.align_quat[:, None].expand(-1, pos.shape[1], -1)
+        return quat_apply(quat, pos) + self.align_pos[:, None]
+
+    def ref_body_quat_w(self, ahead: int = 0) -> torch.Tensor:
+        q = self.clip.body_quat_w[self.ref_frame(ahead)]
+        return quat_mul(self.align_quat[:, None].expand(-1, q.shape[1], -1), q)
+
+    def ref_body_vel_w(self, angular: bool = False) -> torch.Tensor:
+        clip = self.clip.body_ang_vel_w if angular else self.clip.body_lin_vel_w
+        vel = clip[self.ref_frame()]
+        return quat_apply(self.align_quat[:, None].expand(-1, vel.shape[1], -1), vel)
+
+    def ref_joint_pos(self, ahead: int = 0) -> torch.Tensor:
+        return self.clip.joint_pos[self.ref_frame(ahead)]  # robot joint order
+
+    def ref_joint_vel(self) -> torch.Tensor:
+        return self.clip.joint_vel[self.ref_frame()]
+
+    def ref_body_relative(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """BeyondMimic's "relative" reference bodies: the reference pose
+        around its root, moved onto the robot's root (horizontal position and
+        yaw; the reference keeps its own root height)."""
+        robot = self._env.scene[self.cfg.robot_name].data
+        ref_pos = self.ref_body_pos_w()
+        ref_quat = self.ref_body_quat_w()
+        root_pos, root_quat = ref_pos[:, 0], ref_quat[:, 0]
+        delta = robot.root_link_pos_w.clone()
+        delta[:, 2] = root_pos[:, 2]
+        yaw = quat_mul(yaw_quat(robot.root_link_quat_w), quat_inv(yaw_quat(root_quat)))
+        yaw = yaw[:, None].expand(-1, ref_pos.shape[1], -1)
+        pos = delta[:, None] + quat_apply(yaw, ref_pos - root_pos[:, None])
+        return pos, quat_mul(yaw, ref_quat)
+
+    # --- observations ---------------------------------------------------------
+
     def kick_value(self, name: str) -> torch.Tensor:
+        robot = self._env.scene[self.cfg.robot_name].data
+        root_pos, root_quat = robot.root_link_pos_w, robot.root_link_quat_w
         if name == "aim":
             aim = self.aim_angle.unsqueeze(1) / AIM_REF
             return torch.cat([aim, torch.zeros_like(aim)], dim=1)
-        if name == "ball_touched":
-            return self.ball_touched.float().unsqueeze(1)
         if name in ("ball_pos_b", "ball_vel_b"):
-            robot = self._env.scene[self.cfg.robot_name].data
             ball = self._env.scene[self.cfg.ball_name].data
-            if name == "ball_pos_b":
-                vec = ball.root_link_pos_w - robot.root_link_pos_w
-            else:
-                vec = ball.root_link_lin_vel_w
-            return quat_apply_inverse(robot.root_link_quat_w, vec)
-        return self.buffers[name]
+            vec = ball.root_link_pos_w - root_pos if name == "ball_pos_b" else ball.root_link_lin_vel_w
+            return quat_apply_inverse(root_quat, vec)
+        if name == "ref_joint_pos":
+            default = robot.default_joint_pos[:, self.policy_joint_ids]
+            return torch.cat(
+                [self.ref_joint_pos(k)[:, self.policy_joint_ids] - default for k in FUTURE_FRAMES], dim=1
+            )
+        if name == "ref_ori_b":
+            inv = quat_inv(root_quat)
+            cols = [matrix_from_quat(quat_mul(inv, self.ref_body_quat_w(k)[:, 0]))[..., :2] for k in FUTURE_FRAMES]
+            return torch.cat([c.reshape(-1, 6) for c in cols], dim=1)
+        if name == "ref_joint_vel":
+            return self.ref_joint_vel()[:, self.policy_joint_ids] * DOF_VEL_SCALE
+        if name == "ref_pos_b":
+            return quat_apply_inverse(root_quat, self.ref_body_pos_w()[:, 0] - root_pos)
+        if name == "target_pos_b":
+            return quat_apply_inverse(root_quat, self.target_w - root_pos)[:, :2]
+        if name == "progress":
+            return (self.ref_frame().float() / (self.clip.num_frames - 1)).unsqueeze(1)
+        raise KeyError(name)
+
+    # --- episode flow -----------------------------------------------------------
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
-        draw = torch.rand(len(env_ids), device=self.device)
+        n, dev = len(env_ids), self.device
+        draw = torch.rand(n, device=dev)
         self.is_kick[env_ids] = draw < self.cfg.kick_probability
-        aim = torch.empty(len(env_ids), device=self.device).uniform_(
-            -self.cfg.aim_range, self.cfg.aim_range
-        )
+        aim = torch.empty(n, device=dev).uniform_(-self.cfg.aim_range, self.cfg.aim_range)
         self.aim_angle[env_ids] = torch.where(self.is_kick[env_ids], aim, 0.0)
         self.ball_touched[env_ids] = False
-        place_ball(
-            self._env.scene[self.cfg.ball_name],
-            self._env.scene[self.cfg.robot_name],
-            env_ids,
-            self.is_kick[env_ids],
-            self.ball_offset_b[env_ids],
-            self._env.scene.env_origins,
-            noise=self.cfg.ball_offset_noise,
-        )
+        self.handoff_steps[env_ids] = -1
+        self.clip_t[env_ids] = 0
+
+        # Lay the clip's first root pose onto the robot. The robot was just
+        # reset: read its root from qpos (forward kinematics has not run).
+        robot = self._env.scene[self.cfg.robot_name]
+        root = robot.data.data.qpos[env_ids][:, robot.data.indexing.free_joint_q_adr]
+        clip_root_pos = self.clip.body_pos_w[0, 0].expand(n, 3)
+        clip_yaw = yaw_quat(self.clip.body_quat_w[0, 0]).expand(n, 4)
+        align = quat_mul(yaw_quat(root[:, 3:7]), quat_inv(clip_yaw))
+        align_pos = root[:, :3] - quat_apply(align, clip_root_pos)
+        align_pos[:, 2] = self._env.scene.env_origins[env_ids, 2]
+        self.align_quat[env_ids] = align
+        self.align_pos[env_ids] = align_pos
+
+        ball = self._env.scene[self.cfg.ball_name]
+        place_ball(ball, robot, env_ids, self.is_kick[env_ids], self.ball_offset_b[env_ids],
+                   self._env.scene.env_origins, noise=self.cfg.ball_offset_noise)
+        # Paper Eq. 3: the target is D from the ball, along the kick's
+        # direction turned by the aim.
+        ball_pos = ball.data.data.qpos[env_ids][:, ball.data.indexing.free_joint_q_adr[:3]]
+        angle = self.clip.bearing + self.aim_angle[env_ids]
+        direction = torch.stack([torch.cos(angle), torch.sin(angle), torch.zeros_like(angle)], dim=1)
+        self.target_w[env_ids] = ball_pos + TARGET_DISTANCE * quat_apply(align, direction)
         self._zero_velocity_command()
 
-    def _update_command(self, env_ids: torch.Tensor | None) -> None:
+    def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
+        # Advance the clip; at its end, hand off to loco.
+        self.clip_t[self.is_kick] += 1
+        ended = self.is_kick & (self.clip_t >= self.clip.num_frames)
+        self.is_kick[ended] = False
+        self.handoff_steps[self.handoff_steps >= 0] += 1
+        self.handoff_steps[ended] = 0
         # The velocity term may have re-drawn or re-aimed its command this step.
         self._zero_velocity_command()
         self._update_ball_touched()
-        # later: advance the clip
 
     def _update_ball_touched(self) -> None:
         # Any contact force in the last policy step's substeps. Envs reset in
