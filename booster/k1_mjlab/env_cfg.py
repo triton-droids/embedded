@@ -281,12 +281,14 @@ def make_k1_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
 
 def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
-    """The walk environment plus a task mode and the gated kick observations.
+    """The walk environment plus a ball, a task mode and the gated kick
+    observations.
 
     Nothing of the walk changes: the "actor" and "critic" groups are the same
-    690 and 85 numbers. Three groups are added (see kick.py):
+    690 and 85 numbers, and in loco mode the ball is parked 100 m away. Three
+    groups are added (see kick.py):
       actor_kick   129  kick inputs for the actor, 0 in loco mode
-      critic_kick  138  kick inputs for the critic, 0 in loco mode
+      critic_kick  139  kick inputs for the critic, 0 in loco mode
       mode          2  one-hot [loco, kick]
     The network sees "actor" + "actor_kick" + "mode" (rl_cfg obs_groups), in
     that order, which the gated first layer relies on.
@@ -294,8 +296,10 @@ def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
     Rewards: every walk term, unchanged, gated to loco mode; kick terms
     ("kick_*") gated to kick mode.
     """
+    from k1_mjlab.ball import BALL, ball_cfg, ball_contact_sensor
     from k1_mjlab.gating import KICK, LOCO, gate
     from k1_mjlab.kick import (
+        BALL_POS_NOISE,
         KICK_ACTOR_TERMS,
         KICK_CRITIC_EXTRA_TERMS,
         KICK_GROUP_SCALE,
@@ -306,20 +310,28 @@ def make_k1_kick_env_cfg(play: bool = False, kick_probability: float = 0.0):
     )
 
     cfg = make_k1_walk_env_cfg(play=play)
+    cfg.scene.entities[BALL] = ball_cfg()
+    cfg.scene.sensors = (*cfg.scene.sensors, ball_contact_sensor())
     cfg.commands["task"] = TaskModeCommandCfg(kick_probability=kick_probability)
 
-    def group(terms):
+    # The actor sees the ball through a noisy camera; the critic exactly.
+    # The noise is added inside the term, before the gate (kick.py).
+    actor_noise = {} if play else {"ball_pos_b": BALL_POS_NOISE}
+
+    def group(terms, noise):
         return ObservationGroupCfg(
             terms={
-                name: ObservationTermCfg(func=gated_kick_obs, params={"name": name})
+                name: ObservationTermCfg(
+                    func=gated_kick_obs, params={"name": name, "noise": noise.get(name, 0.0)}
+                )
                 for name, _ in terms
             },
             concatenate_terms=True,
             enable_corruption=False,
         )
 
-    cfg.observations["actor_kick"] = group(KICK_ACTOR_TERMS)
-    cfg.observations["critic_kick"] = group(KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS)
+    cfg.observations["actor_kick"] = group(KICK_ACTOR_TERMS, actor_noise)
+    cfg.observations["critic_kick"] = group(KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS, {})
     cfg.observations["mode"] = ObservationGroupCfg(
         terms={"task_mode": ObservationTermCfg(func=task_mode)},
         concatenate_terms=True,

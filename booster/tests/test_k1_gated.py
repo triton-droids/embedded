@@ -23,19 +23,38 @@ from unittest import mock
 
 import torch
 from k1_contract import CHECKPOINT, HISTORY
-from k1_mjlab.critic_only import load_booster_actor
-from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
-from k1_mjlab.finetune import load_critic
-from k1_mjlab.gated import GatedMLPModel
-from k1_mjlab.gating import KICK, gate
-from k1_mjlab.kick import KICK_ACTOR_DIM, KICK_CRITIC_DIM, MODE_DIM, TaskModeCommand
-from k1_mjlab.mdp import FRAME_SIZE
-from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.envs import mdp as envs_mdp
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.rl import RslRlVecEnvWrapper
 from rsl_rl.models import MLPModel
+
+from k1_mjlab.ball import (
+    BALL,
+    BALL_CONTACT_SENSOR,
+    BALL_OFFSET_B,
+    BALL_OFFSET_NOISE,
+    BALL_RADIUS,
+    PARK_DISTANCE,
+    ball_cfg,
+    ball_contact_sensor,
+)
+from k1_mjlab.critic_only import load_booster_actor
+from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
+from k1_mjlab.finetune import load_critic
+from k1_mjlab.gated import GatedMLPModel
+from k1_mjlab.gating import KICK, gate
+from k1_mjlab.kick import (
+    BALL_POS_NOISE,
+    KICK_ACTOR_DIM,
+    KICK_ACTOR_TERMS,
+    KICK_CRITIC_DIM,
+    KICK_CRITIC_EXTRA_TERMS,
+    MODE_DIM,
+    TaskModeCommand,
+)
+from k1_mjlab.mdp import FRAME_SIZE
+from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 
 
 def gated(obs, obs_set, out, normalize, std=None):
@@ -236,47 +255,164 @@ class GatedRewardTest(unittest.TestCase):
         self.assertTrue(torch.equal(func(self.env, **term.params), self.is_kick))
 
 
+def term_slice(name, terms):
+    """Columns of one term in a concatenated kick group."""
+    start = 0
+    for term, width in terms:
+        if term == name:
+            return slice(start, start + width)
+        start += width
+    raise KeyError(name)
+
+
+def walk_without_drawing(term, env_ids):
+    """TaskModeCommand._resample that sets "everyone walks" without drawing
+    random numbers, and leaves the ball where the model parks it."""
+    term.time_left[env_ids] = 1e9
+    term.is_kick[env_ids] = False
+    term.aim_angle[env_ids] = 0.0
+    term.ball_touched[env_ids] = False
+    term._zero_velocity_command()
+
+
+def walk_with_parked_ball():
+    """The walk env with the kick env's ball and ball sensor: the same
+    physical model as the kick env, so the physics matches to the last bit."""
+    cfg = make_k1_walk_env_cfg()
+    cfg.scene.entities[BALL] = ball_cfg()
+    cfg.scene.sensors = (*cfg.scene.sensors, ball_contact_sensor())
+    return cfg
+
+
+def walk_run(make, steps=100):
+    """Booster's policy for ``steps`` steps on 8 envs, seed 0. Returns the
+    reward names, the per-step rewards, the robot's joint positions and
+    the kick env's ball (or None)."""
+    booster = torch.jit.load(str(CHECKPOINT), map_location="cpu").actor
+    torch.manual_seed(0)
+    cfg = make()
+    cfg.scene.num_envs = 8
+    cfg.seed = 0
+    env = ManagerBasedRlEnv(cfg=cfg, device="cpu")
+    obs, _ = env.reset()
+    rewards, joints, ball_moved, touched = [], [], 0.0, False
+    ball = env.scene[BALL] if BALL in env.scene.entities else None
+    start = None if ball is None else ball.data.root_link_pos_w.clone()
+    with torch.no_grad():
+        for _ in range(steps):
+            obs, *_ = env.step(booster(obs["actor"]))
+            rewards.append(env.reward_manager._step_reward.clone())
+            joints.append(env.scene["robot"].data.joint_pos.clone())
+            if ball is not None:
+                moved = (ball.data.root_link_pos_w - start).norm(dim=-1).max().item()
+                ball_moved = max(ball_moved, moved)
+                force = env.scene[BALL_CONTACT_SENSOR].data.force_history
+                touched |= bool((force.norm(dim=-1) > 0).any())
+    names = env.reward_manager.active_terms
+    env.close()
+    return names, torch.stack(rewards), torch.stack(joints), ball_moved, touched
+
+
 class WalkUnchangedTest(unittest.TestCase):
+    """With kick_probability 0, the kick env walks like the walk env.
+
+    The task term draws random numbers at each reset (its timer and the mode),
+    which shifts every later draw, such as the velocity commands; for these
+    comparisons it is replaced by a version that sets the same values
+    (everyone walks) without drawing.
+
+    A bit-for-bit match with the plain walk env is not possible: the ball adds
+    a body to the physical model, which changes floating-point rounding
+    (1e-7) and walking amplifies it over the steps. So the check is split:
+    the code path (commands, gates, rewards) is compared bit for bit against
+    the walk env with the same parked ball, and the ball's effect on the robot
+    is checked to be rounding only, never a contact.
+    """
+
     def test_rewards_equal_walk_env_bit_for_bit(self):
-        """With kick_probability 0, the kick env's walk rewards are the walk
-        env's, every term, every env, every step.
-
-        The task term draws random numbers at each reset (its timer and the
-        mode), which shifts every later random draw, such as the velocity
-        commands. For this comparison it is replaced by a version that sets the
-        same values (everyone walks) without drawing."""
-        booster = torch.jit.load(str(CHECKPOINT), map_location="cpu").actor
-
-        def run(make):
-            torch.manual_seed(0)
-            cfg = make()
-            cfg.scene.num_envs = 8
-            cfg.seed = 0
-            env = ManagerBasedRlEnv(cfg=cfg, device="cpu")
-            obs, _ = env.reset()
-            steps = []
-            with torch.no_grad():
-                for _ in range(100):
-                    obs, *_ = env.step(booster(obs["actor"]))
-                    steps.append(env.reward_manager._step_reward.clone())
-            names = env.reward_manager.active_terms
-            env.close()
-            return names, torch.stack(steps)
-
-        def walk_without_drawing(term, env_ids):
-            term.time_left[env_ids] = 1e9
-            term.is_kick[env_ids] = False
-            term.aim_angle[env_ids] = 0.0
-            term.ball_touched[env_ids] = False
-            term._zero_velocity_command()
-
-        walk_names, walk = run(make_k1_walk_env_cfg)
+        walk_names, walk, *_ = walk_run(walk_with_parked_ball)
         with mock.patch.object(TaskModeCommand, "_resample", walk_without_drawing):
-            kick_names, kick = run(make_k1_kick_env_cfg)
+            kick_names, kick, *_ = walk_run(make_k1_kick_env_cfg)
         idx = [kick_names.index(n) for n in walk_names]
         self.assertTrue(torch.equal(walk, kick[..., idx]))
         rest = [i for i in range(len(kick_names)) if i not in idx]
         self.assertTrue(torch.equal(kick[..., rest], torch.zeros_like(kick[..., rest])))
+
+    def test_parked_ball_never_meets_the_walk(self):
+        _, _, walk_q, *_ = walk_run(make_k1_walk_env_cfg, steps=1)
+        with mock.patch.object(TaskModeCommand, "_resample", walk_without_drawing):
+            _, _, kick_q, moved, touched = walk_run(make_k1_kick_env_cfg)
+        # One step: equal up to float rounding.
+        torch.testing.assert_close(kick_q[0], walk_q[0], rtol=0, atol=1e-5)
+        # 100 steps: the ball never touches the robot and does not move.
+        self.assertFalse(touched)
+        self.assertLess(moved, 1e-3)
+
+
+class BallTest(unittest.TestCase):
+    """Half the envs kick: the ball, its observations and the touch flag."""
+
+    @classmethod
+    def setUpClass(cls):
+        torch.manual_seed(0)
+        cfg = make_k1_kick_env_cfg(kick_probability=0.5)
+        cfg.scene.num_envs = 16
+        cfg.seed = 0
+        cls.env = ManagerBasedRlEnv(cfg=cfg, device="cpu")
+        cls.obs, _ = cls.env.reset()
+        cls.task = cls.env.command_manager.get_term("task")
+        cls.is_kick = cls.task.is_kick.clone()
+        cls.ball = cls.env.scene[BALL]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.env.close()
+
+    def critic(self, name):
+        return self.obs["critic_kick"][:, term_slice(name, KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS)]
+
+    def test_both_modes_present(self):
+        self.assertTrue(self.is_kick.any() and (~self.is_kick).any())
+
+    def test_ball_in_front_of_the_robot_in_kick_mode(self):
+        pos = self.critic("ball_pos_b")[self.is_kick]
+        offset = torch.tensor(BALL_OFFSET_B)
+        # Offset plus its noise, and a little for the trunk's tilt.
+        self.assertTrue(((pos[:, :2] - offset).abs() <= BALL_OFFSET_NOISE + 0.01).all(), pos)
+        # On the ground: below the trunk by its height minus the radius.
+        robot = self.env.scene["robot"].data
+        drop = robot.root_link_pos_w[self.is_kick, 2] - BALL_RADIUS
+        torch.testing.assert_close(-pos[:, 2], drop, rtol=0, atol=0.02)
+
+    def test_ball_parked_in_loco_mode(self):
+        walk = ~self.is_kick
+        origin = self.env.scene.env_origins[walk]
+        pos = self.ball.data.root_link_pos_w[walk]
+        torch.testing.assert_close(pos[:, 0] - origin[:, 0], torch.full_like(pos[:, 0], PARK_DISTANCE),
+                                   rtol=0, atol=1e-3)
+        self.assertTrue(torch.equal(self.obs["critic_kick"][walk], torch.zeros_like(self.obs["critic_kick"][walk])))
+
+    def test_actor_sees_the_ball_with_noise(self):
+        cols = term_slice("ball_pos_b", KICK_ACTOR_TERMS)
+        actor = self.obs["actor_kick"][:, cols]
+        diff = (actor - self.critic("ball_pos_b"))[self.is_kick]
+        self.assertTrue((diff.abs() <= BALL_POS_NOISE + 1e-6).all())
+        self.assertGreater(diff.abs().max().item(), 0.0)
+
+    def test_touch_sets_flag_in_kick_mode_only(self):
+        self.assertTrue(torch.equal(self.critic("ball_touched"), torch.zeros(len(self.is_kick), 1)))
+        # Push every ball into the right foot, in both modes.
+        robot = self.env.scene["robot"]
+        foot = robot.data.body_link_pos_w[:, robot.body_names.index("right_ankle_roll_link")]
+        state = torch.zeros(len(foot), 13)
+        state[:, 0] = foot[:, 0] + 0.10
+        state[:, 1] = foot[:, 1]
+        state[:, 2] = BALL_RADIUS
+        state[:, 3] = 1.0
+        self.ball.write_root_state_to_sim(state)
+        obs, *_ = self.env.step(torch.zeros(len(foot), 20))
+        touched = obs["critic_kick"][:, term_slice("ball_touched", KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS)]
+        self.assertTrue(torch.equal(touched.squeeze(1).bool(), self.is_kick))
 
 
 if __name__ == "__main__":

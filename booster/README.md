@@ -78,7 +78,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 26 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 32 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -134,7 +134,11 @@ mode, walk or kick:
 networks. `tests/test_k1_gated.py` checks that in walk mode the gated actor
 equals `k1_walk.pt` and the gated critic equals critic_v1. Rewards are hard-gated the same way (`k1_mjlab/gating.py`): the walk terms
 count only in walk mode, unchanged, and the `kick_*` terms only in kick mode.
-The kick content (a ball and a kick clip) comes in phase 2. Until then it is 0 and every env walks.
+The ball (`k1_mjlab/ball.py`) is a FIFA size 1 ball, the RoboCup KidSize ball.
+In kick mode it is placed in front of the robot; in walk mode it is parked
+100 m away. The kick observations read its position, velocity and whether the
+robot has touched it. The kick clip is still missing, so its reference inputs
+are 0, and by default every env walks.
 
 ## Kick tracking: replaying a retargeted clip
 

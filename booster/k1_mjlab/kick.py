@@ -21,11 +21,14 @@ clip's end the last frame repeats):
                             root (first two columns of the rotation matrix),
                             at each of FUTURE_FRAMES
     ref_joint_vel   20      reference joint velocity now, x 0.1 (Booster's scale)
-    ball_pos_b       3      ball position in the robot's root frame
+    ball_pos_b       3      ball centre minus robot root, in the robot's root
+                            frame; the actor's copy has +-BALL_POS_NOISE of
+                            uniform noise (camera error), the critic's none
     aim              2      aim angle / 45 deg, and a reserved 0 (as the paper)
-  critic (KICK_CRITIC_DIM = 138): the actor's 129, plus what only the
+  critic (KICK_CRITIC_DIM = 139): the actor's 129, plus what only the
     simulator knows exactly
-    ball_vel_b       3  ball velocity in the robot's root frame
+    ball_vel_b       3  ball velocity in the robot's root frame (a camera
+                        estimates it badly, and before the kick it is 0)
     target_pos_b     2  target position, horizontal, in the robot's root frame
     ref_pos_b        3  reference root position seen from the robot's root
     progress         1  time into the kick clip / clip length. Critic only:
@@ -33,15 +36,18 @@ clip's end the last frame repeats):
                         while the actor reads the timing from the future
                         frames (DeepMimic and ASAP give a phase because they
                         give no reference frames).
+    ball_touched     1  1 once the robot touched the ball this episode: the
+                        kick's alive reward is 10x larger from then on, so
+                        the value depends on it
   mode (MODE_DIM = 2): one-hot [loco, kick], in both modes, never gated
 
 In kick mode the walk frame's velocity command is set to 0: the robot is not
 asked to walk while it kicks.
 
-Phase 1 (now): the mode, the gating and the widths are real; the kick content
-buffers stay 0 because there is no ball and no kick clip yet, and
-``kick_probability`` is 0, so every env walks. Phase 2 fills the buffers from a
-ball entity and a retargeted K1 kick clip.
+The ball terms (ball_pos_b, ball_vel_b, ball_touched) are read live from the
+ball entity (ball.py). The reference terms, target_pos_b and progress stay 0
+until a retargeted K1 kick clip is loaded. ``kick_probability`` is 0 by
+default, so every env walks.
 """
 
 from __future__ import annotations
@@ -53,6 +59,15 @@ from typing import TYPE_CHECKING
 import torch
 from k1_contract import POLICY_JOINTS
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
+from mjlab.utils.lab_api.math import quat_apply_inverse
+
+from k1_mjlab.ball import (
+    BALL,
+    BALL_CONTACT_SENSOR,
+    BALL_OFFSET_B,
+    BALL_OFFSET_NOISE,
+    place_ball,
+)
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
@@ -74,10 +89,14 @@ KICK_CRITIC_EXTRA_TERMS = (
     ("target_pos_b", 2),
     ("ref_pos_b", 3),
     ("progress", 1),
+    ("ball_touched", 1),
 )
+# Read from the simulation each step, not from a buffer.
+LIVE_TERMS = ("ball_pos_b", "ball_vel_b", "ball_touched", "aim")
 KICK_ACTOR_DIM = sum(w for _, w in KICK_ACTOR_TERMS)
 KICK_CRITIC_DIM = KICK_ACTOR_DIM + sum(w for _, w in KICK_CRITIC_EXTRA_TERMS)
 MODE_DIM = 2
+BALL_POS_NOISE = 0.03  # m, actor's ball_pos_b only (camera error)
 # The paper's reward group scales for kick mode (Sec. III / Table III).
 KICK_GROUP_SCALE = {"tracking": 2.0, "shooting": 0.5, "other": 1.0}
 
@@ -93,6 +112,11 @@ class TaskModeCommandCfg(CommandTermCfg):
     velocity_command_name: str = "twist"
     """The walk's velocity command, zeroed in kick mode. It must come before
     this term in cfg.commands, so this term runs after it each step."""
+    robot_name: str = "robot"
+    ball_name: str = BALL
+    ball_offset_b: tuple[float, float] = BALL_OFFSET_B
+    """Ball centre from the robot root, heading frame, until a clip sets it."""
+    ball_offset_noise: float = BALL_OFFSET_NOISE
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
@@ -108,14 +132,17 @@ class TaskModeCommand(CommandTerm):
         n, dev = self.num_envs, self.device
         self.is_kick = torch.zeros(n, dtype=torch.bool, device=dev)
         self.aim_angle = torch.zeros(n, device=dev)
-        # Has the foot touched the ball this episode? Stays False until phase
-        # 2 adds the ball; the kick's alive reward is cut 10x before it.
+        # Has the robot touched the ball this episode? The kick's alive
+        # reward is cut 10x before it.
         self.ball_touched = torch.zeros(n, dtype=torch.bool, device=dev)
-        # Kick content, filled in phase 2. Zeros until then.
+        # Where the ball goes in a kick episode (heading frame). The clip
+        # loader will set it per env from the clip's contact frame.
+        self.ball_offset_b = torch.tensor(cfg.ball_offset_b, device=dev).repeat(n, 1)
+        # Kick content from the clip. Zeros until a clip is loaded.
         self.buffers = {
             name: torch.zeros(n, width, device=dev)
             for name, width in KICK_ACTOR_TERMS + KICK_CRITIC_EXTRA_TERMS
-            if name != "aim"
+            if name not in LIVE_TERMS
         }
 
     @property
@@ -128,6 +155,16 @@ class TaskModeCommand(CommandTerm):
         if name == "aim":
             aim = self.aim_angle.unsqueeze(1) / AIM_REF
             return torch.cat([aim, torch.zeros_like(aim)], dim=1)
+        if name == "ball_touched":
+            return self.ball_touched.float().unsqueeze(1)
+        if name in ("ball_pos_b", "ball_vel_b"):
+            robot = self._env.scene[self.cfg.robot_name].data
+            ball = self._env.scene[self.cfg.ball_name].data
+            if name == "ball_pos_b":
+                vec = ball.root_link_pos_w - robot.root_link_pos_w
+            else:
+                vec = ball.root_link_lin_vel_w
+            return quat_apply_inverse(robot.root_link_quat_w, vec)
         return self.buffers[name]
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
@@ -138,12 +175,31 @@ class TaskModeCommand(CommandTerm):
         )
         self.aim_angle[env_ids] = torch.where(self.is_kick[env_ids], aim, 0.0)
         self.ball_touched[env_ids] = False
+        place_ball(
+            self._env.scene[self.cfg.ball_name],
+            self._env.scene[self.cfg.robot_name],
+            env_ids,
+            self.is_kick[env_ids],
+            self.ball_offset_b[env_ids],
+            self._env.scene.env_origins,
+            noise=self.cfg.ball_offset_noise,
+        )
         self._zero_velocity_command()
 
     def _update_command(self, env_ids: torch.Tensor | None) -> None:
         # The velocity term may have re-drawn or re-aimed its command this step.
         self._zero_velocity_command()
-        # phase 2: advance the clip, read the ball
+        self._update_ball_touched()
+        # later: advance the clip
+
+    def _update_ball_touched(self) -> None:
+        # Any contact force in the last policy step's substeps. Envs reset in
+        # this step are skipped: their sensor history still holds the last
+        # episode.
+        sensor = self._env.scene[BALL_CONTACT_SENSOR]
+        hit = sensor.data.force_history.norm(dim=-1).amax(dim=(1, 2)) > 0.0
+        running = self._env.episode_length_buf > 0
+        self.ball_touched |= hit & running & self.is_kick
 
     def _zero_velocity_command(self) -> None:
         twist = self._env.command_manager.get_term(self.cfg.velocity_command_name)
@@ -166,11 +222,20 @@ def task_mode(env: ManagerBasedRlEnv, command_name: str = "task") -> torch.Tenso
 
 
 def gated_kick_obs(
-    env: ManagerBasedRlEnv, name: str, command_name: str = "task"
+    env: ManagerBasedRlEnv, name: str, noise: float = 0.0, command_name: str = "task"
 ) -> torch.Tensor:
-    """One kick quantity times is_kick: exactly 0 in loco mode (the hard gate)."""
+    """One kick quantity times is_kick: exactly 0 in loco mode (the hard gate).
+
+    ``noise`` adds uniform noise in [-noise, noise] before the gate, so loco
+    mode stays exactly 0 (mjlab's own noise would be added after the term,
+    on top of the gate's zeros). No draw when every env walks, so a walk-only
+    run uses the random numbers the walk environment uses.
+    """
     mode = _mode(env, command_name)
-    return mode.kick_value(name) * mode.is_kick.float().unsqueeze(1)
+    value = mode.kick_value(name)
+    if noise > 0.0 and bool(mode.is_kick.any()):
+        value = value + torch.empty_like(value).uniform_(-noise, noise)
+    return value * mode.is_kick.float().unsqueeze(1)
 
 
 # --- Kick reward terms (gated to kick mode in env_cfg) -----------------------
