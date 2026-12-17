@@ -33,9 +33,7 @@ the heading, robot's minus clip's| (m), the mean over kicks that stayed up
 and over kicks that fell.
 
 Writes kick_table.json, kick_table.md and kick_table.png into --out.
---render JSON redraws the .md and .png from a saved kick_table.json, e.g. in
-Chinese on a computer that has a CJK font (--lang zh; the PNG falls back to
-English where there is none, as on Antioch).
+--render JSON redraws the .md and .png from a saved kick_table.json.
 
     PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \\
         --checkpoint booster/policies/k1_kick_v1.pt --out runs/kick_table/kick_v1
@@ -49,35 +47,20 @@ import math
 from pathlib import Path
 
 LABELS = {
-    "en": {
-        "title": "Kick success by state at kick start",
-        "state": "State at kick start",
-        "static": "Static",
-        "speed": "{pct}% walking speed",
-        "full": "Full-speed walking",
-        "no_fall": "No fall",
-        "hit": "Hit ball",
-        "ball_speed": "Ball speed (m/s)",
-        "dir_err": "Dir. error (deg)",
-    },
-    "zh": {
-        "title": "Kick 开始时状态与成功率",
-        "state": "Kick 开始时状态",
-        "static": "静止",
-        "speed": "{pct}% 行走速度",
-        "full": "全速行走",
-        "no_fall": "不摔倒",
-        "hit": "击中球",
-        "ball_speed": "球速 (m/s)",
-        "dir_err": "方向误差 (°)",
-    },
+    "title": "Kick success by state at kick start",
+    "state": "State at kick start",
+    "static": "Static",
+    "speed": "{pct}% walking speed",
+    "full": "Full-speed walking",
+    "no_fall": "No fall",
+    "hit": "Hit ball",
+    "ball_speed": "Ball speed (m/s)",
+    "dir_err": "Dir. error (deg)",
 }
-CJK_FONTS = ("PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "WenQuanYi Zen Hei",
-             "Arial Unicode MS", "Microsoft YaHei", "SimHei")
 
 
-def row_label(fraction: float, lang: str) -> str:
-    lab = LABELS[lang]
+def row_label(fraction: float) -> str:
+    lab = LABELS
     if fraction == 0:
         return lab["static"]
     if fraction >= 1:
@@ -216,10 +199,9 @@ def evaluate_row(args, fraction: float) -> dict:
     }
 
 
-def render(result: dict, out: Path, lang: str) -> None:
+def render(result: dict, out: Path) -> None:
     """kick_table.md and kick_table.png from a result dict."""
     rows = result["rows"]
-    header_lang = lang
     with_ball = result.get("ball", True)
 
     def columns(lab):
@@ -234,32 +216,21 @@ def render(result: dict, out: Path, lang: str) -> None:
                 "-" if math.isnan(r["ball_speed"]) else f"{r['ball_speed']:.2f}",
                 "-" if math.isnan(r["dir_error_deg"]) else f"{r['dir_error_deg']:.1f}"]
 
-    lab = LABELS[lang]
+    lab = LABELS
     cols = columns(lab)
 
     md = [f"{result['checkpoint']} ({result['num_envs']} envs per row, walk {result['walk_s']} s, "
           f"stop {result['stop_s']} s, {'real ball' if with_ball else 'no ball'})", "",
           "| " + " | ".join([lab["state"], *cols]) + " |", "|" + "---|" * (len(cols) + 1)]
     for r in rows:
-        md.append("| " + " | ".join([row_label(r["fraction"], lang), *cells(r)]) + " |")
+        md.append("| " + " | ".join([row_label(r["fraction"]), *cells(r)]) + " |")
     (out / "kick_table.md").write_text("\n".join(md) + "\n")
 
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib import font_manager
-
-    if lang == "zh":
-        have = {f.name for f in font_manager.fontManager.ttflist}
-        font = next((f for f in CJK_FONTS if f in have), None)
-        if font is None:  # no CJK font here: English labels in the PNG
-            header_lang = "en"
-        else:
-            plt.rcParams["font.family"] = font
-    lab = LABELS[header_lang]
-    cols = columns(lab)
-    table = [[row_label(r["fraction"], header_lang), *cells(r)] for r in rows]
+    table = [[row_label(r["fraction"]), *cells(r)] for r in rows]
 
     widths = [0.34, 0.15, 0.15, 0.18, 0.18][: len(cols) + 1]
     widths = [w / sum(widths) for w in widths]
@@ -299,14 +270,13 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default=None, help="cuda:0 if available, else cpu")
     p.add_argument("--out", default="runs/kick_table", help="output directory")
-    p.add_argument("--lang", choices=("en", "zh"), default="en")
     p.add_argument("--render", metavar="JSON", help="only redraw .md/.png from a saved kick_table.json")
     args = p.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     if args.render:
-        render(json.loads(Path(args.render).read_text()), out, args.lang)
+        render(json.loads(Path(args.render).read_text()), out)
         print(f"wrote {out}/kick_table.md, {out}/kick_table.png")
         return
     if not args.checkpoint:
@@ -322,7 +292,7 @@ def main() -> None:
         rows.append(r)
         ball = (f"hit {100 * r['hit']:5.1f}%  ball {r['ball_speed']:.2f} m/s  "
                 f"dir err {r['dir_error_deg']:.1f} deg  " if args.ball else "")
-        print(f"{row_label(fraction, 'en'):22s} no fall {100 * r['no_fall']:5.1f}%  {ball}"
+        print(f"{row_label(fraction):22s} no fall {100 * r['no_fall']:5.1f}%  {ball}"
               f"(kicks {r['kicks']}, fell before {r['fell_before']}, speed at kick {r['speed_at_kick']:.2f} m/s, "
               f"stance error up {r['stance_error_up']:.3f} / fell {r['stance_error_fell']:.3f} m)",
               flush=True)
@@ -330,7 +300,7 @@ def main() -> None:
               "stop_s": args.stop_s, "after_s": args.after_s, "seed": args.seed, "ball": args.ball,
               "rows": rows}
     (out / "kick_table.json").write_text(json.dumps(result, indent=2))
-    render(result, out, args.lang)
+    render(result, out)
     print(f"wrote {out}/kick_table.json, .md, .png")
 
 

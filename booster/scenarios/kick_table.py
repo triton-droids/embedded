@@ -7,10 +7,6 @@ for one checkpoint, on a session's GPU.
 The scenario runner's Python has no mjlab, so the body runs the script with
 the image's $MJLAB_PYTHON. Results: one entry per row (no_fall, and with a
 ball hit, ball_speed, dir_error_deg); artifacts: kick_table.png, .md, .json.
-Redraw the PNG in Chinese on a Mac from the json:
-
-    PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \\
-        --render <kick_table.json> --lang zh --out <dir>
 """
 
 from __future__ import annotations

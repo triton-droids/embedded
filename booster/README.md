@@ -205,8 +205,6 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \
     --checkpoint booster/policies/k1_kick_v1.pt --out runs/kick_table/kick_v1
 antioch scenario run kick_table --session <session> --set checkpoint=<project path> --set stop_s=1.0
 antioch scenario download <run id> -o runs/kick_table/<name>
-PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \
-    --render runs/kick_table/<name>/kick_table.json --lang zh --out runs/kick_table/<name>/zh
 ```
 
 To measure a checkpoint (one kick per env; `--baseline` for Booster standing
