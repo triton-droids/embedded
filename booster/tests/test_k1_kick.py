@@ -47,6 +47,7 @@ from k1_mjlab.gated import GatedMLPModel, load_plain_into
 from k1_mjlab.kick_curriculum import SPEED_LEVELS, kick_speed
 from k1_mjlab.kick_train import (
     KICK_V1_CHECKPOINT,
+    KICK_WALK_STD,
     KickPPO,
     KickWalkPPO,
     actor_std_parameters,
@@ -218,14 +219,21 @@ class KickPPOTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("K1_KICK_INIT", None)
                 os.environ.pop("K1_KICK_CRITIC", None)
-                KickWalkPPO(actor, critic, storage=None, learning_rate=1e-3)
+                os.environ.pop("K1_KICK_STD", None)
+                ppo = KickWalkPPO(actor, critic, storage=None, learning_rate=1e-3)
             saved = torch.load(KICK_V1_CHECKPOINT, map_location="cpu", weights_only=False)
             for key, value in saved["actor_state_dict"].items():
+                if "std" in key:  # fixed, not kick_v1's
+                    self.assertTrue(torch.allclose(actor.state_dict()[key], torch.full_like(value, KICK_WALK_STD)))
+                    continue
                 self.assertTrue(torch.equal(actor.state_dict()[key], value), key)
             for key, value in saved["critic_state_dict"].items():
                 self.assertTrue(torch.equal(critic.state_dict()[key], value), key)
+            # Only the kick part trains; the std is fixed.
             trainable = {id(p) for p in actor.parameters() if p.requires_grad}
-            self.assertEqual(trainable, {id(p) for p in [*actor.kick_parameters(), *actor_std_parameters(actor)]})
+            self.assertEqual(trainable, {id(p) for p in actor.kick_parameters()})
+            in_optimizer = {id(p) for g in ppo.optimizer.param_groups for p in g["params"]}
+            self.assertEqual(in_optimizer, trainable | {id(p) for p in critic.parameters()})
         finally:
             env.close()
 

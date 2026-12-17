@@ -26,7 +26,13 @@ $K1_KICK_INIT): its actor (the kick learned from standing) and its critic.
 3. KickWalkCriticWarmupPPO: kick_v1's actor frozen, its critic re-warmed on
    the new episodes (they now begin with a walk and a stop).
 4. KickWalkPPO: as KickPPO, from kick_v1's actor and the re-warmed critic
-   ($K1_KICK_CRITIC; default kick_v1's critic).
+   ($K1_KICK_CRITIC; default kick_v1's critic), but with the action std
+   fixed (KICK_WALK_STD, or $K1_KICK_STD), not trained. Why: the std is
+   shared by both modes, and most steps of these episodes are walk mode,
+   where the actor's mean is frozen and the std is the only trainable thing
+   left. There the entropy bonus pushes the std up and nothing pulls it
+   back: in run kick_walk_v1 it went 0.19 -> 0.42 in 500 iterations, and
+   falls and failed kicks rose with it.
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ from k1_mjlab.finetune import load_critic
 POLICIES = Path(__file__).resolve().parent.parent / "policies"
 KICK_CRITIC_CHECKPOINT = POLICIES / "k1_kick_critic_warm.pt"
 KICK_V1_CHECKPOINT = POLICIES / "k1_kick_v1.pt"
+KICK_WALK_STD = 0.2  # about kick_v1's final std (0.19)
 
 
 def kick_init_checkpoint() -> str:
@@ -75,13 +82,16 @@ class KickPPO(PPO):
     def __init__(self, actor, critic, storage, **kwargs):
         super().__init__(actor, critic, storage, **kwargs)
         self.load_start()
-        trained = [*self.actor.kick_parameters(), *actor_std_parameters(self.actor)]
+        trained = self.trained_actor_parameters()
         ids = {id(p) for p in trained}
         for p in self.actor.parameters():
             p.requires_grad_(id(p) in ids)
         self.optimizer = resolve_optimizer(kwargs.get("optimizer", "adam"))(
             [*trained, *self.critic.parameters()], lr=self.learning_rate
         )
+
+    def trained_actor_parameters(self) -> list[torch.nn.Parameter]:
+        return [*self.actor.kick_parameters(), *actor_std_parameters(self.actor)]
 
     def load_start(self) -> None:
         load_booster_actor(self.actor)
@@ -107,3 +117,10 @@ class KickWalkPPO(KickPPO):
     def load_start(self) -> None:
         load_gated_actor(self.actor, kick_init_checkpoint())
         load_critic(self.critic, os.environ.get("K1_KICK_CRITIC", kick_init_checkpoint()))
+        std = float(os.environ.get("K1_KICK_STD", KICK_WALK_STD))
+        with torch.no_grad():
+            for p in actor_std_parameters(self.actor):
+                p.fill_(std)
+
+    def trained_actor_parameters(self) -> list[torch.nn.Parameter]:
+        return list(self.actor.kick_parameters())  # the std stays fixed
