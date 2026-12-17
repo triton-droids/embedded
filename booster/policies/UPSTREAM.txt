@@ -15,3 +15,7 @@ k1_kick_critic_warm.pt is ours, not Booster's: the gated kick critic
 (k1_mjlab/gated.py), warmed by Booster-K1-Kick-Critic (run kick_critic_v2,
 model_499) under the frozen k1_walk.pt; its walk part started from
 k1_walk_critic_v1.pt. Booster-K1-Kick loads it by default.
+
+k1_kick_v1.pt is ours: the gated actor and critic of Booster-K1-Kick run
+kick_v1 (model_4999), kicks from standing. Its walk part is k1_walk.pt's
+weights, unchanged. Booster-K1-Kick-Walk(-Critic) start from it.

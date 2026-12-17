@@ -13,7 +13,14 @@ What must hold, and why:
 - The clip plays one frame per step and then hands off to loco; with a
   handoff window the episode then ends as a time-out, not a failure.
 - KickPPO trains only the kick part of the actor (and the std) and the whole
-  critic: walk mode stays Booster's policy.
+  critic: walk mode stays Booster's policy. KickWalkPPO does the same from
+  kick_v1's actor.
+- Walk, stop, kick episodes: loco mode with the ball parked while walking,
+  command 0 in the stop, then a kick from frame 0 laid onto the robot where
+  it stands, the ball in front, and the kick observations see it at once.
+- The speed curriculum scales the walk's velocity ranges and moves up only
+  when few started kicks failed; the ball's mass and rolling friction stay
+  in their ranges, redrawn per episode, never compounding.
 """
 
 from __future__ import annotations
@@ -29,10 +36,21 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.utils.lab_api.math import matrix_from_quat
 
 from k1_mjlab import kick_rewards
-from k1_mjlab.env_cfg import make_k1_kick_env_cfg
+from k1_mjlab.env_cfg import (
+    BALL_MASS_SCALE,
+    BALL_ROLLING_FRICTION_SCALE,
+    VX_RANGE,
+    make_k1_kick_env_cfg,
+)
 from k1_mjlab.finetune import CRITIC_CHECKPOINT
 from k1_mjlab.gated import GatedMLPModel, load_plain_into
-from k1_mjlab.kick_train import KickPPO, actor_std_parameters
+from k1_mjlab.kick_curriculum import SPEED_LEVELS, kick_speed
+from k1_mjlab.kick_train import (
+    KICK_V1_CHECKPOINT,
+    KickPPO,
+    KickWalkPPO,
+    actor_std_parameters,
+)
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 
 
@@ -185,6 +203,122 @@ class KickPPOTest(unittest.TestCase):
             load_plain_into(copy, critic.state_dict())
             for key, value in critic.state_dict().items():
                 self.assertTrue(torch.equal(copy.state_dict()[key], value), key)
+        finally:
+            env.close()
+
+    def test_kick_walk_starts_from_kick_v1(self):
+        env = RslRlVecEnvWrapper(make_env(num_envs=2))
+        try:
+            obs = env.get_observations()
+            dist = {"class_name": "GaussianDistribution", "init_std": ACTION_STD, "std_type": "scalar"}
+            actor = GatedMLPModel(obs, KICK_OBS_GROUPS, "actor", 20, hidden_dims=HIDDEN, activation="elu",
+                                  obs_normalization=False, distribution_cfg=dist)
+            critic = GatedMLPModel(obs, KICK_OBS_GROUPS, "critic", 1, hidden_dims=HIDDEN, activation="elu",
+                                   obs_normalization=True)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("K1_KICK_INIT", None)
+                os.environ.pop("K1_KICK_CRITIC", None)
+                KickWalkPPO(actor, critic, storage=None, learning_rate=1e-3)
+            saved = torch.load(KICK_V1_CHECKPOINT, map_location="cpu", weights_only=False)
+            for key, value in saved["actor_state_dict"].items():
+                self.assertTrue(torch.equal(actor.state_dict()[key], value), key)
+            for key, value in saved["critic_state_dict"].items():
+                self.assertTrue(torch.equal(critic.state_dict()[key], value), key)
+            trainable = {id(p) for p in actor.parameters() if p.requires_grad}
+            self.assertEqual(trainable, {id(p) for p in [*actor.kick_parameters(), *actor_std_parameters(actor)]})
+        finally:
+            env.close()
+
+
+def make_walk_kick_env(num_envs=4, **kwargs):
+    torch.manual_seed(0)
+    cfg = make_k1_kick_env_cfg(kick_probability=1.0, handoff_window_s=1.0, walk_before_kick_s=(0.4, 0.4),
+                               stop_before_kick_s=(0.2, 0.2), **kwargs)
+    cfg.scene.num_envs = num_envs
+    cfg.seed = 0
+    return ManagerBasedRlEnv(cfg=cfg, device="cpu")
+
+
+class WalkStopKickTest(unittest.TestCase):
+    def test_walk_then_stop_then_kick(self):
+        env = make_walk_kick_env()
+        try:
+            env.reset()
+            task = env.command_manager.get_term("task")
+            twist = env.command_manager.get_term("twist")
+            ball = env.scene["ball"]
+            stop_at, kick_at = int(task.stop_at[0]), int(task.kick_at[0])
+            self.assertEqual((stop_at, kick_at), (20, 30))
+            action = torch.zeros(env.num_envs, 20)
+            for _ in range(stop_at - 2):  # walking: loco, ball parked
+                env.step(action)
+                self.assertFalse(task.is_kick.any())
+                self.assertTrue((ball.data.root_link_pos_w[:, 0] - env.scene.env_origins[:, 0] > 50).all())
+            for _ in range(kick_at - stop_at):  # into and through the stop
+                env.step(action)
+            self.assertTrue(task.stopping.all())
+            self.assertFalse(task.is_kick.any())
+            self.assertTrue((twist.vel_command_b == 0).all())
+            env.step(action)  # the kick starts at the end of this step
+            self.assertTrue(task.is_kick.all())
+            self.assertTrue((task.clip_t == 0).all())
+            self.assertTrue((twist.vel_command_b == 0).all())
+            # The ball is in front, and the observation sees it already.
+            ball_b = task.kick_value("ball_pos_b")
+            self.assertTrue((ball_b[:, 0] > 0.15).all() and (ball_b[:, 0] < 0.5).all(), ball_b)
+            # The clip was laid onto the robot where it stood.
+            robot = env.scene["robot"].data
+            ref = task.ref_body_pos_w()[:, 0]
+            torch.testing.assert_close(ref[:, :2], robot.root_link_pos_w[:, :2], rtol=0, atol=1e-4)
+        finally:
+            env.close()
+
+    def test_speed_curriculum(self):
+        env = make_walk_kick_env(speed_curriculum=True)
+        try:
+            env.reset()
+            task = env.command_manager.get_term("task")
+            ranges = env.command_manager.get_term("twist").cfg.ranges
+            self.assertEqual(task.speed_level, 0)
+            self.assertAlmostEqual(ranges.lin_vel_x[1], VX_RANGE[1] * SPEED_LEVELS[0])
+            ids = torch.arange(env.num_envs)
+            task.kick_started[:] = True
+            # Too many failures: the level stays.
+            env.reset_terminated = torch.tensor([True, False, False, False])
+            kick_speed(env, ids, window=4, max_fail_rate=0.05)
+            self.assertEqual(task.speed_level, 0)
+            # No failures: up one level, ranges scaled.
+            env.reset_terminated = torch.zeros(env.num_envs, dtype=torch.bool)
+            state = kick_speed(env, ids, window=4, max_fail_rate=0.05)
+            self.assertEqual(task.speed_level, 1)
+            self.assertAlmostEqual(float(state["level"]), SPEED_LEVELS[1])
+            self.assertAlmostEqual(ranges.lin_vel_x[1], VX_RANGE[1] * SPEED_LEVELS[1])
+            self.assertAlmostEqual(ranges.lin_vel_x[0], VX_RANGE[0] * SPEED_LEVELS[1])
+            # Episodes without a started kick are not counted.
+            task.kick_started[:] = False
+            kick_speed(env, ids, window=4, max_fail_rate=0.05)
+            self.assertEqual(task.level_kicks, 0)
+        finally:
+            env.close()
+
+    def test_ball_randomization_stays_in_range(self):
+        env = make_walk_kick_env(num_envs=16, ball_dr=True)
+        try:
+            m = env.sim.mj_model
+            body = next(i for i in range(m.nbody) if m.body(i).name == "ball/ball")
+            geom = next(i for i in range(m.ngeom) if m.geom(i).name == "ball/ball_geom")
+            mass0, roll0 = float(m.body_mass[body]), float(m.geom_friction[geom, 2])
+            draws = []
+            for _ in range(3):  # repeated resets must not compound
+                env.reset()
+                mass = env.sim.model.body_mass[:, body] / mass0
+                roll = env.sim.model.geom_friction[:, geom, 2] / roll0
+                self.assertTrue(((mass >= BALL_MASS_SCALE[0] - 1e-4) & (mass <= BALL_MASS_SCALE[1] + 1e-4)).all())
+                lo, hi = BALL_ROLLING_FRICTION_SCALE
+                self.assertTrue(((roll >= lo - 1e-4) & (roll <= hi + 1e-4)).all())
+                draws.append(mass.clone())
+            self.assertGreater(draws[0].std().item(), 0.0)
+            self.assertFalse(torch.equal(draws[0], draws[1]))
         finally:
             env.close()
 

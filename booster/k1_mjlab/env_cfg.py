@@ -280,10 +280,22 @@ def make_k1_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
 
 
+# Ball domain randomization (ball_dr), per episode, kept small. Contact
+# friction in MuJoCo is the larger of the two geoms': the floor's sliding
+# friction (1.0) beats the ball's (0.6), so only the ball's rolling friction
+# (0.003 vs the floor's 0.0001) and its mass change how it rolls.
+BALL_MASS_SCALE = (0.9, 1.1)
+BALL_ROLLING_FRICTION_SCALE = (0.7, 1.3)
+
+
 def make_k1_kick_env_cfg(
     play: bool = False,
     kick_probability: float = 0.0,
     handoff_window_s: float | None = None,
+    walk_before_kick_s: tuple[float, float] | None = None,
+    stop_before_kick_s: tuple[float, float] = (0.0, 1.0),
+    speed_curriculum: bool = False,
+    ball_dr: bool = False,
 ):
     """The walk environment plus a ball, a task mode with its kick clip, and
     the gated kick observations, rewards and terminations (kick.py).
@@ -296,6 +308,12 @@ def make_k1_kick_env_cfg(
       mode          2  one-hot [loco, kick]
     The network sees "actor" + "actor_kick" + "mode" (rl_cfg obs_groups), in
     that order, which the gated first layer relies on.
+
+    walk_before_kick_s: walk, stop, kick episodes (kick.TaskModeCommandCfg);
+    the clip then always starts at frame 0. speed_curriculum: the walking
+    speed opens up as kicks succeed (kick_curriculum.py). ball_dr: the
+    ball's mass and rolling friction are redrawn each episode
+    (BALL_MASS_SCALE, BALL_ROLLING_FRICTION_SCALE).
 
     Rewards: every walk term, unchanged, gated to loco mode; kick terms
     ("kick_*", the paper's Stage 2: tracking, alive, regularization) gated to
@@ -320,8 +338,42 @@ def make_k1_kick_env_cfg(
     cfg.scene.entities[BALL] = ball_cfg()
     cfg.scene.sensors = (*cfg.scene.sensors, ball_contact_sensor())
     cfg.commands["task"] = TaskModeCommandCfg(
-        kick_probability=kick_probability, handoff_window_s=handoff_window_s
+        kick_probability=kick_probability,
+        handoff_window_s=handoff_window_s,
+        walk_before_kick_s=walk_before_kick_s,
+        stop_before_kick_s=stop_before_kick_s,
     )
+    if walk_before_kick_s is not None:
+        cfg.commands["task"].start_frames = (0, 0)  # the whole stance to settle in
+    if speed_curriculum:
+        from mjlab.managers.curriculum_manager import CurriculumTermCfg
+
+        from k1_mjlab.kick_curriculum import kick_speed
+
+        cfg.curriculum["kick_speed"] = CurriculumTermCfg(func=kick_speed)
+    if ball_dr:
+        from mjlab.envs.mdp import dr
+        from mjlab.managers.event_manager import EventTermCfg
+        from mjlab.managers.scene_entity_config import SceneEntityCfg
+
+        cfg.events["ball_mass"] = EventTermCfg(
+            mode="reset",
+            func=dr.pseudo_inertia,  # mass and inertia together: e^(2 alpha)
+            params={
+                "asset_cfg": SceneEntityCfg(BALL, body_names=(BALL,)),
+                "alpha_range": tuple(0.5 * math.log(x) for x in BALL_MASS_SCALE),
+            },
+        )
+        cfg.events["ball_rolling_friction"] = EventTermCfg(
+            mode="reset",
+            func=dr.geom_friction,
+            params={
+                "asset_cfg": SceneEntityCfg(BALL, geom_names=(f"{BALL}_geom",)),
+                "operation": "scale",
+                "ranges": BALL_ROLLING_FRICTION_SCALE,
+                "axes": [2],
+            },
+        )
 
     # The actor sees the ball through a noisy camera; the critic exactly.
     # The noise is added inside the term, before the gate (kick.py).

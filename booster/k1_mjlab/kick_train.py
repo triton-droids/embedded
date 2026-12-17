@@ -19,6 +19,14 @@ in kick mode does what Booster does with a zero velocity command: it stands.
      - the action std (shared by both modes; it only sets the training
        noise, the deployed policy uses the mean);
      - the whole critic.
+
+Then walk, stop, kick (tasks Booster-K1-Kick-Walk-Critic, Booster-K1-Kick-Walk):
+the same two steps, starting from kick_v1 (KICK_V1_CHECKPOINT, or
+$K1_KICK_INIT): its actor (the kick learned from standing) and its critic.
+3. KickWalkCriticWarmupPPO: kick_v1's actor frozen, its critic re-warmed on
+   the new episodes (they now begin with a walk and a stop).
+4. KickWalkPPO: as KickPPO, from kick_v1's actor and the re-warmed critic
+   ($K1_KICK_CRITIC; default kick_v1's critic).
 """
 
 from __future__ import annotations
@@ -33,7 +41,19 @@ from rsl_rl.utils.utils import resolve_optimizer
 from k1_mjlab.critic_only import CriticOnlyPPO, load_booster_actor
 from k1_mjlab.finetune import load_critic
 
-KICK_CRITIC_CHECKPOINT = Path(__file__).resolve().parent.parent / "policies" / "k1_kick_critic_warm.pt"
+POLICIES = Path(__file__).resolve().parent.parent / "policies"
+KICK_CRITIC_CHECKPOINT = POLICIES / "k1_kick_critic_warm.pt"
+KICK_V1_CHECKPOINT = POLICIES / "k1_kick_v1.pt"
+
+
+def kick_init_checkpoint() -> str:
+    return os.environ.get("K1_KICK_INIT", str(KICK_V1_CHECKPOINT))
+
+
+def load_gated_actor(actor: torch.nn.Module, checkpoint) -> None:
+    """A gated actor saved by a kick run (strict: same network)."""
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)["actor_state_dict"]
+    actor.load_state_dict(state)
 
 
 class KickCriticWarmupPPO(CriticOnlyPPO):
@@ -54,8 +74,7 @@ def actor_std_parameters(actor: torch.nn.Module) -> list[torch.nn.Parameter]:
 class KickPPO(PPO):
     def __init__(self, actor, critic, storage, **kwargs):
         super().__init__(actor, critic, storage, **kwargs)
-        load_booster_actor(self.actor)
-        load_critic(self.critic, os.environ.get("K1_KICK_CRITIC", KICK_CRITIC_CHECKPOINT))
+        self.load_start()
         trained = [*self.actor.kick_parameters(), *actor_std_parameters(self.actor)]
         ids = {id(p) for p in trained}
         for p in self.actor.parameters():
@@ -64,6 +83,27 @@ class KickPPO(PPO):
             [*trained, *self.critic.parameters()], lr=self.learning_rate
         )
 
+    def load_start(self) -> None:
+        load_booster_actor(self.actor)
+        load_critic(self.critic, os.environ.get("K1_KICK_CRITIC", KICK_CRITIC_CHECKPOINT))
+
     @staticmethod
     def construct_algorithm(obs, env, cfg, device):
         return PPO.construct_algorithm(obs, env, cfg, device)
+
+
+class KickWalkCriticWarmupPPO(CriticOnlyPPO):
+    def __init__(self, actor, critic, storage, **kwargs):
+        super().__init__(actor, critic, storage, **kwargs)  # actor frozen
+        load_gated_actor(self.actor, kick_init_checkpoint())
+        load_critic(self.critic, kick_init_checkpoint())
+
+    @staticmethod
+    def construct_algorithm(obs, env, cfg, device):
+        return PPO.construct_algorithm(obs, env, cfg, device)
+
+
+class KickWalkPPO(KickPPO):
+    def load_start(self) -> None:
+        load_gated_actor(self.actor, kick_init_checkpoint())
+        load_critic(self.critic, os.environ.get("K1_KICK_CRITIC", kick_init_checkpoint()))

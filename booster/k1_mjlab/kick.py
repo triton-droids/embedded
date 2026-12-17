@@ -136,6 +136,14 @@ class TaskModeCommandCfg(CommandTermCfg):
     start_frames: tuple[int, int] = (0, 40)
     """A kick starts at a clip frame drawn from [lo, hi]: the clip's
     opening stance (the striking foot starts to move at frame ~50)."""
+    walk_before_kick_s: tuple[float, float] | None = None
+    """Walk, stop, kick episodes: if set, every episode starts in loco mode,
+    walking at the walk's random velocity commands for a time drawn from
+    this range, then stops (velocity command 0, still loco mode) for a time
+    drawn from stop_before_kick_s, then kicks where it stands (the clip from
+    start_frames, laid onto the robot there; the ball placed then). None:
+    the mode is drawn at reset (kick_probability) and a kick starts at once."""
+    stop_before_kick_s: tuple[float, float] = (0.0, 1.0)
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
@@ -176,6 +184,18 @@ class TaskModeCommand(CommandTerm):
         # it has not (yet) in this episode.
         self.handoff_steps = torch.full((n,), -1, dtype=torch.long, device=dev)
         self.ball_offset_b = self.clip.ball_offset_b.repeat(n, 1)
+        # Walk, stop, kick episodes: steps since the episode began, the step
+        # the stop and the kick begin (-1: no kick planned), and whether this
+        # episode's kick has started (the speed curriculum counts its outcome).
+        self.episode_step = torch.zeros(n, dtype=torch.long, device=dev)
+        self.stop_at = torch.full((n,), -1, dtype=torch.long, device=dev)
+        self.kick_at = torch.full((n,), -1, dtype=torch.long, device=dev)
+        self.kick_started = torch.zeros(n, dtype=torch.bool, device=dev)
+        # Speed curriculum state (curriculum.py): the level's index, and the
+        # kicks started and failed since the level began.
+        self.speed_level = 0
+        self.level_kicks = 0
+        self.level_fails = 0
 
     @property
     def command(self) -> torch.Tensor:
@@ -232,8 +252,15 @@ class TaskModeCommand(CommandTerm):
             aim = self.aim_angle.unsqueeze(1) / AIM_REF
             return torch.cat([aim, torch.zeros_like(aim)], dim=1)
         if name in ("ball_pos_b", "ball_vel_b"):
+            # From the ball's free joint (world position; world linear
+            # velocity of its centre): a kick that starts mid-episode places
+            # the ball after this step's forward kinematics, so its xpos is
+            # stale until the next step, its qpos is not.
             ball = self._env.scene[self.cfg.ball_name].data
-            vec = ball.root_link_pos_w - root_pos if name == "ball_pos_b" else ball.root_link_lin_vel_w
+            if name == "ball_pos_b":
+                vec = ball.data.qpos[:, ball.indexing.free_joint_q_adr[:3]] - root_pos
+            else:
+                vec = ball.data.qvel[:, ball.indexing.free_joint_v_adr[:3]]
             return quat_apply_inverse(root_quat, vec)
         if name == "ref_joint_pos":
             default = robot.default_joint_pos[:, self.policy_joint_ids]
@@ -258,19 +285,47 @@ class TaskModeCommand(CommandTerm):
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
         n, dev = len(env_ids), self.device
+        self.handoff_steps[env_ids] = -1
+        self.episode_step[env_ids] = 0
+        self.kick_started[env_ids] = False
+        self.ball_touched[env_ids] = False
+        self.aim_angle[env_ids] = 0.0
+        self.clip_t[env_ids] = 0
+        if self.cfg.walk_before_kick_s is not None:
+            # Walk, stop, kick: loco mode first, the kick planned.
+            step_dt = self._env.step_dt
+            walk = torch.empty(n, device=dev).uniform_(*self.cfg.walk_before_kick_s)
+            stop = torch.empty(n, device=dev).uniform_(*self.cfg.stop_before_kick_s)
+            self.stop_at[env_ids] = torch.round(walk / step_dt).long()
+            self.kick_at[env_ids] = torch.round((walk + stop) / step_dt).long()
+            self.is_kick[env_ids] = False
+            self._place_ball(env_ids)  # parked until the kick
+            return
+        self.stop_at[env_ids] = -1
+        self.kick_at[env_ids] = -1
         draw = torch.rand(n, device=dev)
         self.is_kick[env_ids] = draw < self.cfg.kick_probability
-        aim = torch.empty(n, device=dev).uniform_(-self.cfg.aim_range, self.cfg.aim_range)
-        self.aim_angle[env_ids] = torch.where(self.is_kick[env_ids], aim, 0.0)
+        kick_ids = env_ids[self.is_kick[env_ids]]
+        if len(kick_ids) > 0:
+            self._start_kick(kick_ids)
+        self._place_ball(env_ids[~self.is_kick[env_ids]])
+
+    def _start_kick(self, env_ids: torch.Tensor) -> None:
+        """Start a kick now in env_ids: aim, the clip laid onto the robot
+        where it stands, the ball placed for the clip's strike, the target."""
+        n, dev = len(env_ids), self.device
+        self.is_kick[env_ids] = True
+        self.kick_started[env_ids] = True
+        self.aim_angle[env_ids] = torch.empty(n, device=dev).uniform_(-self.cfg.aim_range, self.cfg.aim_range)
         self.ball_touched[env_ids] = False
         self.handoff_steps[env_ids] = -1
         lo, hi = self.cfg.start_frames
         start = torch.randint(lo, hi + 1, (n,), device=dev)
         self.clip_t[env_ids] = start
 
-        # Lay the clip's root pose at the start frame onto the robot. The
-        # robot was just reset: read its root from qpos (forward kinematics
-        # has not run).
+        # Lay the clip's root pose at the start frame onto the robot. Read
+        # the robot's root from qpos: after a reset forward kinematics has
+        # not run yet (mid-episode qpos is current as well).
         robot = self._env.scene[self.cfg.robot_name]
         root = robot.data.data.qpos[env_ids][:, robot.data.indexing.free_joint_q_adr]
         clip_root_pos = self.clip.body_pos_w[start, 0]
@@ -284,17 +339,24 @@ class TaskModeCommand(CommandTerm):
         # from the robot's root in its heading frame.
         ball_w = quat_apply(align, self.clip.ball_pos_w.expand(n, 3)) + align_pos
         self.ball_offset_b[env_ids] = quat_apply_inverse(yaw_quat(root[:, 3:7]), ball_w - root[:, :3])[:, :2]
-
-        ball = self._env.scene[self.cfg.ball_name]
-        place_ball(ball, robot, env_ids, self.is_kick[env_ids], self.ball_offset_b[env_ids],
-                   self._env.scene.env_origins, noise=self.cfg.ball_offset_noise)
+        self._place_ball(env_ids)
         # Paper Eq. 3: the target is D from the ball, along the kick's
         # direction turned by the aim.
+        ball = self._env.scene[self.cfg.ball_name]
         ball_pos = ball.data.data.qpos[env_ids][:, ball.data.indexing.free_joint_q_adr[:3]]
         angle = self.clip.bearing_w + self.aim_angle[env_ids]
         direction = torch.stack([torch.cos(angle), torch.sin(angle), torch.zeros_like(angle)], dim=1)
         self.target_w[env_ids] = ball_pos + TARGET_DISTANCE * quat_apply(align, direction)
         self._zero_velocity_command()
+
+    def _place_ball(self, env_ids: torch.Tensor) -> None:
+        """In front of the robot for kicking envs, parked for the others."""
+        if len(env_ids) == 0:
+            return
+        robot = self._env.scene[self.cfg.robot_name]
+        ball = self._env.scene[self.cfg.ball_name]
+        place_ball(ball, robot, env_ids, self.is_kick[env_ids], self.ball_offset_b[env_ids],
+                   self._env.scene.env_origins, noise=self.cfg.ball_offset_noise)
 
     def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
         # Advance the clip; at its end, hand off to loco.
@@ -303,6 +365,12 @@ class TaskModeCommand(CommandTerm):
         self.is_kick[ended] = False
         self.handoff_steps[self.handoff_steps >= 0] += 1
         self.handoff_steps[ended] = 0
+        # Walk, stop, kick: a planned kick starts when its step comes.
+        self.episode_step += 1
+        start = (self.kick_at >= 0) & ~self.kick_started & (self.episode_step >= self.kick_at)
+        start_ids = start.nonzero(as_tuple=False).squeeze(-1)
+        if len(start_ids) > 0:
+            self._start_kick(start_ids)
         # The velocity term may have re-drawn or re-aimed its command this step.
         self._zero_velocity_command()
         self._update_ball_touched()
@@ -316,9 +384,14 @@ class TaskModeCommand(CommandTerm):
         running = self._env.episode_length_buf > 0
         self.ball_touched |= hit & running & self.is_kick
 
+    @property
+    def stopping(self) -> torch.Tensor:
+        """Envs in the stop before a planned kick (loco mode, command 0)."""
+        return (self.stop_at >= 0) & ~self.kick_started & (self.episode_step >= self.stop_at)
+
     def _zero_velocity_command(self) -> None:
         twist = self._env.command_manager.get_term(self.cfg.velocity_command_name)
-        twist.vel_command_b[self.is_kick] = 0.0
+        twist.vel_command_b[self.is_kick | self.stopping] = 0.0
 
     def _update_metrics(self) -> None:
         pass

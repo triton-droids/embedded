@@ -88,7 +88,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 39 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 43 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -166,6 +166,25 @@ PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
 #    (default: booster/policies/k1_kick_critic_warm.pt)
 K1_KICK_CRITIC=<model_499.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
     Booster-K1-Kick --env.scene.num-envs 4096
+```
+
+### Kick, from walking: walk, stop, kick
+
+Each episode walks 1-4 s at random velocity commands, stops (command 0) for
+0-1 s, then kicks where it stands (`walk_before_kick_s` in `k1_mjlab/kick.py`).
+The walking speed starts at 25% of the walk's range and goes up a level
+(50%, 75%, 100%) each time at most 5% of 4000 kicks failed
+(`k1_mjlab/kick_curriculum.py`). The ball's mass (x0.9-1.1) and rolling
+friction (x0.7-1.3) are redrawn every episode. Both runs start from the
+standing kick, `policies/k1_kick_v1.pt`, and again train only the kick part:
+
+```bash
+# 1. re-warm the critic, actor frozen
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
+    Booster-K1-Kick-Walk-Critic --env.scene.num-envs 4096
+# 2. train; K1_KICK_CRITIC points at step 1's checkpoint
+K1_KICK_CRITIC=<model_299.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
+    Booster-K1-Kick-Walk --env.scene.num-envs 4096
 ```
 
 To measure a checkpoint (one kick per env; `--baseline` for Booster standing

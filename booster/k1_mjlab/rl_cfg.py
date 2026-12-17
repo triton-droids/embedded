@@ -126,3 +126,26 @@ def make_k1_kick_train_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     cfg.max_iterations = 5000
     cfg.save_interval = 250
     return cfg
+
+
+def make_k1_kick_walk_critic_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Walk, stop, kick, step 1: re-warm kick_v1's critic under its frozen
+    actor (kick_train.KickWalkCriticWarmupPPO)."""
+    cfg = make_k1_kick_critic_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickWalkCriticWarmupPPO"
+    cfg.experiment_name = "k1_kick_walk_critic"
+    cfg.max_iterations = 300
+    return cfg
+
+
+def make_k1_kick_walk_train_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Walk, stop, kick, step 2 (kick_train.KickWalkPPO): KickPPO's settings
+    from kick_v1, with a smaller entropy push (kick_v1's std crept from 0.10
+    to 0.25 under 0.005, with a burst of falls on the way; here the kick
+    already exists and only has to adapt)."""
+    cfg = make_k1_kick_train_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickWalkPPO"
+    cfg.algorithm.entropy_coef = 0.002
+    cfg.experiment_name = "k1_kick_walk"
+    cfg.max_iterations = 4000
+    return cfg

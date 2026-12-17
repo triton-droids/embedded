@@ -5,6 +5,9 @@
   Booster-K1-Kick-Track      track one retargeted kick clip (booster/motions/)
   Booster-K1-Kick-Critic     gated kick, step 1: warm the critic, actor frozen
   Booster-K1-Kick            gated kick, step 2: train the kick parameters
+  Booster-K1-Kick-Walk-Critic  walk, stop, kick: re-warm kick_v1's critic
+  Booster-K1-Kick-Walk         walk, stop, kick: train the kick from kick_v1,
+                               speed curriculum, ball randomization
 
 Files
   robot.py         the K1 entity: Booster's XML, PD gains and default pose
@@ -17,6 +20,7 @@ Files
   kick_clip.py     one kick clip in the robot's order; where its ball goes
   kick_rewards.py  kick tracking rewards and terminations (paper Stage 2)
   kick_train.py    PPO for the gated kick: critic warm-up, kick training
+  kick_curriculum.py  walking speed before a kick opens up as kicks succeed
   ball.py          the ball: entity, contact sensor, where each episode puts it
   gated.py         MLP whose first layer gates the kick inputs (hard zero)
   gating.py        wraps a reward/termination term to count in one mode only
@@ -36,6 +40,8 @@ from k1_mjlab.rl_cfg import (
     make_k1_critic_rl_cfg,
     make_k1_kick_critic_rl_cfg,
     make_k1_kick_train_rl_cfg,
+    make_k1_kick_walk_critic_rl_cfg,
+    make_k1_kick_walk_train_rl_cfg,
     make_k1_walk_finetune_rl_cfg,
 )
 from k1_mjlab.track_cfg import make_k1_track_env_cfg, make_k1_track_rl_cfg
@@ -82,4 +88,34 @@ register_mjlab_task(
     env_cfg=make_k1_kick_env_cfg(**KICK_TRAIN_ENV),
     play_env_cfg=make_k1_kick_env_cfg(play=True, kick_probability=1.0),
     rl_cfg=make_k1_kick_train_rl_cfg(),
+)
+
+
+# Walk, stop, kick: each episode walks 1-4 s at the walk's random velocity
+# commands, stops (command 0) for 0-1 s, then kicks where it stands; 1 s of
+# walk after the clip as above. The walking speed opens up as the kicks
+# succeed (kick_curriculum.py), and the ball's mass and rolling friction are
+# redrawn every episode. Play: full speed range, no curriculum.
+KICK_WALK_ENV = dict(
+    kick_probability=1.0,
+    handoff_window_s=1.0,
+    walk_before_kick_s=(1.0, 4.0),
+    stop_before_kick_s=(0.0, 1.0),
+    speed_curriculum=True,
+    ball_dr=True,
+)
+KICK_WALK_PLAY_ENV = dict(play=True, kick_probability=1.0, walk_before_kick_s=(1.0, 4.0), ball_dr=True)
+
+register_mjlab_task(
+    task_id="Booster-K1-Kick-Walk-Critic",
+    env_cfg=make_k1_kick_env_cfg(**KICK_WALK_ENV),
+    play_env_cfg=make_k1_kick_env_cfg(**KICK_WALK_PLAY_ENV),
+    rl_cfg=make_k1_kick_walk_critic_rl_cfg(),
+)
+
+register_mjlab_task(
+    task_id="Booster-K1-Kick-Walk",
+    env_cfg=make_k1_kick_env_cfg(**KICK_WALK_ENV),
+    play_env_cfg=make_k1_kick_env_cfg(**KICK_WALK_PLAY_ENV),
+    rl_cfg=make_k1_kick_walk_train_rl_cfg(),
 )
