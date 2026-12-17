@@ -198,7 +198,10 @@ K1_KICK_CRITIC=<model_299.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mj
 The kick success table (rows: walk speed before the kick, 0 / 25% / 50% /
 full; the walk is stopped for `--stop-s` seconds, then the kick; columns:
 no fall, and with `--ball` hit, ball speed, direction error) runs locally or
-as the Antioch scenario `kick_table` (`booster/scenarios/kick_table.py`):
+as the Antioch scenario `kick_table` (`booster/scenarios/kick_table.py`).
+Each kick walks a random 2–3 s (`--walk-jitter`), so the stop lands at
+different gait phases; `--sim mujoco` runs the same rows in plain MuJoCo,
+`--video` films one env per row:
 
 ```bash
 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \

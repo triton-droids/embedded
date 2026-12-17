@@ -3,11 +3,20 @@ the robot's state when the kick begins.
 
 One row per --speeds entry, a fraction of the walk's top forward speed
 (env_cfg VX_RANGE[1] = 1.0 m/s): 0 is "static" (stands --walk-s seconds),
-0.25 / 0.5 / 1.0 walk --walk-s seconds straight ahead at that speed. Then
+0.25 / 0.5 / 1.0 walk straight ahead at that speed for a random time in
+[--walk-s, --walk-s + --walk-jitter] s, drawn per kick. Then
 the walk is stopped (command 0) for --stop-s seconds, as a person would
 stop it by hand, and the kick begins (--stop-s 0: it begins while
 walking). Each row is --num-envs envs, one kick each, the actor
 deterministic (its mean action), the aim 0.
+
+The jitter matters: the gait is periodic, so where in its step cycle the
+robot is when told to stop decides how it stops. With --walk-jitter 0 every
+env stops at the same gait phase, and the envs (which only differ in start
+position and heading) are near copies of one run: kick_v1 at full speed
+then stays up 14% in mjlab but 100% in plain MuJoCo, only because the two
+sims reach a different phase at 2.0 s. With 1 s of jitter (two-plus step
+cycles) both measure the average over phases: 84% vs 86%.
 
 No ball by default: the kick observations see a virtual one where the real
 one would be (kick.TaskModeCommandCfg.physical_ball), and only "no fall" is
@@ -34,10 +43,9 @@ and over kicks that fell.
 
 --sim mujoco runs the same rows in plain MuJoCo (booster/k1_walk.py, the
 sim2sim check) instead of mjlab: --runs-per-row single-env runs per row,
-spread over --workers processes, no-fall only (no ball). Plain MuJoCo is
-deterministic, so each run walks a random duration in [--walk-s,
---walk-s + 1] s (seeded): the stop then lands at different gait phases. A
-fall uses mjlab's criteria (trunk tilt > 70 deg or trunk below 0.30 m).
+spread over --workers processes, no-fall only (no ball), the walk times
+seeded. A fall uses mjlab's criteria (trunk tilt > 70 deg or trunk below
+0.30 m).
 
 --video (mjlab only): also records env 0 of each row as
 kick_table_<speed>.mp4, until its episode ends or 1.5 s after it falls. To
@@ -97,7 +105,7 @@ def evaluate_row(args, fraction: float) -> dict:
     cfg = make_k1_kick_env_cfg(
         kick_probability=1.0,
         handoff_window_s=args.after_s,
-        walk_before_kick_s=(args.walk_s, args.walk_s),
+        walk_before_kick_s=(args.walk_s, args.walk_s + args.walk_jitter),
         stop_before_kick_s=(args.stop_s, args.stop_s),
         physical_ball=args.ball,
     )
@@ -283,7 +291,7 @@ def evaluate_row_mujoco(args, fraction: float) -> dict:
 
     vx = fraction * VX_RANGE[1]
     rng = random.Random(args.seed + round(1000 * fraction))
-    jobs = [(args.checkpoint, vx, args.walk_s + rng.random(), args.stop_s, args.after_s)
+    jobs = [(args.checkpoint, vx, args.walk_s + args.walk_jitter * rng.random(), args.stop_s, args.after_s)
             for _ in range(args.runs_per_row)]
     with mp.get_context("spawn").Pool(args.workers) as pool:
         results = pool.map(_mujoco_run, jobs, chunksize=4)
@@ -368,6 +376,9 @@ def main() -> None:
     p.add_argument("--ball", action="store_true", help="a real ball, and the ball columns")
     p.add_argument("--sim", choices=("mjlab", "mujoco"), default="mjlab",
                    help="mujoco: plain MuJoCo (k1_walk.py), no-fall only")
+    p.add_argument("--walk-jitter", type=float, default=1.0,
+                   help="each kick walks a random time in [--walk-s, --walk-s + this] s, so the "
+                        "stop lands at different gait phases (0: every env stops at the same phase)")
     p.add_argument("--video", action="store_true", help="mjlab: record env 0 of each row")
     p.add_argument("--runs-per-row", type=int, default=200, help="--sim mujoco: runs per row")
     p.add_argument("--workers", type=int, default=8, help="--sim mujoco: processes")

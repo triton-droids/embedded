@@ -30,6 +30,7 @@ def kick_table(
     speeds: str = antioch.param("0,0.25,0.5,1", description="Walk speeds before the kick, fractions of top speed"),
     num_envs: int = antioch.param(1024, description="Envs (kicks) per row", ge=1),
     walk_s: float = antioch.param(2.0, description="Seconds of walking before the stop", ge=0.0),
+    walk_jitter: float = antioch.param(1.0, description="Walk time is random in [walk_s, walk_s + this] s, so stops land at different gait phases", ge=0.0),
     stop_s: float = antioch.param(1.0, description="Seconds stopped before the kick", ge=0.0),
     after_s: float = antioch.param(1.0, description="Seconds after the clip that still count", ge=0.0),
     ball: bool = antioch.param(False, description="A real ball, and the ball columns"),
@@ -41,7 +42,8 @@ def kick_table(
     cmd = [python, "-u", "-m", "k1_mjlab.scripts.kick_table",
            "--checkpoint", str(PROJECT / checkpoint),
            "--speeds", *speeds.replace(",", " ").split(),
-           "--num-envs", str(num_envs), "--walk-s", str(walk_s), "--stop-s", str(stop_s),
+           "--num-envs", str(num_envs), "--walk-s", str(walk_s), "--walk-jitter", str(walk_jitter),
+           "--stop-s", str(stop_s),
            "--after-s", str(after_s), "--seed", str(seed), "--out", str(out)]
     if ball:
         cmd.append("--ball")
