@@ -177,6 +177,8 @@ the curriculum changes is its distribution (`k1_mjlab/kick_curriculum.py`):
 five levels from slow and straight (no turning) to fast and turning, the
 next one each time at most 5% of 4000 kicks failed, and 30% of each level's
 commands drawn at an earlier level so earlier speeds are not forgotten.
+At every level 20% of the episodes stand still until the kick, so the kick
+from standing (the first stage) is kept too.
 
 There is no ball to kick (`physical_ball=False`): this stage learns the
 kick's motion alone. The kick observations see a virtual ball where the real

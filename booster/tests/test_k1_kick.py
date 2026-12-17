@@ -49,6 +49,7 @@ from k1_mjlab.gated import GatedMLPModel, load_plain_into
 from k1_mjlab.kick_curriculum import (
     REPLAY,
     SPEED_LEVELS,
+    STANDING,
     kick_speed,
     sample_walk_commands,
 )
@@ -334,11 +335,16 @@ class WalkStopKickTest(unittest.TestCase):
                     self.assertTrue(((cmd[:, i] >= lo - 1e-6) & (cmd[:, i] <= hi + 1e-6)).all())
             self.assertTrue((first[:, 2] == 0).all())  # no turning at first
             self.assertLess(first[:, 0].abs().mean(), 0.5 * last[:, 0].abs().mean())
-            self.assertGreater(last[:, 2].abs().mean(), 0.5)  # fast turns at the end
-            # Replay: about REPLAY of the last level's commands from earlier
+            self.assertGreater(last[:, 2].abs().mean(), 0.4)  # fast turns at the end
+            # Standing kicks at every level.
+            for cmd in (first, last):
+                standing = (cmd == 0).all(-1).float().mean().item()
+                self.assertAlmostEqual(standing, STANDING, delta=0.02)
+            # Replay: about REPLAY of the last level's walks from earlier
             # levels, among them level 0's straight walks.
-            straight = (last[:, 2] == 0).float().mean().item()
-            self.assertAlmostEqual(straight, REPLAY / (len(SPEED_LEVELS) - 1), delta=0.02)
+            straight = ((last[:, 2] == 0) & (last[:, 0] != 0)).float().mean().item()
+            expected = (1 - STANDING) * REPLAY / (len(SPEED_LEVELS) - 1)
+            self.assertAlmostEqual(straight, expected, delta=0.02)
         finally:
             env.close()
 
@@ -351,7 +357,6 @@ class WalkStopKickTest(unittest.TestCase):
             task.speed_level = len(SPEED_LEVELS) - 1
             env.reset()
             cmd = twist.vel_command_b.clone()
-            self.assertTrue((cmd.abs().sum(-1) > 0).all())
             action = torch.zeros(env.num_envs, 20)
             for _ in range(int(task.stop_at[0]) - 2):
                 env.step(action)

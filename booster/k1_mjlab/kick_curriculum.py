@@ -14,7 +14,10 @@ gives p for the linear speeds (vx, vy) and for the turn rate (wz) at each
 level; turning is off (wz = 0) at the first level.
 
 To keep what earlier levels taught, a share (REPLAY) of each level's episodes
-draws its command at an earlier level, picked uniformly.
+draws its command at an earlier level, picked uniformly. Before every level
+comes the standing kick (kick_v1's training): at every level a share
+(STANDING) of the episodes stands still (command 0) until the kick, so the
+kick from standing is not bent towards the one from walking.
 
 Every ``window`` started kicks the level is judged: if at most
 ``max_fail_rate`` of them failed, the next level begins. A kick fails if its
@@ -45,6 +48,7 @@ SPEED_LEVELS = (
     (0.5, 0.5),   # 67%, turning 67%: fast and turning
 )
 REPLAY = 0.3  # share of commands drawn at an earlier level
+STANDING = 0.2  # share of episodes standing still (command 0) until the kick
 
 
 def _draw(lo: float, hi: float, p: torch.Tensor) -> torch.Tensor:
@@ -74,7 +78,8 @@ def sample_walk_commands(task, n: int) -> torch.Tensor:
         _draw(*ranges.lin_vel_y, p_lin),
         _draw(*ranges.ang_vel_z, p_turn) * turning,
     ], dim=1)
-    return cmd
+    standing = torch.rand(n, device=dev) < STANDING
+    return cmd * ~standing.unsqueeze(1)
 
 
 def kick_speed(
