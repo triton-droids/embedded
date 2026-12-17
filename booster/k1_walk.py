@@ -349,8 +349,10 @@ def run_headless(video: str | None, actions_out: str | None) -> int:
     return 0
 
 
-def run_headless_kick(checkpoint: str, settle: float, video: str | None) -> int:
-    """Stand, kick, stand, walk: does the kick work outside mjlab?"""
+def run_headless_kick(checkpoint: str, settle: float, video: str | None,
+                      walk_vx: float = 0.0, walk_s: float = 2.0) -> int:
+    """(Walk at walk_vx for walk_s,) stand or stop for settle seconds, kick,
+    stand, walk: does the kick work outside mjlab?"""
     model, data = make_sim(ball=True)
     policy = K1KickPolicy(checkpoint)
     renderer = cam = frames = None
@@ -360,12 +362,15 @@ def run_headless_kick(checkpoint: str, settle: float, video: str | None) -> int:
         cam.distance, cam.elevation, cam.azimuth = 2.5, -15, 135
         frames = []
     stand = round(settle / POLICY_DT)
-    phases = [(stand, (0.0, 0.0, 0.0), "stand", False), (policy.clip.num_frames, None, "kick", True),
+    phases = [(round(walk_s / POLICY_DT), (walk_vx, 0.0, 0.0), f"vx {walk_vx}", False)] if walk_vx else []
+    phases += [(stand, (0.0, 0.0, 0.0), "stop" if walk_vx else "stand", False),
+               (policy.clip.num_frames, None, "kick", True),
               (round(2.0 / POLICY_DT), (0.0, 0.0, 0.0), "stand", False),
               (round(3.0 / POLICY_DT), (0.5, 0.0, 0.0), "vx 0.5", False)]
     step, peak, ball0 = 0, 0.0, None
     for n, cmd, label, kick in phases:
         if kick:
+            print(f"        speed at kick start {np.linalg.norm(data.qvel[:2]):.2f} m/s")
             policy.start_kick(model, data)
             ball0 = data.qpos[NQ:NQ + 2].copy()
         for _ in range(n):
@@ -476,11 +481,13 @@ def main() -> int:
     p.add_argument("--save-actions", help="save the policy outputs to .npy")
     p.add_argument("--kick", metavar="CHECKPOINT", help="a gated kick policy (Booster-K1-Kick)")
     p.add_argument("--settle", type=float, default=1.0, help="seconds to stand before a kick")
+    p.add_argument("--walk-vx", type=float, default=0.0,
+                   help="headless --kick: first walk at this speed for 2 s, then stop --settle s")
     args = p.parse_args()
     if args.viewer:
         return run_viewer(args.kick, args.settle)
     if args.kick:
-        return run_headless_kick(args.kick, args.settle, args.video)
+        return run_headless_kick(args.kick, args.settle, args.video, args.walk_vx)
     return run_headless(args.video, args.save_actions)
 
 
