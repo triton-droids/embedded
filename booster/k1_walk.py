@@ -26,6 +26,21 @@ Usage
   python booster/k1_walk.py                        # headless, prints speeds
   python booster/k1_walk.py --video runs/k1_walk.mp4
   python booster/k1_walk.py --viewer               # type "vx vy wz" + Enter
+
+Kicking (--kick <checkpoint>): a gated kick policy trained by k1_mjlab
+(Booster-K1-Kick) instead of k1_walk.pt. Its walk part is k1_walk.pt
+unchanged, so in walk mode this runs k1_walk.pt itself; in kick mode it adds
+the kick observations (k1_mjlab/kick.py) and plays the kick clip. A ball is
+added to the scene. In the viewer, "k" stops, stands --settle seconds, puts
+the ball in front of the striking foot and kicks; at the clip's end the robot
+walks again (standing). Needs mjlab (k1_mjlab's clip and math), so run it
+with mjlab/.venv and PYTHONPATH=booster; on macOS the viewer needs mjpython:
+
+  DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; \
+      print(sysconfig.get_config_var('LIBDIR'))") PYTHONPATH=booster \
+  mjlab/.venv/bin/mjpython booster/k1_walk.py --viewer \
+      --kick runs/antioch/k1_kick/kick_v1/model_4999.pt
+  python booster/k1_walk.py --kick <model.pt>      # headless: stand, kick, walk
 """
 
 from __future__ import annotations
@@ -64,6 +79,8 @@ from k1_contract import (  # booster/, this script's folder, is on sys.path
 )
 
 INIT_BASE = [0.0, 0.0, 0.6, 1.0, 0.0, 0.0, 0.0]  # pos, quat (w x y z)
+NQ = 7 + len(JOINTS)  # the robot's qpos (free joint + joints); a ball follows
+NV = 6 + len(JOINTS)
 
 
 def projected_gravity(quat_wxyz: np.ndarray) -> np.ndarray:
@@ -91,8 +108,8 @@ class K1WalkPolicy:
         self.filtered_target = DEFAULT_POS.copy()
 
     def observation(self, data: mujoco.MjData, command) -> np.ndarray:
-        q = data.qpos[7:].astype(np.float32)
-        qd = data.qvel[6:].astype(np.float32)
+        q = data.qpos[7:NQ].astype(np.float32)
+        qd = data.qvel[6:NV].astype(np.float32)
         obs = np.concatenate([
             data.qvel[3:6].astype(np.float32),  # free joint: body-frame ang vel
             projected_gravity(data.qpos[3:7].astype(np.float32)),
@@ -112,7 +129,7 @@ class K1WalkPolicy:
             self.history = np.roll(self.history, -1, axis=0)
             self.history[-1] = obs
         with torch.inference_mode():
-            action = self.actor(torch.from_numpy(self.history.reshape(-1))).numpy()
+            action = self.infer(data, torch.from_numpy(self.history.reshape(-1))).numpy()
         action = np.clip(action, -CLIP, CLIP).astype(np.float32)
         self.last_action = action.copy()
 
@@ -125,26 +142,152 @@ class K1WalkPolicy:
         self.filtered_target += ACTION_FILTER * (target - self.filtered_target)
         return self.filtered_target.copy()
 
+    def infer(self, data: mujoco.MjData, history: torch.Tensor) -> torch.Tensor:
+        return self.actor(history)
 
-def make_sim() -> tuple[mujoco.MjModel, mujoco.MjData]:
-    model = mujoco.MjModel.from_xml_path(str(MJCF))
+
+def make_sim(ball: bool = False) -> tuple[mujoco.MjModel, mujoco.MjData]:
+    if ball:  # the kick ball (k1_mjlab/ball.py), last in the model, parked
+        from k1_mjlab.ball import ball_spec
+
+        spec = mujoco.MjSpec.from_file(str(MJCF))
+        spec.attach(ball_spec(), frame=spec.worldbody.add_frame())
+        model = spec.compile()
+    else:
+        model = mujoco.MjModel.from_xml_path(str(MJCF))
     model.opt.timestep = POLICY_DT / DECIMATION
-    names = [model.joint(i + 1).name for i in range(model.njnt - 1)]
+    names = [model.joint(i + 1).name for i in range(len(JOINTS))]
     assert names == JOINTS, f"MJCF joint order changed: {names}"
     data = mujoco.MjData(model)
-    # float32 like booster_deploy, so both start from bit-identical states.
-    data.qpos[:] = np.concatenate([INIT_BASE, DEFAULT_POS]).astype(np.float32)
-    mujoco.mj_forward(model, data)
+    reset_robot(model, data)
     return model, data
+
+
+def reset_robot(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    """Default pose at the origin, at rest; a ball goes back to its parking spot."""
+    mujoco.mj_resetData(model, data)
+    # float32 like booster_deploy, so both start from bit-identical states.
+    data.qpos[:NQ] = np.concatenate([INIT_BASE, DEFAULT_POS]).astype(np.float32)
+    mujoco.mj_forward(model, data)
 
 
 def pd_step(model: mujoco.MjModel, data: mujoco.MjData, target: np.ndarray) -> None:
     """Advance one policy period: DECIMATION physics steps of joint PD."""
     for _ in range(DECIMATION):
-        q = data.qpos[7:].astype(np.float32)
-        qd = data.qvel[6:].astype(np.float32)
+        q = data.qpos[7:NQ].astype(np.float32)
+        qd = data.qvel[6:NV].astype(np.float32)
         data.ctrl[:] = np.clip(KP * (target - q) - KD * qd, -EFFORT_LIMIT, EFFORT_LIMIT)
         mujoco.mj_step(model, data)
+
+
+class K1KickPolicy(K1WalkPolicy):
+    """A gated kick policy from k1_mjlab (Booster-K1-Kick checkpoint).
+
+    Walk mode runs k1_walk.pt itself (the gated network's walk part is its
+    weights, unchanged). Kick mode feeds the network what it was trained on
+    (k1_mjlab/kick.py, env_cfg.make_k1_kick_env_cfg): the walk frames with a
+    zero command, the 129 kick observations, and the mode one-hot [0, 1]; the
+    gated first layer adds the kick weights' part. The clip plays one frame
+    per step from frame 0, laid onto the robot where the kick starts.
+    """
+
+    def __init__(self, checkpoint: str, walk_checkpoint: Path = CHECKPOINT) -> None:
+        from k1_mjlab.kick import DEFAULT_KICK_CLIP, FUTURE_FRAMES
+        from k1_mjlab.kick_clip import KickClip
+        from k1_mjlab.track_cfg import TRACKED_BODIES
+
+        super().__init__(walk_checkpoint)
+        state = torch.load(checkpoint, map_location="cpu", weights_only=False)["actor_state_dict"]
+        self.weights = {k: v.float() for k, v in state.items()}
+        self.clip = KickClip(DEFAULT_KICK_CLIP, JOINTS, [], TRACKED_BODIES, "cpu")
+        self.future = FUTURE_FRAMES
+        self.policy_ids = torch.as_tensor(POLICY_TO_MJ)
+        self.default = torch.as_tensor(DEFAULT_POS, dtype=torch.float32)
+        self.kicking = False
+
+    def reset(self) -> None:
+        super().reset()
+        self.kicking = False
+
+    # --- the kick ---------------------------------------------------------
+
+    def start_kick(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        """Lay the clip onto the robot and put the ball where the clip's
+        strike meets it (kick.py TaskModeCommand._resample_command, with
+        frame 0, no aim and no ball noise)."""
+        from mjlab.utils.lab_api.math import quat_apply, quat_inv, quat_mul, yaw_quat
+
+        root = torch.as_tensor(data.qpos[:7], dtype=torch.float32)[None]
+        clip_yaw = yaw_quat(self.clip.body_quat_w[0, 0][None])
+        self.align_quat = quat_mul(yaw_quat(root[:, 3:7]), quat_inv(clip_yaw))
+        self.align_pos = root[:, :3] - quat_apply(self.align_quat, self.clip.body_pos_w[0, 0][None])
+        self.align_pos[:, 2] = 0.0  # the floor
+        ball = quat_apply(self.align_quat, self.clip.ball_pos_w[None]) + self.align_pos
+        ball[:, 2] = self.ball_radius
+        data.qpos[NQ:NQ + 7] = np.concatenate([ball[0].numpy(), [1.0, 0.0, 0.0, 0.0]])
+        data.qvel[NV:NV + 6] = 0.0
+        mujoco.mj_forward(model, data)
+        self.clip_t = 0
+        self.kicking = True
+
+    @property
+    def ball_radius(self) -> float:
+        from k1_mjlab.ball import BALL_RADIUS
+
+        return BALL_RADIUS
+
+    def kick_observation(self, root_pos, root_quat, ball_pos) -> torch.Tensor:
+        """The actor's 129 kick numbers, as kick.py's kick_value computes
+        them (torch, (1, .) rows)."""
+        from k1_contract import DOF_VEL_SCALE
+        from mjlab.utils.lab_api.math import (
+            matrix_from_quat,
+            quat_apply_inverse,
+            quat_inv,
+            quat_mul,
+        )
+
+        clip = self.clip
+        frame = lambda k: clip.frame(torch.tensor([self.clip_t + k]))  # noqa: E731
+        ids = self.policy_ids
+        ref_joint_pos = [clip.joint_pos[frame(k)][:, ids] - self.default[ids] for k in self.future]
+        inv = quat_inv(root_quat)
+        ref_ori = [
+            matrix_from_quat(quat_mul(inv, quat_mul(self.align_quat, clip.body_quat_w[frame(k), 0])))[..., :2]
+            .reshape(-1, 6)
+            for k in self.future
+        ]
+        ref_joint_vel = clip.joint_vel[frame(0)][:, ids] * DOF_VEL_SCALE
+        ball_pos_b = quat_apply_inverse(root_quat, ball_pos - root_pos)
+        aim = torch.zeros(1, 2)  # aim angle 0, reserved 0
+        return torch.cat([*ref_joint_pos, *ref_ori, ref_joint_vel, ball_pos_b, aim], dim=1)
+
+    # --- one policy step ------------------------------------------------------
+
+    def step(self, data: mujoco.MjData, command) -> np.ndarray:
+        target = super().step(data, (0.0, 0.0, 0.0) if self.kicking else command)
+        if self.kicking:  # next frame of the clip; at its end, back to walk
+            self.clip_t += 1
+            if self.clip_t >= self.clip.num_frames:
+                self.kicking = False
+        return target
+
+    def infer(self, data: mujoco.MjData, history: torch.Tensor) -> torch.Tensor:
+        if not self.kicking:
+            return self.actor(history)  # k1_walk.pt itself
+        f32 = lambda x: torch.as_tensor(x, dtype=torch.float32)[None]  # noqa: E731
+        kick = self.kick_observation(f32(data.qpos[:3]), f32(data.qpos[3:7]), f32(data.qpos[NQ:NQ + 3]))
+        return self.gated_forward(history[None], kick)[0]
+
+    def gated_forward(self, walk: torch.Tensor, kick: torch.Tensor) -> torch.Tensor:
+        """gated.py's network in kick mode (gate 1): the walk part plus the
+        kick part in the first layer, then the shared layers, mean action."""
+        w = self.weights
+        h = walk @ w["mlp.0.loco.weight"].T + w["mlp.0.loco.bias"]
+        h = h + kick @ w["mlp.0.kick.weight"].T + w["mlp.0.kick_bias"]
+        for i in (2, 4, 6):
+            h = torch.nn.functional.elu(h) @ w[f"mlp.{i}.weight"].T + w[f"mlp.{i}.bias"]
+        return h
 
 
 def fallen(data: mujoco.MjData) -> bool:
@@ -206,34 +349,120 @@ def run_headless(video: str | None, actions_out: str | None) -> int:
     return 0
 
 
-def run_viewer() -> int:
+def run_headless_kick(checkpoint: str, settle: float, video: str | None) -> int:
+    """Stand, kick, stand, walk: does the kick work outside mjlab?"""
+    model, data = make_sim(ball=True)
+    policy = K1KickPolicy(checkpoint)
+    renderer = cam = frames = None
+    if video:
+        renderer = mujoco.Renderer(model, 480, 640)
+        cam = mujoco.MjvCamera()
+        cam.distance, cam.elevation, cam.azimuth = 2.5, -15, 135
+        frames = []
+    stand = round(settle / POLICY_DT)
+    phases = [(stand, (0.0, 0.0, 0.0), "stand", False), (policy.clip.num_frames, None, "kick", True),
+              (round(2.0 / POLICY_DT), (0.0, 0.0, 0.0), "stand", False),
+              (round(3.0 / POLICY_DT), (0.5, 0.0, 0.0), "vx 0.5", False)]
+    step, peak, ball0 = 0, 0.0, None
+    for n, cmd, label, kick in phases:
+        if kick:
+            policy.start_kick(model, data)
+            ball0 = data.qpos[NQ:NQ + 2].copy()
+        for _ in range(n):
+            if fallen(data):
+                print(f"FELL at t={step * POLICY_DT:.2f}s during '{label}'")
+                return 1
+            pd_step(model, data, policy.step(data, cmd))
+            step += 1
+            peak = max(peak, float(np.linalg.norm(data.qvel[NV:NV + 2])))
+            if renderer is not None and step % 2 == 0:
+                cam.lookat[:] = data.qpos[:3]
+                renderer.update_scene(data, cam)
+                frames.append(renderer.render())
+        print(f"{label:7s} done at t={step * POLICY_DT:5.2f}s  base z={data.qpos[2]:.3f} m  "
+              f"mode={'kick' if policy.kicking else 'walk'}")
+        if kick:
+            print(f"        ball peak speed so far {peak:.2f} m/s")
+    if ball0 is not None:
+        travel = data.qpos[NQ:NQ + 2] - ball0
+        print(f"ball travelled {np.linalg.norm(travel):.2f} m, peak speed {peak:.2f} m/s")
+    if renderer is not None:
+        import imageio.v2 as imageio
+        Path(video).parent.mkdir(parents=True, exist_ok=True)
+        imageio.mimwrite(video, frames, fps=25)
+        print(f"wrote {video}")
+    return 0
+
+
+def parse_command(line: str):
+    """ "vx [vy [wz]]" -> clipped (vx, vy, wz), or None."""
+    try:
+        values = [float(w) for w in line.split()][:3]
+    except ValueError:
+        return None
+    if not values:
+        return None
+    vx, vy, wz = values + [0.0] * (3 - len(values))
+    return [float(np.clip(vx, *VX_RANGE)), float(np.clip(vy, -VY_MAX, VY_MAX)),
+            float(np.clip(wz, -VYAW_MAX, VYAW_MAX))]
+
+
+def run_viewer(kick_checkpoint: str | None = None, settle: float = 1.0) -> int:
     import mujoco.viewer
 
-    model, data = make_sim()
-    policy = K1WalkPolicy()
+    model, data = make_sim(ball=kick_checkpoint is not None)
+    policy = K1KickPolicy(kick_checkpoint) if kick_checkpoint else K1WalkPolicy()
     cmd = [0.0, 0.0, 0.0]
+    countdown = -1  # policy steps until a requested kick starts
+    was_kicking = False
     print('Type "vx vy wz" and Enter to change the command '
-          f"(vx {VX_RANGE}, |vy|<={VY_MAX}, |wz|<={VYAW_MAX}).")
+          f"(vx {VX_RANGE}, |vy|<={VY_MAX}, |wz|<={VYAW_MAX}); \"s\" stops, \"q\" quits."
+          + (' "k" kicks.' if kick_checkpoint else ""))
     with mujoco.viewer.launch_passive(model, data) as viewer:
         viewer.cam.elevation = -20
         while viewer.is_running():
             t0 = time.time()
+            kicking = bool(getattr(policy, "kicking", False)) or countdown >= 0
             if select.select([sys.stdin], [], [], 0)[0]:
-                try:
-                    vx, vy, wz = map(float, sys.stdin.readline().split())
-                    cmd = [float(np.clip(vx, *VX_RANGE)),
-                           float(np.clip(vy, -VY_MAX, VY_MAX)),
-                           float(np.clip(wz, -VYAW_MAX, VYAW_MAX))]
+                line = sys.stdin.readline().strip().lower()
+                if not line:  # an empty line (or end of input)
+                    pass
+                elif line in ("q", "quit"):
+                    break
+                elif line in ("k", "kick"):
+                    if not kick_checkpoint:
+                        print("no kick policy: start with --kick <checkpoint>")
+                    elif kicking:
+                        print("already kicking")
+                    else:
+                        cmd = [0.0, 0.0, 0.0]
+                        countdown = round(settle / POLICY_DT)
+                        print(f"stopping; kick in {settle:.1f} s")
+                elif kicking:
+                    print("kicking; type the command again after the kick")
+                elif line in ("s", "stop"):
+                    cmd = [0.0, 0.0, 0.0]
                     print("command", cmd)
-                except ValueError:
-                    print('expected three numbers, e.g. "0.5 0 0"')
+                elif (new := parse_command(line)) is not None:
+                    cmd = new
+                    print("command", cmd)
+                else:
+                    print('expected numbers, e.g. "0.5 0 0"' + (', or "k"' if kick_checkpoint else ""))
+            if countdown == 0:
+                policy.start_kick(model, data)
+                print("kick!")
+            if countdown >= 0:
+                countdown -= 1
             if fallen(data):
                 print("fell; resetting")
-                data.qpos[:] = np.concatenate([INIT_BASE, DEFAULT_POS])
-                data.qvel[:] = 0
-                mujoco.mj_forward(model, data)
+                reset_robot(model, data)
                 policy.reset()
+                cmd, countdown = [0.0, 0.0, 0.0], -1
             pd_step(model, data, policy.step(data, cmd))
+            now_kicking = bool(getattr(policy, "kicking", False))
+            if was_kicking and not now_kicking:
+                print("kick done; walking (standing). type a command")
+            was_kicking = now_kicking
             viewer.cam.lookat[:] = data.qpos[:3]
             viewer.sync()
             time.sleep(max(0.0, POLICY_DT - (time.time() - t0)))
@@ -245,8 +474,14 @@ def main() -> int:
     p.add_argument("--viewer", action="store_true", help="interactive MuJoCo viewer")
     p.add_argument("--video", help="write an mp4 of the headless schedule")
     p.add_argument("--save-actions", help="save the policy outputs to .npy")
+    p.add_argument("--kick", metavar="CHECKPOINT", help="a gated kick policy (Booster-K1-Kick)")
+    p.add_argument("--settle", type=float, default=1.0, help="seconds to stand before a kick")
     args = p.parse_args()
-    return run_viewer() if args.viewer else run_headless(args.video, args.save_actions)
+    if args.viewer:
+        return run_viewer(args.kick, args.settle)
+    if args.kick:
+        return run_headless_kick(args.kick, args.settle, args.video)
+    return run_headless(args.video, args.save_actions)
 
 
 if __name__ == "__main__":

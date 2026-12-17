@@ -31,6 +31,16 @@ booster/.venv/bin/python booster/k1_walk.py --video runs/videos/k1_walk.mp4
 booster/.venv/bin/python booster/k1_walk.py --viewer                       # type "vx vy wz" + Enter
 ```
 
+With `--kick <checkpoint>` (a `Booster-K1-Kick` checkpoint) the same script
+runs the gated kick policy: walk mode is still `k1_walk.pt`, and `k` in the
+viewer stops the robot, puts a ball in front of it and kicks. This needs
+mjlab's Python and `PYTHONPATH=booster`; on macOS the viewer needs `mjpython`:
+
+```bash
+DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))") \
+PYTHONPATH=booster mjlab/.venv/bin/mjpython booster/k1_walk.py --viewer --kick <model.pt>
+```
+
 The headless run walks through standing, 0.5 and 1.0 m/s forward, 0.3 m/s
 sideways and a 1.0 rad/s turn. On 2026-12-12 it measured 0.40, 0.93 and 0.27 m/s
 and 1.07 rad/s, with no falls.
