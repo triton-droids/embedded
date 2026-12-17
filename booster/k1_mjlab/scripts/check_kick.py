@@ -21,6 +21,12 @@ action). Reported over all envs:
 --baseline runs the same with the kick part of the actor at 0, i.e. Booster's
 walking policy standing still through the clip: what training improved on.
 
+--walk-vx V: walk, stop, kick instead of a kick from standing. Every env
+walks --walk-s seconds at V m/s forward (and --walk-wz rad/s of turn), stops
+(command 0) for --stop-s seconds, then kicks where it stands. Also reported:
+  fell before    fell while walking or stopping, before the kick began
+  speed at kick  the robot's horizontal speed when the kick began (m/s)
+
     PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick \
         --checkpoint runs/antioch/k1_kick/kick_v1/model_5000.pt
 """
@@ -47,13 +53,30 @@ def main() -> None:
     parser.add_argument("--num-envs", type=int, default=512)
     parser.add_argument("--walk-seconds", type=float, default=3.0)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--walk-vx", type=float, help="walk, stop, kick: forward speed (m/s)")
+    parser.add_argument("--walk-wz", type=float, default=0.0, help="turn rate while walking (rad/s)")
+    parser.add_argument("--walk-s", type=float, default=2.0, help="seconds of walking before the stop")
+    parser.add_argument("--stop-s", type=float, default=0.0, help="seconds of stop before the kick")
     args = parser.parse_args()
     if not args.baseline and not args.checkpoint:
         parser.error("--checkpoint or --baseline")
 
-    cfg = make_k1_kick_env_cfg(kick_probability=1.0, handoff_window_s=args.walk_seconds)
+    walk_kick = args.walk_vx is not None
+    cfg = make_k1_kick_env_cfg(
+        kick_probability=1.0,
+        handoff_window_s=args.walk_seconds,
+        walk_before_kick_s=(args.walk_s, args.walk_s) if walk_kick else None,
+        stop_before_kick_s=(args.stop_s, args.stop_s),
+    )
     cfg.scene.num_envs = args.num_envs
     cfg.commands["task"].start_frames = (0, 0)
+    if walk_kick:  # one fixed command for every env, never re-drawn
+        twist = cfg.commands["twist"]
+        twist.ranges.lin_vel_x = (args.walk_vx, args.walk_vx)
+        twist.ranges.lin_vel_y = (0.0, 0.0)
+        twist.ranges.ang_vel_z = (args.walk_wz, args.walk_wz)
+        twist.rel_standing_envs = twist.rel_forward_envs = 0.0
+        twist.resampling_time_range = (1e9, 1e9)
     # One episode per env: no time limit before the handoff window ends.
     cfg.episode_length_s = 1e6
     env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=cfg, device=args.device))
@@ -81,6 +104,8 @@ def main() -> None:
     alive = torch.ones(n, dtype=torch.bool, device=dev)  # this env's one episode is running
     kick_failed = torch.zeros(n, dtype=torch.bool, device=dev)
     walk_failed = torch.zeros(n, dtype=torch.bool, device=dev)
+    fell_before = torch.zeros(n, dtype=torch.bool, device=dev)
+    speed_at_kick = torch.full((n,), float("nan"), device=dev)
     finished = torch.zeros(n, dtype=torch.bool, device=dev)
     touched = torch.zeros(n, dtype=torch.bool, device=dev)
     peak_speed = torch.zeros(n, device=dev)
@@ -94,10 +119,24 @@ def main() -> None:
         2 * (task.align_quat[:, 0] * task.align_quat[:, 3]), 1 - 2 * task.align_quat[:, 3] ** 2
     )
 
-    steps = clip.num_frames + round(args.walk_seconds / base.step_dt) + 5
+    before = (args.walk_s + args.stop_s) if walk_kick else 0.0
+    steps = clip.num_frames + round((args.walk_seconds + before) / base.step_dt) + 5
+    seen = task.kick_started.clone()  # kicks whose start is recorded
     with torch.no_grad():
         for _ in range(steps):
             kicking = task.is_kick.clone()
+            started = task.kick_started.clone()
+            new = alive & started & ~seen  # began in the last step: record where
+            if new.any():
+                ball_pos = ball.data.data.qpos[:, ball.data.indexing.free_joint_q_adr[:3]]
+                ball_start = torch.where(new[:, None], ball_pos, ball_start)
+                ball_end = torch.where(new[:, None], ball_pos, ball_end)
+                q = task.align_quat
+                yaw = task.clip.bearing_w + torch.atan2(2 * q[:, 0] * q[:, 3], 1 - 2 * q[:, 3] ** 2)
+                kick_dir = torch.where(new, yaw, kick_dir)
+                v = robot.data.root_link_lin_vel_w[:, :2].norm(dim=-1)
+                speed_at_kick = torch.where(new, v, speed_at_kick)
+                seen |= new
             # Tracking errors on the state the observation shows.
             on = alive & kicking
             root_err += on * (task.ref_body_pos_w()[:, 0] - robot.data.root_link_pos_w).norm(dim=-1)
@@ -110,18 +149,19 @@ def main() -> None:
             obs, _, dones, extras = env.step(actor(obs))
             touched |= alive & task.ball_touched
             speed = ball.data.root_link_lin_vel_w[:, :2].norm(dim=-1)
-            peak_speed = torch.where(alive, torch.maximum(peak_speed, speed), peak_speed)
+            peak_speed = torch.where(alive & seen, torch.maximum(peak_speed, speed), peak_speed)
             done = dones.bool() & alive
             # A done env was reset in this step: its ball is already re-placed.
-            ball_end = torch.where((alive & ~done)[:, None], ball.data.root_link_pos_w, ball_end)
+            ball_end = torch.where((alive & seen & ~done)[:, None], ball.data.root_link_pos_w, ball_end)
             timeout = extras["time_outs"].bool()
             kick_failed |= done & ~timeout & kicking
-            walk_failed |= done & ~timeout & ~kicking
+            fell_before |= done & ~timeout & ~started
+            walk_failed |= done & ~timeout & ~kicking & started
             finished |= done & timeout
             alive &= ~done
     env.close()
 
-    completed = ~kick_failed
+    completed = seen & ~kick_failed & ~fell_before
     travel = (ball_end - ball_start)[:, :2]
     dist_m = travel.norm(dim=-1)
     angle = torch.rad2deg(torch.atan2(travel[:, 1], travel[:, 0]) - kick_dir)
@@ -133,6 +173,12 @@ def main() -> None:
         return f"{100 * x.float().mean():5.1f}%"
 
     print(f"{'baseline (Booster standing)' if args.baseline else args.checkpoint}, {n} envs")
+    if walk_kick:
+        print(f"walk           vx {args.walk_vx:.2f} m/s, wz {args.walk_wz:.2f} rad/s for {args.walk_s:.1f} s, "
+              f"stop {args.stop_s:.1f} s")
+        print(f"fell before    {pct(fell_before)}")
+        ok_v = ~torch.isnan(speed_at_kick)
+        print(f"speed at kick  {speed_at_kick[ok_v].mean():.2f} m/s" if ok_v.any() else "speed at kick  n/a")
     print(f"completed      {pct(completed)}")
     print(f"walk after     {pct(finished[completed]) if completed.any() else 'n/a'} "
           f"(up {args.walk_seconds:.0f} s after the handoff)")
