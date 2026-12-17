@@ -19,6 +19,11 @@ With --kick: the gated kick env as Booster-K1-Kick trains it (every episode a
 kick, 1 s of walking after the clip) and the gated critic, e.g. the one
 Booster-K1-Kick-Critic warmed. Booster's actor is the gated actor with its
 kick part at 0, so it is used as is. The numbers are also given per mode.
+
+With --walk-kick: the walk, stop, kick env (Booster-K1-Kick-Walk, curriculum
+and ball randomization included), and the checkpoint's own gated actor
+(e.g. kick_v1's, frozen in Booster-K1-Kick-Walk-Critic), acting with its own
+action std as in training.
 """
 
 from __future__ import annotations
@@ -48,10 +53,18 @@ def main() -> None:
         "full return's spread comes from future command changes",
     )
     parser.add_argument("--kick", action="store_true", help="the gated kick env and critic")
+    parser.add_argument("--walk-kick", action="store_true",
+                        help="the walk, stop, kick env, the checkpoint's gated actor")
     args = parser.parse_args()
+    if args.walk_kick:
+        args.kick = True
 
     gamma = make_k1_critic_rl_cfg().algorithm.gamma
-    if args.kick:
+    if args.walk_kick:
+        from k1_mjlab import KICK_WALK_ENV
+
+        cfg = make_k1_kick_env_cfg(**KICK_WALK_ENV)
+    elif args.kick:
         cfg = make_k1_kick_env_cfg(kick_probability=1.0, handoff_window_s=1.0)
     else:
         cfg = make_k1_walk_env_cfg()
@@ -71,7 +84,19 @@ def main() -> None:
     state = torch.load(args.checkpoint, map_location=args.device, weights_only=False)
     critic.load_state_dict(state["critic_state_dict"])
     critic.eval()
-    actor = torch.jit.load(str(CHECKPOINT), map_location=args.device).actor
+    if args.walk_kick:
+        dist = {"class_name": "GaussianDistribution", "init_std": ACTION_STD, "std_type": "scalar"}
+        gated = GatedMLPModel(obs, KICK_OBS_GROUPS, "actor", 20, hidden_dims=HIDDEN, activation="elu",
+                              obs_normalization=False, distribution_cfg=dist).to(args.device)
+        gated.load_state_dict(state["actor_state_dict"])
+        gated.eval()
+        action_std = state["actor_state_dict"]["distribution.std_param"].to(args.device)
+
+        def actor(_):
+            return gated(obs)
+    else:
+        actor = torch.jit.load(str(CHECKPOINT), map_location=args.device).actor
+        action_std = ACTION_STD
 
     steps = round(args.seconds / env.unwrapped.step_dt)
     values, rewards, dones, timeouts, kick = [], [], [], [], []
@@ -80,7 +105,7 @@ def main() -> None:
             values.append(critic(obs).squeeze(-1))
             kick.append(obs["mode"][:, 1].clone() if args.kick else torch.zeros_like(values[-1]))
             mean = actor(obs["actor"])
-            action = mean + ACTION_STD * torch.randn_like(mean)
+            action = mean + action_std * torch.randn_like(mean)
             obs, reward, done, extras = env.step(action)
             # clone: the env reuses its reward buffer every step, so storing
             # the tensor itself would leave every entry equal to the last step.
