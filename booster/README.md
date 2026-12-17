@@ -158,6 +158,20 @@ K1_KICK_CRITIC=<model_499.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mj
     Booster-K1-Kick --env.scene.num-envs 4096
 ```
 
+To measure a checkpoint (one kick per env; `--baseline` for Booster standing
+still), or to drive it by hand in a MuJoCo window (type `0.5` to walk at
+0.5 m/s, `k` to stop and kick, `q` to quit; macOS needs `mjpython` and the
+`DYLD_LIBRARY_PATH` shown):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick \
+    --checkpoint <model.pt> --num-envs 32
+```
+```bash
+DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))") \
+PYTHONPATH=booster mjlab/.venv/bin/mjpython -m k1_mjlab.scripts.teleop --checkpoint <model.pt>
+```
+
 ## Kick tracking: replaying a retargeted clip
 
 The kick clips are made outside this repo, from videos of a person kicking:
