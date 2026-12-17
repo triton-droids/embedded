@@ -10,3 +10,8 @@ k1_walk_critic_v1.pt is ours, not Booster's: the critic (critic_state_dict,
 observation normalizer included) of k1_walk_critic/2026-12-13_07-32-52_critic_v1
 model_499.pt, trained under the frozen k1_walk.pt (see booster/README.md).
 k1_mjlab/finetune.py loads it to start PPO with a trained critic.
+
+k1_kick_critic_warm.pt is ours, not Booster's: the gated kick critic
+(k1_mjlab/gated.py), warmed by Booster-K1-Kick-Critic (run kick_critic_v2,
+model_499) under the frozen k1_walk.pt; its walk part started from
+k1_walk_critic_v1.pt. Booster-K1-Kick loads it by default.

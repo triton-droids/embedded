@@ -14,6 +14,11 @@ critic fit to start a fine-tune should be well above 0.5.
 
     PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_critic \
         --checkpoint runs/antioch/k1_walk_critic/<run>/model_499.pt
+
+With --kick: the gated kick env as Booster-K1-Kick trains it (every episode a
+kick, 1 s of walking after the clip) and the gated critic, e.g. the one
+Booster-K1-Kick-Critic warmed. Booster's actor is the gated actor with its
+kick part at 0, so it is used as is. The numbers are also given per mode.
 """
 
 from __future__ import annotations
@@ -26,8 +31,9 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from rsl_rl.models import MLPModel
 
-from k1_mjlab.env_cfg import make_k1_walk_env_cfg
-from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, make_k1_critic_rl_cfg
+from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
+from k1_mjlab.gated import GatedMLPModel
+from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS, make_k1_critic_rl_cfg
 
 
 def main() -> None:
@@ -41,30 +47,38 @@ def main() -> None:
         help="never re-draw the command within an episode, to see how much of the "
         "full return's spread comes from future command changes",
     )
+    parser.add_argument("--kick", action="store_true", help="the gated kick env and critic")
     args = parser.parse_args()
 
     gamma = make_k1_critic_rl_cfg().algorithm.gamma
-    cfg = make_k1_walk_env_cfg()
+    if args.kick:
+        cfg = make_k1_kick_env_cfg(kick_probability=1.0, handoff_window_s=1.0)
+    else:
+        cfg = make_k1_walk_env_cfg()
     cfg.scene.num_envs = args.num_envs
     if args.fixed_commands:
         cfg.commands["twist"].resampling_time_range = (1e9, 1e9)
     env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=cfg, device=args.device))
     obs = env.get_observations()
 
-    critic = MLPModel(
-        obs, {"critic": ["critic"]}, "critic", 1,
-        hidden_dims=HIDDEN, activation="elu", obs_normalization=True,
-    ).to(args.device)
+    if args.kick:
+        critic = GatedMLPModel(obs, KICK_OBS_GROUPS, "critic", 1,
+                               hidden_dims=HIDDEN, activation="elu", obs_normalization=True)
+    else:
+        critic = MLPModel(obs, {"critic": ["critic"]}, "critic", 1,
+                          hidden_dims=HIDDEN, activation="elu", obs_normalization=True)
+    critic = critic.to(args.device)
     state = torch.load(args.checkpoint, map_location=args.device, weights_only=False)
     critic.load_state_dict(state["critic_state_dict"])
     critic.eval()
     actor = torch.jit.load(str(CHECKPOINT), map_location=args.device).actor
 
     steps = round(args.seconds / env.unwrapped.step_dt)
-    values, rewards, dones, timeouts = [], [], [], []
+    values, rewards, dones, timeouts, kick = [], [], [], [], []
     with torch.no_grad():
         for _ in range(steps):
             values.append(critic(obs).squeeze(-1))
+            kick.append(obs["mode"][:, 1].clone() if args.kick else torch.zeros_like(values[-1]))
             mean = actor(obs["actor"])
             action = mean + ACTION_STD * torch.randn_like(mean)
             obs, reward, done, extras = env.step(action)
@@ -103,14 +117,21 @@ def main() -> None:
 
     # Skip the last 1/(1-gamma) steps: their returns lean on the critic itself.
     keep = max(1, steps - int(1 / (1 - gamma)))
-    v = torch.stack(values[:keep]).flatten()
+    v_all = torch.stack(values[:keep]).flatten()
+    is_kick = torch.stack(kick[:keep]).flatten() > 0.5
     print(f"{keep} steps x {args.num_envs} envs, gamma {gamma}, lambda {lam}")
-    print(f"value               mean {v.mean():7.3f}  std {v.std():.3f}")
-    for label, series in (("full return", out), ("lambda-return", lam_out)):
-        g = torch.stack(series[:keep]).flatten()
-        ev = 1 - (g - v).var() / g.var()
-        print(f"{label:19s} mean {g.mean():7.3f}  std {g.std():.3f}  "
-              f"mean |G - V| {(g - v).abs().mean():.3f}  explained variance {ev:+.3f}")
+    subsets = [("all", torch.ones_like(is_kick))]
+    if args.kick:
+        subsets += [("kick mode", is_kick), ("loco mode", ~is_kick)]
+    for name, mask in subsets:
+        v = v_all[mask]
+        print(f"-- {name}: {int(mask.sum())} samples")
+        print(f"value               mean {v.mean():7.3f}  std {v.std():.3f}")
+        for label, series in (("full return", out), ("lambda-return", lam_out)):
+            g = torch.stack(series[:keep]).flatten()[mask]
+            ev = 1 - (g - v).var() / g.var()
+            print(f"{label:19s} mean {g.mean():7.3f}  std {g.std():.3f}  "
+                  f"mean |G - V| {(g - v).abs().mean():.3f}  explained variance {ev:+.3f}")
     env.close()
 
 
