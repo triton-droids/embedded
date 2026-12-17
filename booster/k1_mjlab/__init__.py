@@ -36,6 +36,7 @@ The policy contract (joint order, gains, scales) is in ../k1_contract.py.
 from mjlab.tasks.registry import register_mjlab_task
 
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
+from k1_mjlab.kick_curriculum import SPEED_LEVELS
 from k1_mjlab.rl_cfg import (
     make_k1_critic_rl_cfg,
     make_k1_kick_critic_rl_cfg,
@@ -91,20 +92,28 @@ register_mjlab_task(
 )
 
 
-# Walk, stop, kick: each episode walks 1-4 s at the walk's random velocity
-# commands, stops (command 0) for 0-1 s, then kicks where it stands; 1 s of
-# walk after the clip as above. The walking speed opens up as the kicks
-# succeed (kick_curriculum.py), and the ball's mass and rolling friction are
-# redrawn every episode. Play: full speed range, no curriculum.
+# Walk, stop, kick: each episode walks 1-4 s at one velocity command (vx, vy,
+# wz), stops (command 0) for 0-1 s, then kicks where it stands; 1 s of walk
+# after the clip as above. The command's distribution goes from slow and
+# straight to fast and turning as the kicks succeed, with 30% of commands
+# from earlier levels (kick_curriculum.py). No ball: the kick's motion alone,
+# the kick observations see a virtual ball where the real one would be (the
+# ball and the aim come later). Play: the last level, no curriculum.
 KICK_WALK_ENV = dict(
     kick_probability=1.0,
     handoff_window_s=1.0,
     walk_before_kick_s=(1.0, 4.0),
     stop_before_kick_s=(0.0, 1.0),
     speed_curriculum=True,
-    ball_dr=True,
+    physical_ball=False,
 )
-KICK_WALK_PLAY_ENV = dict(play=True, kick_probability=1.0, walk_before_kick_s=(1.0, 4.0), ball_dr=True)
+KICK_WALK_PLAY_ENV = dict(
+    play=True,
+    kick_probability=1.0,
+    walk_before_kick_s=(1.0, 4.0),
+    walk_speed_level=len(SPEED_LEVELS) - 1,
+    physical_ball=False,
+)
 
 register_mjlab_task(
     task_id="Booster-K1-Kick-Walk-Critic",

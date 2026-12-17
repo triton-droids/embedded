@@ -88,7 +88,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 43 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 46 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -170,13 +170,19 @@ K1_KICK_CRITIC=<model_499.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mj
 
 ### Kick, from walking: walk, stop, kick
 
-Each episode walks 1-4 s at random velocity commands, stops (command 0) for
-0-1 s, then kicks where it stands (`walk_before_kick_s` in `k1_mjlab/kick.py`).
-The walking speed starts at 25% of the walk's range and goes up a level
-(50%, 75%, 100%) each time at most 5% of 4000 kicks failed
-(`k1_mjlab/kick_curriculum.py`). The ball's mass (x0.9-1.1) and rolling
-friction (x0.7-1.3) are redrawn every episode. Both runs start from the
-standing kick, `policies/k1_kick_v1.pt`, and again train only the kick part:
+Each episode walks 1-4 s at one velocity command (vx, vy, wz), stops
+(command 0) for 0-1 s, then kicks where it stands (`walk_before_kick_s` in
+`k1_mjlab/kick.py`). The command always spans the walk's full ranges; what
+the curriculum changes is its distribution (`k1_mjlab/kick_curriculum.py`):
+five levels from slow and straight (no turning) to fast and turning, the
+next one each time at most 5% of 4000 kicks failed, and 30% of each level's
+commands drawn at an earlier level so earlier speeds are not forgotten.
+
+There is no ball to kick (`physical_ball=False`): this stage learns the
+kick's motion alone. The kick observations see a virtual ball where the real
+one would be, and count it touched at the clip's strike frame; the ball and
+the aim come back in a later stage. Both runs start from the standing kick,
+`policies/k1_kick_v1.pt`, and again train only the kick part:
 
 ```bash
 # 1. re-warm the critic, actor frozen

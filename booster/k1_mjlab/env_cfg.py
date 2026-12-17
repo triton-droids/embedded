@@ -295,7 +295,9 @@ def make_k1_kick_env_cfg(
     walk_before_kick_s: tuple[float, float] | None = None,
     stop_before_kick_s: tuple[float, float] = (0.0, 1.0),
     speed_curriculum: bool = False,
+    walk_speed_level: int | None = None,
     ball_dr: bool = False,
+    physical_ball: bool = True,
 ):
     """The walk environment plus a ball, a task mode with its kick clip, and
     the gated kick observations, rewards and terminations (kick.py).
@@ -311,9 +313,14 @@ def make_k1_kick_env_cfg(
 
     walk_before_kick_s: walk, stop, kick episodes (kick.TaskModeCommandCfg);
     the clip then always starts at frame 0. speed_curriculum: the walking
-    speed opens up as kicks succeed (kick_curriculum.py). ball_dr: the
-    ball's mass and rolling friction are redrawn each episode
-    (BALL_MASS_SCALE, BALL_ROLLING_FRICTION_SCALE).
+    speed opens up as kicks succeed (kick_curriculum.py), from level 0.
+    walk_speed_level: the walk's commands from kick_curriculum's
+    distributions at this fixed level, with no curriculum (for play). In
+    both, the walk's command is set once per episode, held until the stop.
+    ball_dr: the ball's mass and rolling friction are redrawn each episode
+    (BALL_MASS_SCALE, BALL_ROLLING_FRICTION_SCALE). physical_ball=False: no
+    ball to touch, a virtual one in the kick observations
+    (kick.TaskModeCommandCfg.physical_ball); ball_dr then does nothing.
 
     Rewards: every walk term, unchanged, gated to loco mode; kick terms
     ("kick_*", the paper's Stage 2: tracking, alive, regularization) gated to
@@ -342,16 +349,27 @@ def make_k1_kick_env_cfg(
         handoff_window_s=handoff_window_s,
         walk_before_kick_s=walk_before_kick_s,
         stop_before_kick_s=stop_before_kick_s,
+        physical_ball=physical_ball,
     )
     if walk_before_kick_s is not None:
         cfg.commands["task"].start_frames = (0, 0)  # the whole stance to settle in
+    if speed_curriculum or walk_speed_level is not None:
+        # The task term draws the walk's command (kick_curriculum.py); the
+        # velocity term must not redraw or zero it.
+        cfg.commands["task"].walk_speed_curriculum = True
+        cfg.commands["task"].start_speed_level = walk_speed_level or 0
+        twist = cfg.commands["twist"]
+        twist.resampling_time_range = (1e9, 1e9)
+        twist.rel_standing_envs = 0.0
+        twist.rel_forward_envs = 0.0
+        twist.init_velocity_prob = 0.0
     if speed_curriculum:
         from mjlab.managers.curriculum_manager import CurriculumTermCfg
 
         from k1_mjlab.kick_curriculum import kick_speed
 
         cfg.curriculum["kick_speed"] = CurriculumTermCfg(func=kick_speed)
-    if ball_dr:
+    if ball_dr and physical_ball:
         from mjlab.envs.mdp import dr
         from mjlab.managers.event_manager import EventTermCfg
         from mjlab.managers.scene_entity_config import SceneEntityCfg

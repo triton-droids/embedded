@@ -79,7 +79,13 @@ from mjlab.utils.lab_api.math import (
     yaw_quat,
 )
 
-from k1_mjlab.ball import BALL, BALL_CONTACT_SENSOR, BALL_OFFSET_NOISE, place_ball
+from k1_mjlab.ball import (
+    BALL,
+    BALL_CONTACT_SENSOR,
+    BALL_OFFSET_NOISE,
+    kick_ball_position,
+    place_ball,
+)
 from k1_mjlab.kick_clip import KickClip
 from k1_mjlab.motion import MOTION_DIR
 from k1_mjlab.track_cfg import TRACKED_BODIES
@@ -144,6 +150,18 @@ class TaskModeCommandCfg(CommandTermCfg):
     start_frames, laid onto the robot there; the ball placed then). None:
     the mode is drawn at reset (kick_probability) and a kick starts at once."""
     stop_before_kick_s: tuple[float, float] = (0.0, 1.0)
+    physical_ball: bool = True
+    """False: no ball to touch. The ball stays parked; the kick observations
+    see a virtual one, placed where the real one would be (same offset and
+    noise), and the ball counts as touched once the clip passes its strike
+    frame, so the rewards are those of a kick that met its ball. For
+    learning the kick's motion alone (the aim and the ball come later)."""
+    walk_speed_curriculum: bool = False
+    """Walk, stop, kick: draw the walk's velocity command from the speed
+    curriculum's distributions (kick_curriculum.sample_walk_commands) at the
+    speed_level, instead of the velocity term's uniform ranges."""
+    start_speed_level: int = 0
+    """The speed_level at the start (the curriculum raises it)."""
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
@@ -184,6 +202,7 @@ class TaskModeCommand(CommandTerm):
         # it has not (yet) in this episode.
         self.handoff_steps = torch.full((n,), -1, dtype=torch.long, device=dev)
         self.ball_offset_b = self.clip.ball_offset_b.repeat(n, 1)
+        self.virtual_ball_w = torch.zeros(n, 3, device=dev)  # physical_ball=False
         # Walk, stop, kick episodes: steps since the episode began, the step
         # the stop and the kick begin (-1: no kick planned), and whether this
         # episode's kick has started (the speed curriculum counts its outcome).
@@ -193,7 +212,7 @@ class TaskModeCommand(CommandTerm):
         self.kick_started = torch.zeros(n, dtype=torch.bool, device=dev)
         # Speed curriculum state (curriculum.py): the level's index, and the
         # kicks started and failed since the level began.
-        self.speed_level = 0
+        self.speed_level = cfg.start_speed_level
         self.level_kicks = 0
         self.level_fails = 0
 
@@ -251,17 +270,10 @@ class TaskModeCommand(CommandTerm):
         if name == "aim":
             aim = self.aim_angle.unsqueeze(1) / AIM_REF
             return torch.cat([aim, torch.zeros_like(aim)], dim=1)
-        if name in ("ball_pos_b", "ball_vel_b"):
-            # From the ball's free joint (world position; world linear
-            # velocity of its centre): a kick that starts mid-episode places
-            # the ball after this step's forward kinematics, so its xpos is
-            # stale until the next step, its qpos is not.
-            ball = self._env.scene[self.cfg.ball_name].data
-            if name == "ball_pos_b":
-                vec = ball.data.qpos[:, ball.indexing.free_joint_q_adr[:3]] - root_pos
-            else:
-                vec = ball.data.qvel[:, ball.indexing.free_joint_v_adr[:3]]
-            return quat_apply_inverse(root_quat, vec)
+        if name == "ball_pos_b":
+            return quat_apply_inverse(root_quat, self.ball_position() - root_pos)
+        if name == "ball_vel_b":
+            return quat_apply_inverse(root_quat, self.ball_velocity())
         if name == "ref_joint_pos":
             default = robot.default_joint_pos[:, self.policy_joint_ids]
             return torch.cat(
@@ -280,6 +292,23 @@ class TaskModeCommand(CommandTerm):
         if name == "progress":
             return (self.ref_frame().float() / (self.clip.num_frames - 1)).unsqueeze(1)
         raise KeyError(name)
+
+    def ball_position(self) -> torch.Tensor:
+        """The ball's centre (world): the physical ball's free joint (a kick
+        that starts mid-episode places the ball after this step's forward
+        kinematics, so its xpos is stale until the next step, its qpos is
+        not), or the virtual ball."""
+        if not self.cfg.physical_ball:
+            return self.virtual_ball_w
+        ball = self._env.scene[self.cfg.ball_name].data
+        return ball.data.qpos[:, ball.indexing.free_joint_q_adr[:3]]
+
+    def ball_velocity(self) -> torch.Tensor:
+        """World linear velocity of the ball's centre (0 for a virtual ball)."""
+        if not self.cfg.physical_ball:
+            return torch.zeros_like(self.virtual_ball_w)
+        ball = self._env.scene[self.cfg.ball_name].data
+        return ball.data.qvel[:, ball.indexing.free_joint_v_adr[:3]]
 
     # --- episode flow -----------------------------------------------------------
 
@@ -300,6 +329,11 @@ class TaskModeCommand(CommandTerm):
             self.kick_at[env_ids] = torch.round((walk + stop) / step_dt).long()
             self.is_kick[env_ids] = False
             self._place_ball(env_ids)  # parked until the kick
+            if self.cfg.walk_speed_curriculum:
+                from k1_mjlab.kick_curriculum import sample_walk_commands
+
+                twist = self._env.command_manager.get_term(self.cfg.velocity_command_name)
+                twist.vel_command_b[env_ids] = sample_walk_commands(self, n)
             return
         self.stop_at[env_ids] = -1
         self.kick_at[env_ids] = -1
@@ -342,8 +376,7 @@ class TaskModeCommand(CommandTerm):
         self._place_ball(env_ids)
         # Paper Eq. 3: the target is D from the ball, along the kick's
         # direction turned by the aim.
-        ball = self._env.scene[self.cfg.ball_name]
-        ball_pos = ball.data.data.qpos[env_ids][:, ball.data.indexing.free_joint_q_adr[:3]]
+        ball_pos = self.ball_position()[env_ids]
         angle = self.clip.bearing_w + self.aim_angle[env_ids]
         direction = torch.stack([torch.cos(angle), torch.sin(angle), torch.zeros_like(angle)], dim=1)
         self.target_w[env_ids] = ball_pos + TARGET_DISTANCE * quat_apply(align, direction)
@@ -355,7 +388,17 @@ class TaskModeCommand(CommandTerm):
             return
         robot = self._env.scene[self.cfg.robot_name]
         ball = self._env.scene[self.cfg.ball_name]
-        place_ball(ball, robot, env_ids, self.is_kick[env_ids], self.ball_offset_b[env_ids],
+        is_kick = self.is_kick[env_ids]
+        if not self.cfg.physical_ball:  # the real ball stays parked
+            kick_ids = env_ids[is_kick]
+            if len(kick_ids) > 0:
+                root = robot.data.data.qpos[kick_ids][:, robot.data.indexing.free_joint_q_adr]
+                self.virtual_ball_w[kick_ids] = kick_ball_position(
+                    root, self.ball_offset_b[kick_ids], self._env.scene.env_origins[kick_ids],
+                    self.cfg.ball_offset_noise,
+                )
+            is_kick = torch.zeros_like(is_kick)
+        place_ball(ball, robot, env_ids, is_kick, self.ball_offset_b[env_ids],
                    self._env.scene.env_origins, noise=self.cfg.ball_offset_noise)
 
     def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
@@ -376,6 +419,9 @@ class TaskModeCommand(CommandTerm):
         self._update_ball_touched()
 
     def _update_ball_touched(self) -> None:
+        if not self.cfg.physical_ball:  # the virtual ball is met at the strike
+            self.ball_touched |= self.is_kick & (self.clip_t >= self.clip.strike_frame)
+            return
         # Any contact force in the last policy step's substeps. Envs reset in
         # this step are skipped: their sensor history still holds the last
         # episode.

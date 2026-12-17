@@ -90,6 +90,22 @@ def ball_contact_sensor() -> ContactSensorCfg:
     )
 
 
+def kick_ball_position(
+    root: torch.Tensor, offset_b: torch.Tensor, origin: torch.Tensor, noise: float
+) -> torch.Tensor:
+    """Where a kick's ball goes: ``offset_b`` (N, 2, heading frame) from the
+    robot's root pose ``root`` (N, 7, qpos layout), plus uniform noise in
+    [-noise, noise] in x and y, resting on the floor at ``origin``'s height."""
+    n, dev = len(root), root.device
+    offset = torch.zeros(n, 3, device=dev)
+    offset[:, :2] = offset_b
+    if noise > 0.0:
+        offset[:, :2] += torch.empty(n, 2, device=dev).uniform_(-noise, noise)
+    pos = root[:, :3] + quat_apply(yaw_quat(root[:, 3:7]), offset)
+    pos[:, 2] = origin[:, 2] + BALL_RADIUS
+    return pos
+
+
 def place_ball(
     ball: Entity,
     robot: Entity,
@@ -109,12 +125,8 @@ def place_ball(
     dev = env_ids.device
     root = robot.data.data.qpos[env_ids][:, robot.data.indexing.free_joint_q_adr]
     origin = env_origins[env_ids]
-
-    offset = torch.zeros(n, 3, device=dev)
-    offset[:, :2] = offset_b
-    if noise > 0.0 and bool(is_kick.any()):  # no draw when all walk (RNG parity)
-        offset[:, :2] += torch.empty(n, 2, device=dev).uniform_(-noise, noise)
-    kick_pos = root[:, :3] + quat_apply(yaw_quat(root[:, 3:7]), offset)
+    # No noise draw when all walk (RNG parity with the walk env).
+    kick_pos = kick_ball_position(root, offset_b, origin, noise if bool(is_kick.any()) else 0.0)
     park_pos = origin.clone()
     park_pos[:, 0] += PARK_DISTANCE
     pos = torch.where(is_kick.unsqueeze(1), kick_pos, park_pos)

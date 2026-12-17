@@ -40,11 +40,18 @@ from k1_mjlab.env_cfg import (
     BALL_MASS_SCALE,
     BALL_ROLLING_FRICTION_SCALE,
     VX_RANGE,
+    VY_RANGE,
+    WZ_RANGE,
     make_k1_kick_env_cfg,
 )
 from k1_mjlab.finetune import CRITIC_CHECKPOINT
 from k1_mjlab.gated import GatedMLPModel, load_plain_into
-from k1_mjlab.kick_curriculum import SPEED_LEVELS, kick_speed
+from k1_mjlab.kick_curriculum import (
+    REPLAY,
+    SPEED_LEVELS,
+    kick_speed,
+    sample_walk_commands,
+)
 from k1_mjlab.kick_train import (
     KICK_V1_CHECKPOINT,
     KICK_WALK_STD,
@@ -286,26 +293,92 @@ class WalkStopKickTest(unittest.TestCase):
         try:
             env.reset()
             task = env.command_manager.get_term("task")
-            ranges = env.command_manager.get_term("twist").cfg.ranges
             self.assertEqual(task.speed_level, 0)
-            self.assertAlmostEqual(ranges.lin_vel_x[1], VX_RANGE[1] * SPEED_LEVELS[0])
             ids = torch.arange(env.num_envs)
             task.kick_started[:] = True
             # Too many failures: the level stays.
             env.reset_terminated = torch.tensor([True, False, False, False])
             kick_speed(env, ids, window=4, max_fail_rate=0.05)
             self.assertEqual(task.speed_level, 0)
-            # No failures: up one level, ranges scaled.
+            # No failures: up one level.
             env.reset_terminated = torch.zeros(env.num_envs, dtype=torch.bool)
             state = kick_speed(env, ids, window=4, max_fail_rate=0.05)
             self.assertEqual(task.speed_level, 1)
-            self.assertAlmostEqual(float(state["level"]), SPEED_LEVELS[1])
-            self.assertAlmostEqual(ranges.lin_vel_x[1], VX_RANGE[1] * SPEED_LEVELS[1])
-            self.assertAlmostEqual(ranges.lin_vel_x[0], VX_RANGE[0] * SPEED_LEVELS[1])
+            self.assertEqual(float(state["level"]), 1.0)
             # Episodes without a started kick are not counted.
             task.kick_started[:] = False
             kick_speed(env, ids, window=4, max_fail_rate=0.05)
             self.assertEqual(task.level_kicks, 0)
+            # Never past the last level.
+            task.speed_level = len(SPEED_LEVELS) - 1
+            task.kick_started[:] = True
+            kick_speed(env, ids, window=4, max_fail_rate=0.05)
+            self.assertEqual(task.speed_level, len(SPEED_LEVELS) - 1)
+        finally:
+            env.close()
+
+    def test_walk_commands_slow_and_straight_first(self):
+        env = make_walk_kick_env(speed_curriculum=True)
+        try:
+            env.reset()
+            task = env.command_manager.get_term("task")
+            n = 20000
+
+            def draw(level):
+                task.speed_level = level
+                return sample_walk_commands(task, n)
+
+            first, last = draw(0), draw(len(SPEED_LEVELS) - 1)
+            for cmd in (first, last):  # always within the walk's full ranges
+                for i, (lo, hi) in enumerate((VX_RANGE, VY_RANGE, WZ_RANGE)):
+                    self.assertTrue(((cmd[:, i] >= lo - 1e-6) & (cmd[:, i] <= hi + 1e-6)).all())
+            self.assertTrue((first[:, 2] == 0).all())  # no turning at first
+            self.assertLess(first[:, 0].abs().mean(), 0.5 * last[:, 0].abs().mean())
+            self.assertGreater(last[:, 2].abs().mean(), 0.5)  # fast turns at the end
+            # Replay: about REPLAY of the last level's commands from earlier
+            # levels, among them level 0's straight walks.
+            straight = (last[:, 2] == 0).float().mean().item()
+            self.assertAlmostEqual(straight, REPLAY / (len(SPEED_LEVELS) - 1), delta=0.02)
+        finally:
+            env.close()
+
+    def test_walk_command_held_until_the_stop(self):
+        env = make_walk_kick_env(speed_curriculum=True, physical_ball=False)
+        try:
+            env.reset()
+            task = env.command_manager.get_term("task")
+            twist = env.command_manager.get_term("twist")
+            task.speed_level = len(SPEED_LEVELS) - 1
+            env.reset()
+            cmd = twist.vel_command_b.clone()
+            self.assertTrue((cmd.abs().sum(-1) > 0).all())
+            action = torch.zeros(env.num_envs, 20)
+            for _ in range(int(task.stop_at[0]) - 2):
+                env.step(action)
+                torch.testing.assert_close(twist.vel_command_b, cmd)
+        finally:
+            env.close()
+
+    def test_virtual_ball(self):
+        env = make_walk_kick_env(physical_ball=False)
+        try:
+            env.reset()
+            task = env.command_manager.get_term("task")
+            ball = env.scene["ball"]
+            action = torch.zeros(env.num_envs, 20)
+            for _ in range(int(task.kick_at[0])):
+                env.step(action)
+            self.assertTrue(task.is_kick.all())
+            # The real ball stays parked; the observation sees a ball in front.
+            self.assertTrue((ball.data.root_link_pos_w[:, 0] - env.scene.env_origins[:, 0] > 50).all())
+            ball_b = task.kick_value("ball_pos_b")
+            self.assertTrue((ball_b[:, 0] > 0.15).all() and (ball_b[:, 0] < 0.5).all(), ball_b)
+            self.assertTrue((task.kick_value("ball_vel_b") == 0).all())
+            # Touched once the clip passes its strike frame.
+            while int(task.clip_t[0]) < task.clip.strike_frame:
+                self.assertFalse(task.ball_touched.any())
+                env.step(action)
+            self.assertTrue(task.ball_touched[task.is_kick].all())
         finally:
             env.close()
 
