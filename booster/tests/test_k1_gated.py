@@ -377,7 +377,7 @@ class BallTest(unittest.TestCase):
 
     def test_ball_in_front_of_the_robot_in_kick_mode(self):
         pos = self.critic("ball_pos_b")[self.is_kick]
-        offset = self.task.clip.ball_offset_b
+        offset = self.task.ball_offset_b[self.is_kick]
         # Offset plus its noise, and a little for the trunk's tilt.
         self.assertTrue(((pos[:, :2] - offset).abs() <= BALL_OFFSET_NOISE + 0.01).all(), pos)
         # On the ground: below the trunk by its height minus the radius.

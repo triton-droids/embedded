@@ -36,10 +36,12 @@ from k1_mjlab.kick_train import KickPPO, actor_std_parameters
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 
 
-def make_env(num_envs=8, **kwargs):
+def make_env(num_envs=8, start_frames=None, **kwargs):
     torch.manual_seed(0)
     cfg = make_k1_kick_env_cfg(kick_probability=1.0, **kwargs)
     cfg.scene.num_envs = num_envs
+    if start_frames is not None:
+        cfg.commands["task"].start_frames = start_frames
     cfg.seed = 0
     return ManagerBasedRlEnv(cfg=cfg, device="cpu")
 
@@ -85,6 +87,13 @@ class ClipPlaybackTest(unittest.TestCase):
         yaw = torch.atan2(x[:, 1], x[:, 0])
         self.assertLess(yaw.abs().max().item(), 0.05)
 
+    def test_episodes_start_at_different_frames(self):
+        lo, hi = self.task.cfg.start_frames
+        start = self.task.clip_t - 1  # one command update since the reset
+        self.assertTrue(((start >= lo) & (start <= hi)).all())
+        self.assertGreater(len(start.unique()), 1)
+        self.assertLess(hi, self.task.clip.strike_frame)
+
     def test_ball_offset_comes_from_the_strike(self):
         clip = self.task.clip
         self.assertEqual(clip.foot, "R")
@@ -114,7 +123,7 @@ class ClipPlaybackTest(unittest.TestCase):
         self.assertLess(kick_rewards.track_root_pos(self.env, std=0.3).max().item(), 0.4)
 
     def test_playback_hands_off_and_times_out(self):
-        env = make_env(num_envs=2, handoff_window_s=0.2)
+        env = make_env(num_envs=2, handoff_window_s=0.2, start_frames=(20, 20))
         try:
             obs, _ = env.reset()
             task = env.command_manager.get_term("task")

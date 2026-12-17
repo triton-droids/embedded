@@ -95,6 +95,7 @@ class KickClip:
         direction = direction / direction.norm()
         # The toe sinks half a radius into the ball at the strike's peak.
         ball = toe + direction * (0.5 * BALL_RADIUS)
+        self.ball_pos_w = to(ball)  # in the clip's world frame
         self.ball_offset_b = to(quat_apply_inverse(yaw0, ball - root0)[:2])
         # The kick's direction (paper: the skill's nominal bearing beta), in
         # the clip's heading frame.

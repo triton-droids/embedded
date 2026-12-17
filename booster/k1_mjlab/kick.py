@@ -17,6 +17,11 @@ A kick episode (the paper's Sec. III-C):
   onto the robot's root, so the reference starts where the robot stands;
 - puts the ball where the clip's striking foot hits it (kick_clip.py), at the
   same offset from the robot, plus +-BALL_OFFSET_NOISE (paper: +-10 cm);
+- starts the clip at a random frame of its opening stance (start_frames):
+  the clip stands still for its first second, so any of these frames
+  matches the standing robot, and the envs' episodes stop running in step
+  (in lockstep, every PPO batch of 24 steps would show one phase of the
+  clip only);
 - advances one clip frame per policy step (50 fps);
 - when the clip runs out, hands off: the mode becomes loco, the walk's
   observations and rewards take over (the paper's handoff). With
@@ -128,6 +133,9 @@ class TaskModeCommandCfg(CommandTermCfg):
     ball_offset_noise: float = BALL_OFFSET_NOISE
     handoff_window_s: float | None = None
     """Seconds of walking after the clip before a time-out (None: none)."""
+    start_frames: tuple[int, int] = (0, 40)
+    """A kick starts at a clip frame drawn from [lo, hi]: the clip's
+    opening stance (the striking foot starts to move at frame ~50)."""
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
@@ -256,19 +264,26 @@ class TaskModeCommand(CommandTerm):
         self.aim_angle[env_ids] = torch.where(self.is_kick[env_ids], aim, 0.0)
         self.ball_touched[env_ids] = False
         self.handoff_steps[env_ids] = -1
-        self.clip_t[env_ids] = 0
+        lo, hi = self.cfg.start_frames
+        start = torch.randint(lo, hi + 1, (n,), device=dev)
+        self.clip_t[env_ids] = start
 
-        # Lay the clip's first root pose onto the robot. The robot was just
-        # reset: read its root from qpos (forward kinematics has not run).
+        # Lay the clip's root pose at the start frame onto the robot. The
+        # robot was just reset: read its root from qpos (forward kinematics
+        # has not run).
         robot = self._env.scene[self.cfg.robot_name]
         root = robot.data.data.qpos[env_ids][:, robot.data.indexing.free_joint_q_adr]
-        clip_root_pos = self.clip.body_pos_w[0, 0].expand(n, 3)
-        clip_yaw = yaw_quat(self.clip.body_quat_w[0, 0]).expand(n, 4)
+        clip_root_pos = self.clip.body_pos_w[start, 0]
+        clip_yaw = yaw_quat(self.clip.body_quat_w[start, 0])
         align = quat_mul(yaw_quat(root[:, 3:7]), quat_inv(clip_yaw))
         align_pos = root[:, :3] - quat_apply(align, clip_root_pos)
         align_pos[:, 2] = self._env.scene.env_origins[env_ids, 2]
         self.align_quat[env_ids] = align
         self.align_pos[env_ids] = align_pos
+        # The clip's ball, laid onto the robot the same way, as an offset
+        # from the robot's root in its heading frame.
+        ball_w = quat_apply(align, self.clip.ball_pos_w.expand(n, 3)) + align_pos
+        self.ball_offset_b[env_ids] = quat_apply_inverse(yaw_quat(root[:, 3:7]), ball_w - root[:, :3])[:, :2]
 
         ball = self._env.scene[self.cfg.ball_name]
         place_ball(ball, robot, env_ids, self.is_kick[env_ids], self.ball_offset_b[env_ids],
