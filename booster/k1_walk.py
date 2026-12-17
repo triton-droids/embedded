@@ -204,6 +204,8 @@ class K1KickPolicy(K1WalkPolicy):
         self.policy_ids = torch.as_tensor(POLICY_TO_MJ)
         self.default = torch.as_tensor(DEFAULT_POS, dtype=torch.float32)
         self.kicking = False
+        self.physical_ball = True  # False: the ball stays parked; the kick sees a virtual one
+        self.virtual_ball = None
 
     def reset(self) -> None:
         super().reset()
@@ -224,9 +226,12 @@ class K1KickPolicy(K1WalkPolicy):
         self.align_pos[:, 2] = 0.0  # the floor
         ball = quat_apply(self.align_quat, self.clip.ball_pos_w[None]) + self.align_pos
         ball[:, 2] = self.ball_radius
-        data.qpos[NQ:NQ + 7] = np.concatenate([ball[0].numpy(), [1.0, 0.0, 0.0, 0.0]])
-        data.qvel[NV:NV + 6] = 0.0
-        mujoco.mj_forward(model, data)
+        if self.physical_ball:
+            data.qpos[NQ:NQ + 7] = np.concatenate([ball[0].numpy(), [1.0, 0.0, 0.0, 0.0]])
+            data.qvel[NV:NV + 6] = 0.0
+            mujoco.mj_forward(model, data)
+        else:  # where the real one would be (kick.py physical_ball=False)
+            self.virtual_ball = ball[0].numpy().copy()
         self.clip_t = 0
         self.kicking = True
 
@@ -276,7 +281,8 @@ class K1KickPolicy(K1WalkPolicy):
         if not self.kicking:
             return self.actor(history)  # k1_walk.pt itself
         f32 = lambda x: torch.as_tensor(x, dtype=torch.float32)[None]  # noqa: E731
-        kick = self.kick_observation(f32(data.qpos[:3]), f32(data.qpos[3:7]), f32(data.qpos[NQ:NQ + 3]))
+        ball_pos = data.qpos[NQ:NQ + 3] if self.physical_ball else self.virtual_ball
+        kick = self.kick_observation(f32(data.qpos[:3]), f32(data.qpos[3:7]), f32(ball_pos))
         return self.gated_forward(history[None], kick)[0]
 
     def gated_forward(self, walk: torch.Tensor, kick: torch.Tensor) -> torch.Tensor:
@@ -350,11 +356,14 @@ def run_headless(video: str | None, actions_out: str | None) -> int:
 
 
 def run_headless_kick(checkpoint: str, settle: float, video: str | None,
-                      walk_vx: float = 0.0, walk_s: float = 2.0) -> int:
+                      walk_vx: float = 0.0, walk_s: float = 2.0, ball: bool = True) -> int:
     """(Walk at walk_vx for walk_s,) stand or stop for settle seconds, kick,
-    stand, walk: does the kick work outside mjlab?"""
+    stand, walk: does the kick work outside mjlab? ball=False: no ball to
+    touch, the kick sees a virtual one. A fall ends the run; the video keeps
+    1.5 s more of it."""
     model, data = make_sim(ball=True)
     policy = K1KickPolicy(checkpoint)
+    policy.physical_ball = ball
     renderer = cam = frames = None
     if video:
         renderer = mujoco.Renderer(model, 480, 640)
@@ -367,28 +376,39 @@ def run_headless_kick(checkpoint: str, settle: float, video: str | None,
                (policy.clip.num_frames, None, "kick", True),
               (round(2.0 / POLICY_DT), (0.0, 0.0, 0.0), "stand", False),
               (round(3.0 / POLICY_DT), (0.5, 0.0, 0.0), "vx 0.5", False)]
-    step, peak, ball0 = 0, 0.0, None
+    step, peak, ball0, fell = 0, 0.0, None, None
+
+    def record():
+        if renderer is not None and step % 2 == 0:
+            cam.lookat[:] = data.qpos[:3]
+            renderer.update_scene(data, cam)
+            frames.append(renderer.render())
+
     for n, cmd, label, kick in phases:
         if kick:
             print(f"        speed at kick start {np.linalg.norm(data.qvel[:2]):.2f} m/s")
             policy.start_kick(model, data)
-            ball0 = data.qpos[NQ:NQ + 2].copy()
+            ball0 = data.qpos[NQ:NQ + 2].copy() if ball else None
         for _ in range(n):
             if fallen(data):
+                fell = label
                 print(f"FELL at t={step * POLICY_DT:.2f}s during '{label}'")
-                return 1
+                for _ in range(round(1.5 / POLICY_DT)):  # the fall, for the video
+                    pd_step(model, data, policy.step(data, cmd if cmd is not None else (0.0, 0.0, 0.0)))
+                    step += 1
+                    record()
+                break
             pd_step(model, data, policy.step(data, cmd))
             step += 1
             peak = max(peak, float(np.linalg.norm(data.qvel[NV:NV + 2])))
-            if renderer is not None and step % 2 == 0:
-                cam.lookat[:] = data.qpos[:3]
-                renderer.update_scene(data, cam)
-                frames.append(renderer.render())
+            record()
+        if fell is not None:
+            break
         print(f"{label:7s} done at t={step * POLICY_DT:5.2f}s  base z={data.qpos[2]:.3f} m  "
               f"mode={'kick' if policy.kicking else 'walk'}")
         if kick:
             print(f"        ball peak speed so far {peak:.2f} m/s")
-    if ball0 is not None:
+    if ball0 is not None and fell is None:
         travel = data.qpos[NQ:NQ + 2] - ball0
         print(f"ball travelled {np.linalg.norm(travel):.2f} m, peak speed {peak:.2f} m/s")
     if renderer is not None:
@@ -396,7 +416,7 @@ def run_headless_kick(checkpoint: str, settle: float, video: str | None,
         Path(video).parent.mkdir(parents=True, exist_ok=True)
         imageio.mimwrite(video, frames, fps=25)
         print(f"wrote {video}")
-    return 0
+    return 1 if fell is not None else 0
 
 
 def parse_command(line: str):
@@ -483,11 +503,13 @@ def main() -> int:
     p.add_argument("--settle", type=float, default=1.0, help="seconds to stand before a kick")
     p.add_argument("--walk-vx", type=float, default=0.0,
                    help="headless --kick: first walk at this speed for 2 s, then stop --settle s")
+    p.add_argument("--no-ball", action="store_true",
+                   help="headless --kick: no ball to touch; the kick sees a virtual one where it would be")
     args = p.parse_args()
     if args.viewer:
         return run_viewer(args.kick, args.settle)
     if args.kick:
-        return run_headless_kick(args.kick, args.settle, args.video, args.walk_vx)
+        return run_headless_kick(args.kick, args.settle, args.video, args.walk_vx, ball=not args.no_ball)
     return run_headless(args.video, args.save_actions)
 
 
