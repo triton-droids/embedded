@@ -3,8 +3,9 @@ schema_version: 6
 # The id is the immutable identity Antioch sessions use; keep it.
 id: "embedded-humanoid-9087be036abc47d5bd630b2727e4d4d8"
 name: "embedded-humanoid"
-# No Antioch scenarios: training runs as commands (`antioch service exec`).
-scenario_paths: []
+# Training runs as commands (`antioch service exec`); evaluations are
+# scenarios (booster/scenarios, e.g. `antioch scenario run kick_table`).
+scenario_paths: ["booster/scenarios"]
 
 services:
   sim:

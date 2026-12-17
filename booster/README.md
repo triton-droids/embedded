@@ -195,6 +195,20 @@ K1_KICK_CRITIC=<model_299.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mj
     Booster-K1-Kick-Walk --env.scene.num-envs 4096
 ```
 
+The kick success table (rows: walk speed before the kick, 0 / 25% / 50% /
+full; the walk is stopped for `--stop-s` seconds, then the kick; columns:
+no fall, and with `--ball` hit, ball speed, direction error) runs locally or
+as the Antioch scenario `kick_table` (`booster/scenarios/kick_table.py`):
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \
+    --checkpoint booster/policies/k1_kick_v1.pt --out runs/kick_table/kick_v1
+antioch scenario run kick_table --session <session> --set checkpoint=<project path> --set stop_s=1.0
+antioch scenario download <run id> -o runs/kick_table/<name>
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \
+    --render runs/kick_table/<name>/kick_table.json --lang zh --out runs/kick_table/<name>/zh
+```
+
 To measure a checkpoint (one kick per env; `--baseline` for Booster standing
 still), or to drive it by hand in a MuJoCo window (type `0.5` to walk at
 0.5 m/s, `k` to stop and kick, `q` to quit; macOS needs `mjpython` and the
