@@ -291,7 +291,7 @@ class TaskModeCommand(CommandTerm):
         # Paper Eq. 3: the target is D from the ball, along the kick's
         # direction turned by the aim.
         ball_pos = ball.data.data.qpos[env_ids][:, ball.data.indexing.free_joint_q_adr[:3]]
-        angle = self.clip.bearing + self.aim_angle[env_ids]
+        angle = self.clip.bearing_w + self.aim_angle[env_ids]
         direction = torch.stack([torch.cos(angle), torch.sin(angle), torch.zeros_like(angle)], dim=1)
         self.target_w[env_ids] = ball_pos + TARGET_DISTANCE * quat_apply(align, direction)
         self._zero_velocity_command()

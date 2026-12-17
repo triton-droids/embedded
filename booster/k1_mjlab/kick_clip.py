@@ -101,6 +101,9 @@ class KickClip:
         # the clip's heading frame.
         heading = quat_apply_inverse(yaw0, direction)
         self.bearing = float(torch.atan2(heading[1], heading[0]))
+        # The same direction in the clip's world frame (bearing plus the
+        # clip's own starting heading): what align_quat turns into the world.
+        self.bearing_w = float(torch.atan2(direction[1], direction[0]))
 
     def frame(self, t: torch.Tensor) -> torch.Tensor:
         """Clamp frame indices to the clip (the last frame repeats)."""

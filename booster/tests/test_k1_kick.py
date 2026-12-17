@@ -94,6 +94,19 @@ class ClipPlaybackTest(unittest.TestCase):
         self.assertGreater(len(start.unique()), 1)
         self.assertLess(hi, self.task.clip.strike_frame)
 
+    def test_target_is_along_the_kick(self):
+        # Paper Eq. 3: 5 m from the ball, along the kick's direction (the
+        # clip's, laid onto the robot) turned by the aim.
+        ball = self.env.scene["ball"].data.root_link_pos_w
+        to_target = self.task.target_w - ball
+        torch.testing.assert_close(to_target.norm(dim=-1), torch.full((len(ball),), 5.0), rtol=0, atol=1e-4)
+        q = self.task.align_quat  # a pure yaw rotation
+        align_yaw = 2 * torch.atan2(q[:, 3], q[:, 0])
+        expected = align_yaw + self.task.clip.bearing_w + self.task.aim_angle
+        angle = torch.atan2(to_target[:, 1], to_target[:, 0])
+        diff = torch.atan2(torch.sin(angle - expected), torch.cos(angle - expected))
+        self.assertLess(diff.abs().max().item(), 1e-3)
+
     def test_ball_offset_comes_from_the_strike(self):
         clip = self.task.clip
         self.assertEqual(clip.foot, "R")

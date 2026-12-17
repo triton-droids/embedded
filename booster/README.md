@@ -78,7 +78,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 38 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 39 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
