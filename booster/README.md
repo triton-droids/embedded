@@ -88,7 +88,7 @@ the repository root.
 export PYTHONPATH=booster MUJOCO_GL=disable
 ```
 ```bash
-mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 46 checks
+mjlab/.venv/bin/python -m unittest discover -s booster/tests          # 43 checks
 ```
 ```bash
 mjlab/.venv/bin/python -m k1_mjlab.scripts.check_walk                 # does k1_walk.pt walk here?
@@ -117,18 +117,16 @@ fine-tuned policy away from Booster's gait. The posture std was calibrated this
 way: first guesses scored 0.40, std set to about 2× Booster's own joint motion
 scores 0.80.
 
-Two checks test a trained run. Their results are not kept in this README.
+To check a trained critic against the real returns (results are not kept in
+this README):
 
 ```bash
-mjlab/.venv/bin/python -m k1_mjlab.scripts.check_critic --checkpoint <run>/model_499.pt  # critic vs real returns
-```
-```bash
-mjlab/.venv/bin/python -m k1_mjlab.scripts.check_drift --checkpoint <run>/model_999.pt   # fine-tuned walk vs Booster's
+mjlab/.venv/bin/python -m k1_mjlab.scripts.check_critic --checkpoint <run>/model_499.pt
 ```
 
-`Booster-K1-Walk-Finetune` is plain PPO with nothing frozen. It starts from
-`k1_walk.pt` and the trained critic (`policies/k1_walk_critic_v1.pt`), and tests
-whether our reward pulls Booster's gait somewhere else.
+A plain-PPO fine-tune of the whole walk (the drift test, removed on 2026-12-18;
+see git history) showed that our walk reward does not pin Booster's gait. That
+is why the kick trains only its own parameters.
 
 ### Kick, phase 1: gated observations and networks
 
@@ -224,42 +222,16 @@ DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; print(sysconfig
 PYTHONPATH=booster mjlab/.venv/bin/mjpython -m k1_mjlab.scripts.teleop --checkpoint <model.pt>
 ```
 
-## Kick tracking: replaying a retargeted clip
+## Kick clips
 
-The kick clips are made outside this repo, from videos of a person kicking:
-GVHMR (video to human motion) and GMR (human to K1) in `~/UCSD/droid/models`
-(see its README). `./kick.sh all <name> --mirror` writes
+The kick clips in `motions/` are made outside this repo, from videos of a
+person kicking: GVHMR (video to human motion) and GMR (human to K1) in
+`~/UCSD/droid/models` (see its README). `./kick.sh all <name> --mirror` writes
 `models/motions/<name>.pt` and its left/right mirror. Copy both into
-`booster/motions/`.
-
-`Booster-K1-Kick-Track` is mjlab's motion-tracking task (BeyondMimic) on the
-K1. The policy learns to replay one clip with Booster's gains and Booster's
-20-joint action. The task answers whether the K1 can physically do a clip at
-all, before that clip is used in the gated kick. Details:
-`k1_mjlab/track_cfg.py`. Reading a `.pt` clip: `k1_mjlab/motion.py`.
+`booster/motions/`. `k1_mjlab/kick_clip.py` describes the format and loads a
+clip. `DEFAULT_KICK_CLIP` in `k1_mjlab/kick.py` picks the clip the kick tasks
+use.
 
 ```bash
-mjlab/.venv/bin/python -m unittest booster/tests/test_k1_track.py      # clip format, poses vs the K1 model, env
-```
-```bash
-mjlab/.venv/bin/python -m k1_mjlab.scripts.train Booster-K1-Kick-Track \
-    --env.scene.num-envs 32 --agent.max-iterations 4 --gpu-ids None   # CPU smoke run, ~10 s
-```
-
-To pick a clip, add `--env.commands.motion.motion-file booster/motions/<name>.pt`
-(default: `kick_R_p000_t01.pt`). The full run uses `--env.scene.num-envs 4096`
-on a GPU (Antioch), for 5000 iterations by default. Each checkpoint also
-writes an ONNX file. It takes `obs` and `time_step`, returns the actions and
-the reference frame, and carries Booster's action contract as metadata.
-
-The run is good when:
-- `Mean episode length` reaches the episode cap (500 steps);
-- the `Episode_Termination` terms other than `time_out` fall to near 0;
-- the `error_body_pos` metric levels off at a few centimetres.
-
-To watch a trained policy:
-
-```bash
-mjlab/.venv/bin/python -m k1_mjlab.scripts.play Booster-K1-Kick-Track \
-    --checkpoint-file <run>/model_4999.pt --motion-file booster/motions/kick_R_p000_t01.pt
+mjlab/.venv/bin/python -m unittest booster/tests/test_k1_clips.py   # format, poses vs the K1 model
 ```

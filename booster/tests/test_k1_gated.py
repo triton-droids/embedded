@@ -40,7 +40,7 @@ from k1_mjlab.ball import (
 )
 from k1_mjlab.critic_only import load_booster_actor
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
-from k1_mjlab.finetune import load_critic
+from k1_mjlab.critic_only import load_critic
 from k1_mjlab.gated import GatedMLPModel
 from k1_mjlab.gating import KICK, gate
 from k1_mjlab.kick import (

@@ -86,9 +86,7 @@ from k1_mjlab.ball import (
     kick_ball_position,
     place_ball,
 )
-from k1_mjlab.kick_clip import KickClip
-from k1_mjlab.motion import MOTION_DIR
-from k1_mjlab.track_cfg import TRACKED_BODIES
+from k1_mjlab.kick_clip import MOTION_DIR, TRACKED_BODIES, KickClip
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv

@@ -44,7 +44,7 @@ from k1_mjlab.env_cfg import (
     WZ_RANGE,
     make_k1_kick_env_cfg,
 )
-from k1_mjlab.finetune import CRITIC_CHECKPOINT
+from k1_mjlab.critic_only import CRITIC_CHECKPOINT
 from k1_mjlab.gated import GatedMLPModel, load_plain_into
 from k1_mjlab.kick_curriculum import (
     REPLAY,

@@ -18,10 +18,15 @@ each update is a pure value-function regression.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import torch
 from k1_contract import CHECKPOINT
 from rsl_rl.algorithms import PPO
 from rsl_rl.utils.utils import resolve_optimizer
+
+# critic_v1: the walk critic this class trained (policies/UPSTREAM.txt).
+CRITIC_CHECKPOINT = Path(__file__).resolve().parent.parent / "policies" / "k1_walk_critic_v1.pt"
 
 
 def load_booster_actor(actor: torch.nn.Module, checkpoint=CHECKPOINT) -> None:
@@ -41,6 +46,14 @@ def load_booster_actor(actor: torch.nn.Module, checkpoint=CHECKPOINT) -> None:
     # Raises if any layer shape differs. A gated actor gets Booster's first
     # layer in its walk part; its kick part stays 0 (see gated.py).
     load_plain_into(actor, {"mlp." + k: v for k, v in booster.state_dict().items()})
+
+
+def load_critic(critic: torch.nn.Module, checkpoint=CRITIC_CHECKPOINT) -> None:
+    """Copy a saved critic, observation normalizer included, into ``critic``."""
+    from k1_mjlab.gated import load_plain_into
+
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)["critic_state_dict"]
+    load_plain_into(critic, state)  # strict; a gated critic's kick part stays 0
 
 
 class CriticOnlyPPO(PPO):

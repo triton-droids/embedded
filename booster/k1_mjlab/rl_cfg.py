@@ -55,26 +55,6 @@ def make_k1_critic_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     )
 
 
-def make_k1_walk_finetune_rl_cfg() -> RslRlOnPolicyRunnerCfg:
-    """Drift test: plain PPO on the walk, nothing frozen (see finetune.py).
-
-    Same networks as the critic run, so Booster's actor and critic_v1 load
-    into them. The settings are the ones a kick fine-tune would use: rsl_rl's
-    adaptive learning rate, which grows while each update changes the policy
-    little (KL below desired_kl) and shrinks when it changes too much. The
-    action std may now change too; entropy_coef 0 adds no push to widen it.
-    """
-    cfg = make_k1_critic_rl_cfg()
-    cfg.algorithm.class_name = "k1_mjlab.finetune:WarmStartPPO"
-    cfg.algorithm.learning_rate = 1.0e-4  # starting value; adaptive from there
-    cfg.algorithm.schedule = "adaptive"
-    cfg.algorithm.desired_kl = 0.01
-    cfg.experiment_name = "k1_walk_finetune"
-    cfg.max_iterations = 1000
-    cfg.save_interval = 100
-    return cfg
-
-
 KICK_OBS_GROUPS = {
     # Order matters: walk group, then "*_kick" groups, then "mode" (gated.py).
     "actor": ("actor", "actor_kick", "mode"),
@@ -112,7 +92,8 @@ def make_k1_kick_train_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     """Step 2: train the kick parameters with the warmed critic
     (kick_train.KickPPO).
 
-    Adaptive learning rate as in the drift test. The action std starts at
+    rsl_rl's adaptive learning rate: it grows while each update changes the
+    policy little (KL below desired_kl) and shrinks when it changes too much. The action std starts at
     Booster's 0.1 and may grow; entropy_coef is BeyondMimic's 0.005, a small
     push to explore, since the kick has to move far from standing still.
     """

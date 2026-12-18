@@ -1,8 +1,18 @@
 """One retargeted kick clip, ready for the gated env (kick.py).
 
-A clip (.pt from ~/UCSD/droid/models, see motion.py for the format) holds the
-K1's joints and bodies per frame, at 50 fps, in the clip's own world frame. It
-has no ball: the retargeting only saw a person's body. So the clip itself
+Clips are made outside this repo from videos of a person kicking (GVHMR, then
+GMR to the K1, in ~/UCSD/droid/models: ``./kick.sh all <name> --mirror``) and
+copied into booster/motions/. A clip is a dict saved with torch.save:
+
+  joint_pos, joint_vel             (T, 22)       k1_contract.JOINTS order
+  body_pos_w, body_quat_w          (T, 25, 3/4)  world frame, quaternion wxyz
+  body_lin_vel_w, body_ang_vel_w   (T, 25, 3)
+  fps                              50, the policy rate
+  joint_names, body_names          the order of the columns above
+  meta                             source, trim, foot, quality report
+
+It holds the K1's joints and bodies per frame, in the clip's own world frame.
+It has no ball: the retargeting only saw a person's body. So the clip itself
 tells us where the ball must be: in front of the striking foot at the frame
 where that foot moves fastest (the strike). ``ball_offset_b`` is that point
 relative to the clip's first root pose, in its heading frame (yaw only); the
@@ -19,7 +29,28 @@ from pathlib import Path
 import torch
 from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse, yaw_quat
 
+from k1_contract import HERE, JOINTS, POLICY_DT
+
 from k1_mjlab.ball import BALL_RADIUS
+
+MOTION_DIR = HERE / "motions"
+# Bodies whose pose and velocity the kick tracks (rewards, critic). The first
+# must be the root: a kick's reference is laid onto the robot from it.
+TRACKED_BODIES = (
+    "trunk",
+    "left_hip_roll_link",
+    "left_knee_pitch_link",
+    "left_ankle_roll_link",
+    "right_hip_roll_link",
+    "right_knee_pitch_link",
+    "right_ankle_roll_link",
+    "left_shoulder_roll_link",
+    "left_elbow_pitch_link",
+    "left_elbow_yaw_link",
+    "right_shoulder_roll_link",
+    "right_elbow_pitch_link",
+    "right_elbow_yaw_link",
+)
 
 STRIKE_FOOT_BODY = {"R": "right_ankle_roll_link", "L": "left_ankle_roll_link"}
 STRIKE_LEG_JOINTS = {
@@ -35,6 +66,24 @@ STRIKE_LEG_BODIES = {
 ANKLE_TO_TOE = 0.116
 
 
+def load_clip(path: str | Path) -> dict:
+    """The raw clip dict, checked: 50 fps, joints in k1_contract.JOINTS order,
+    every array with the same number of frames."""
+    # weights_only: the file holds tensors, numbers, strings and lists only.
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    name = Path(path).name
+    fps = round(1 / POLICY_DT)
+    if data["fps"] != fps:
+        raise ValueError(f"{name}: {data['fps']} fps, the policy runs at {fps}; re-run make_pt.py")
+    if list(data["joint_names"]) != JOINTS:
+        raise ValueError(f"{name}: joint order is not k1_contract.JOINTS")
+    frames = data["joint_pos"].shape[0]
+    for k in ("joint_vel", "body_pos_w", "body_quat_w", "body_lin_vel_w", "body_ang_vel_w"):
+        if data[k].shape[0] != frames:
+            raise ValueError(f"{name}: {k} has {data[k].shape[0]} frames, joint_pos {frames}")
+    return data
+
+
 class KickClip:
     def __init__(
         self,
@@ -44,9 +93,7 @@ class KickClip:
         tracked_bodies: tuple[str, ...],
         device: str,
     ):
-        data = torch.load(path, map_location="cpu", weights_only=False)
-        if data["fps"] != 50:
-            raise ValueError(f"{path}: {data['fps']} fps, the policy runs at 50")
+        data = load_clip(path)
         joints = [data["joint_names"].index(n) for n in joint_names]
         bodies = [data["body_names"].index(n) for n in tracked_bodies]
         self.path = Path(path)

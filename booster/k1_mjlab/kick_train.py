@@ -44,8 +44,7 @@ import torch
 from rsl_rl.algorithms import PPO
 from rsl_rl.utils.utils import resolve_optimizer
 
-from k1_mjlab.critic_only import CriticOnlyPPO, load_booster_actor
-from k1_mjlab.finetune import load_critic
+from k1_mjlab.critic_only import CriticOnlyPPO, load_booster_actor, load_critic
 
 POLICIES = Path(__file__).resolve().parent.parent / "policies"
 KICK_CRITIC_CHECKPOINT = POLICIES / "k1_kick_critic_warm.pt"

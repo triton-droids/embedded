@@ -193,8 +193,7 @@ class K1KickPolicy(K1WalkPolicy):
 
     def __init__(self, checkpoint: str, walk_checkpoint: Path = CHECKPOINT) -> None:
         from k1_mjlab.kick import DEFAULT_KICK_CLIP, FUTURE_FRAMES
-        from k1_mjlab.kick_clip import KickClip
-        from k1_mjlab.track_cfg import TRACKED_BODIES
+        from k1_mjlab.kick_clip import TRACKED_BODIES, KickClip
 
         super().__init__(walk_checkpoint)
         state = torch.load(checkpoint, map_location="cpu", weights_only=False)["actor_state_dict"]
