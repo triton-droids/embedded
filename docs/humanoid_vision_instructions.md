@@ -30,15 +30,11 @@ perception/humanoid_vision/
 ├── algorithm/
 │   ├── include/humanoid_vision/
 │   │   ├── types.hpp
-│   │   ├── depth_sampler.hpp
-│   │   ├── deprojection.hpp
 │   │   ├── detection_postprocess.hpp
 │   │   ├── target_3d_estimator.hpp
 │   │   ├── target_filter.hpp
 │   │   └── target_tracker.hpp
 │   ├── src/
-│   │   ├── depth_sampler.cpp
-│   │   ├── deprojection.cpp
 │   │   ├── detection_postprocess.cpp
 │   │   ├── target_3d_estimator.cpp
 │   │   ├── target_filter.cpp
@@ -54,7 +50,6 @@ perception/humanoid_vision/
 └── package.xml
 ```
 
-`depth_sampler` and `deprojection` are currently placeholders.
 `target_tracker` (single-target association) and `target_filter`
 (alpha-beta smoothing) implement the detector's frame-to-frame lock-on. The implemented detection and 3D-estimation code is in
 `detection_postprocess` and `target_3d_estimator`.

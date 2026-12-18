@@ -6,16 +6,16 @@ external SDK dependencies. Keeps Torque OFF throughout calibration.
 
 Usage:
   # Scan bus for responding STS3215 IDs (read-only):
-  python3 hardware/bench/calibrate_sts3215.py --scan
+  python3 scripts/sts3215_bench/calibrate_sts3215.py --scan
 
   # Read-only status & EEPROM check (default motors: yaw:1,pitch:2):
-  python3 hardware/bench/calibrate_sts3215.py --check
+  python3 scripts/sts3215_bench/calibrate_sts3215.py --check
 
   # Interactive calibration (Enter to set zero -> sweep -> Enter to save limits):
-  python3 hardware/bench/calibrate_sts3215.py --motors yaw:1,pitch:2
+  python3 scripts/sts3215_bench/calibrate_sts3215.py --motors yaw:1,pitch:2
 
   # Specify port / baud / inward limit margin (ticks):
-  python3 hardware/bench/calibrate_sts3215.py --port /dev/ttyACM0 --baud 1000000 --motors yaw:1,pitch:2 --margin 20
+  python3 scripts/sts3215_bench/calibrate_sts3215.py --port /dev/ttyACM0 --baud 1000000 --motors yaw:1,pitch:2 --margin 20
 """
 
 from __future__ import annotations

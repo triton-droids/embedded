@@ -513,10 +513,9 @@ appropriate workspace. Processes on different hosts must share the intended
 | Read-only monitoring | `ros2 launch humanoid_safety safety.launch.py mode:=monitor` | Starts HTTP telemetry and the JointState relay/display. Does not start the supervisor. |
 | Safety supervisor | `ros2 launch humanoid_safety safety.launch.py mode:=supervisor` | Starts the IMU checks, latched estop, diagnostics, and reset service. |
 | Self-collision monitor | `ros2 launch humanoid_safety self_collision.launch.py` | Starts the advisory geometry checker; requires its configured backend. |
-| Head tracking | `ros2 launch launch/head_tracking.launch.py` | Starts camera, detector, tracker, and native serial Agent. Depth defaults off; `enable_depth:=true` enables optional 3D output. |
+| Head tracking | `ros2 launch humanoid_vision head_tracking.launch.py` | Starts camera, detector, tracker, and native serial Agent. Depth defaults off; `enable_depth:=true` enables optional 3D output. |
 | Leg display | `ros2 launch launch/display.launch.py use_joint_state_gui:=false` | Displays the selected joint-state stream without publishing manual joint states. |
 | MuJoCo simulation | `ros2 launch humanoid_sim sim.launch.py` | Defaults to MuJoCo, IMUs, ONNX policy, C++ forwarding, Web and safety; RViz and the joint-state relay are off. Gantry-held start, motors disabled; `auto_start:=true` enables and releases only on fresh backend control. Connected policy always routes through C++. See [its README](../../simulation/humanoid_sim/README.md). |
-| Unified system | `ros2 launch hardware/launch/system.launch.py` | Starts real CAN, C++ scheduler, safety, head tracking, leg state publisher, and RViz. Policy, legacy adapters, Web monitoring, and MoveIt are not started. |
 
 The shipped motor registry has `hardware_verified: false`; real CAN startup is
 intentionally blocked before opening a bus. Keep this guard until motor identity,

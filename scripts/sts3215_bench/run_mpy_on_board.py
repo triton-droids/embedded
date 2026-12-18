@@ -7,13 +7,13 @@ as prompted.
 
 Usage:
   # Scan STS3215 IDs via RP2040 UART1 (TX=GP20, RX=GP21):
-  python3 ~/Github/Humanoid_ros2_simulation/hardware/bench/run_mpy_on_board.py --scan
+  python3 ~/Github/Humanoid_ros2_simulation/scripts/sts3215_bench/run_mpy_on_board.py --scan
 
   # Interactive zero + limit calibration:
-  python3 ~/Github/Humanoid_ros2_simulation/hardware/bench/run_mpy_on_board.py --motors yaw:1,pitch:2
+  python3 ~/Github/Humanoid_ros2_simulation/scripts/sts3215_bench/run_mpy_on_board.py --motors yaw:1,pitch:2
 
   # Read-only check after power cycle:
-  python3 ~/Github/Humanoid_ros2_simulation/hardware/bench/run_mpy_on_board.py --check --motors yaw:1,pitch:2
+  python3 ~/Github/Humanoid_ros2_simulation/scripts/sts3215_bench/run_mpy_on_board.py --check --motors yaw:1,pitch:2
 """
 
 from __future__ import annotations

@@ -67,8 +67,6 @@ find_package(realsense2 QUIET)
 # Shared library keeps inference and projection reusable outside the detector node.
 add_library(${PROJECT_NAME}_algorithm SHARED
   algorithm/src/tensorrt_inference.cpp
-  algorithm/src/depth_sampler.cpp
-  algorithm/src/deprojection.cpp
   algorithm/src/detection_postprocess.cpp
   algorithm/src/target_3d_estimator.cpp
   algorithm/src/target_filter.cpp
