@@ -166,6 +166,12 @@ K1_KICK_CRITIC=<model_499.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mj
     Booster-K1-Kick --env.scene.num-envs 4096
 ```
 
+The clip is `motions/kick_R_p000_t01.pt`; `K1_KICK_CLIP=<name in motions/>`
+picks another for training and for every tool that evaluates a kick, e.g.
+`K1_KICK_CLIP=kick_R_p000_t01_swing15` (the same kick, its swing 1.5x
+faster, made with the retargeting repo's `make_pt.py --swing`). Evaluate a
+policy with the clip it was trained on.
+
 ### Kick, from walking: walk, stop, kick
 
 Each episode walks 1-4 s at one velocity command (vx, vy, wz), stops

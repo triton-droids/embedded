@@ -64,7 +64,9 @@ asked to walk while it kicks.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import torch
@@ -91,7 +93,12 @@ from k1_mjlab.kick_clip import MOTION_DIR, TRACKED_BODIES, KickClip
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
 
-DEFAULT_KICK_CLIP = MOTION_DIR / "kick_R_p000_t01.pt"
+# The kick clip: a name in booster/motions or a path. $K1_KICK_CLIP picks
+# another one for every user of this default (training, check_kick,
+# kick_table, k1_walk.py --kick), e.g. K1_KICK_CLIP=kick_R_p000_t01_swing15
+# (the swing played 1.5x faster, research notes 14.1).
+_clip = os.environ.get("K1_KICK_CLIP", "kick_R_p000_t01")
+DEFAULT_KICK_CLIP = Path(_clip) if _clip.endswith(".pt") else MOTION_DIR / f"{_clip}.pt"
 AIM_REF = math.radians(45.0)  # aim angle that maps to 1.0, as in the paper
 FUTURE_FRAMES = (0, 5, 10, 15)  # policy steps ahead (50 Hz): 0, 0.1, 0.2, 0.3 s
 TARGET_DISTANCE = 5.0  # m, the paper's D (Eq. 3)
