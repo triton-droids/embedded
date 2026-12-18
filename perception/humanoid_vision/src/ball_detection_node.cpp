@@ -28,6 +28,7 @@
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <vision_msgs/msg/detection2_d.hpp>
+#include <vision_msgs/msg/detection2_d_array.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -78,6 +79,7 @@ public:
         "/models/yolov8n-face-lindevs-opencv45.onnx"));
 
     show_image_ = declare_parameter<bool>("show_image", false);
+    rotate_180_ = declare_parameter<bool>("rotate_180", false);
 
     YoloDetector::Config config;
     config.input_width = declare_parameter<int>("input_width", 640);
@@ -139,6 +141,8 @@ public:
         "/vision/target_track", rclcpp::SensorDataQoS().keep_last(2));
     velocity_publisher_ = create_publisher<geometry_msgs::msg::Vector3Stamped>(
         "/vision/target_velocity", rclcpp::SensorDataQoS().keep_last(2));
+    scene_publisher_ = create_publisher<vision_msgs::msg::Detection2DArray>(
+        "/vision/scene_objects", rclcpp::SensorDataQoS().keep_last(2));
 
     // Report throughput independently of target visibility; no detection is not
     // the same failure as no incoming camera frames.
@@ -161,9 +165,9 @@ public:
       }
     });
     RCLCPP_INFO(get_logger(), "Ball-position test node started; backend: %s; color topic: %s; "
-                "target class: %d (-1 = any); frame-to-frame tracking: %s",
+                "target class: %d (-1 = any); frame-to-frame tracking: %s; rotate_180: %s",
                 use_cuda ? "TensorRT CUDA FP16" : "OpenCV CPU", color_topic.c_str(),
-                target_class_id_, tracker_ ? "on" : "off");
+                target_class_id_, tracker_ ? "on" : "off", rotate_180_ ? "on" : "off");
   }
 
   /** @brief Release the optional OpenCV GUI window when the node exits. */
@@ -182,7 +186,45 @@ private:
   void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr message) {
     last_image_time_ = now();
     const auto started = std::chrono::steady_clock::now();
-    std::vector<Detection2D> detections = detector_->detect(message);
+    std::vector<Detection2D> detections;
+    if (rotate_180_) {
+      // Rotate upside-down camera images right-side-up for upright-trained models,
+      // then map boxes back to raw sensor pixels so depth/CameraInfo/overlay match.
+      const auto image_cv =
+          cv_bridge::toCvShare(message, sensor_msgs::image_encodings::BGR8);
+      cv::Mat rotated;
+      cv::rotate(image_cv->image, rotated, cv::ROTATE_180);
+      detections = detector_->detect(rotated);
+      const float img_w = static_cast<float>(image_cv->image.cols);
+      const float img_h = static_cast<float>(image_cv->image.rows);
+      for (auto &d : detections) {
+        d.box.x = img_w - (d.box.x + d.box.width);
+        d.box.y = img_h - (d.box.y + d.box.height);
+      }
+    } else {
+      detections = detector_->detect(message);
+    }
+    // Publish scene context objects (class 1 goalpost, class 2 robot) at zero extra GPU cost.
+    if (scene_publisher_->get_subscription_count() > 0) {
+      vision_msgs::msg::Detection2DArray scene_msg;
+      scene_msg.header = message->header;
+      for (const auto &d : detections) {
+        if (d.class_id == 1 || d.class_id == 2) {
+          vision_msgs::msg::Detection2D item;
+          item.header = message->header;
+          item.bbox.center.position.x = d.box.x + d.box.width * 0.5F;
+          item.bbox.center.position.y = d.box.y + d.box.height * 0.5F;
+          item.bbox.size_x = d.box.width;
+          item.bbox.size_y = d.box.height;
+          vision_msgs::msg::ObjectHypothesisWithPose hyp;
+          hyp.hypothesis.class_id = std::to_string(d.class_id);
+          hyp.hypothesis.score = d.confidence;
+          item.results.push_back(hyp);
+          scene_msg.detections.push_back(item);
+        }
+      }
+      scene_publisher_->publish(scene_msg);
+    }
     if (target_class_id_ >= 0) {
       // Other classes (goalposts, robots, field marks) must never become the target.
       detections.erase(
@@ -343,6 +385,7 @@ private:
   rclcpp::Time last_image_time_{0, 0, RCL_ROS_TIME};
   rclcpp::TimerBase::SharedPtr image_watchdog_;
   bool show_image_ = false;
+  bool rotate_180_ = false;
   std::unique_ptr<YoloDetector> detector_;
   sensor_msgs::msg::Image::ConstSharedPtr latest_depth_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr latest_camera_info_;
@@ -357,6 +400,7 @@ private:
       center_publisher_;
   rclcpp::Publisher<vision_msgs::msg::Detection2D>::SharedPtr track_publisher_;
   rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr velocity_publisher_;
+  rclcpp::Publisher<vision_msgs::msg::Detection2DArray>::SharedPtr scene_publisher_;
 };
 
 } // namespace humanoid_vision

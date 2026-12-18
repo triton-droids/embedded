@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>STS3215 云台控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">◈</span>
+      <div><h1>STS3215 云台控制台</h1><small>2-DOF PAN–TILT CONTROL</small></div>
+    </div>
+    <div class="status-strip">
+      <span id="connectionBadge" class="badge offline">已断开</span>
+      <span class="metric">端口 <b id="serialPort">—</b></span>
+      <span class="metric">总线 <b id="busVoltage">— V</b></span>
+      <span class="metric">更新 <b id="stateAge">—</b></span>
+      <span id="trackBadge" class="badge track-off">追球: 关闭</span>
+      <span id="causalBadge" class="badge track-off">因果: 自由</span>
+    </div>
+    <div class="top-actions">
+      <button id="trackToggle" class="button">自动追球: 关</button>
+      <button id="centerAll" class="button primary">一键回中位</button>
+      <button id="torqueAll" class="button">全部使能</button>
+      <button id="estop" class="button danger">急停卸力 <kbd>Space</kbd></button>
+    </div>
+  </header>
+
+  <div id="estopBanner" class="estop-banner" hidden>
+    <strong>急停已锁定：电机已卸力，运动命令被拒绝</strong>
+    <button id="releaseEstop" class="button danger-outline">解除急停</button>
+  </div>
+
+  <main class="dashboard">
+    <section class="panel overview">
+      <div class="panel-head">
+        <div><h2>姿态总览</h2><p>实线为编码器实测，虚线为目标位置</p></div>
+        <div class="speed-control">
+          <label for="speedSlider">全局速度</label>
+          <input id="speedSlider" type="range" min="30" max="650" value="300">
+          <output id="speedValue">300 tick/s · 26.4 deg/s · 0.46 rad/s</output>
+        </div>
+      </div>
+      <div class="orientation-grid">
+        <figure class="dial-wrap">
+          <svg id="yawDial" class="dial" viewBox="0 0 260 205" role="img" aria-label="Yaw 俯视姿态">
+            <path class="dial-base" d="M67.8 187.2 A88 88 0 1 1 192.2 187.2"/>
+            <path class="allowed-sector" data-part="sector"/>
+            <line class="zero-line" x1="130" y1="125" x2="130" y2="33"/>
+            <line class="needle target" data-part="target" x1="130" y1="125" x2="130" y2="45"/>
+            <line class="needle actual" data-part="actual" x1="130" y1="125" x2="130" y2="40"/>
+            <circle class="hub" cx="130" cy="125" r="7"/>
+            <text class="dial-title" x="14" y="22">YAW · TOP VIEW</text>
+            <text class="dial-value" data-part="value" x="130" y="196">—°</text>
+            <text class="zero-label" x="136" y="38">0°</text>
+          </svg>
+          <figcaption>偏航 / 左转小 · 右转大</figcaption>
+        </figure>
+        <figure class="dial-wrap">
+          <svg id="pitchDial" class="dial" viewBox="0 0 260 205" role="img" aria-label="Pitch 侧视姿态">
+            <path class="dial-base" d="M67.8 187.2 A88 88 0 1 1 192.2 187.2"/>
+            <path class="allowed-sector" data-part="sector"/>
+            <line class="zero-line" x1="130" y1="125" x2="130" y2="33"/>
+            <line class="needle target" data-part="target" x1="130" y1="125" x2="130" y2="45"/>
+            <line class="needle actual" data-part="actual" x1="130" y1="125" x2="130" y2="40"/>
+            <circle class="hub" cx="130" cy="125" r="7"/>
+            <text class="dial-title" x="14" y="22">PITCH · SIDE VIEW</text>
+            <text class="dial-value" data-part="value" x="130" y="196">—°</text>
+            <text class="zero-label" x="136" y="38">0°</text>
+          </svg>
+          <figcaption>俯仰 / 左减 · 右增</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="motors-section">
+      <div class="section-heading"><h2>电机通道</h2><span>拖动左侧始终减小控制值 · 原始指令严格钳位</span></div>
+      <div id="motorCards" class="motor-grid">
+        <div class="empty-state">正在读取电机状态…</div>
+      </div>
+    </section>
+
+    <section class="panel log-panel">
+      <div class="panel-head compact"><div><h2>事件日志</h2><p>连接、限位与安全事件</p></div><button id="clearLog" class="button ghost">清空</button></div>
+      <ol id="eventLog" class="event-log" aria-live="polite"></ol>
+    </section>
+  </main>
+
+  <div id="toastStack" class="toast-stack" aria-live="assertive"></div>
+  <template id="motorTemplate">
+    <article class="motor-card">
+      <div class="motor-head"><div><h3></h3><span class="motor-id"></span></div><span class="online-badge"></span></div>
+      <div class="toggle-row">
+        <label class="switch-label"><input data-action="torque" type="checkbox"><span class="switch"></span>使能</label>
+        <label class="switch-label"><input data-action="invert" type="checkbox"><span class="switch"></span>反转方向</label>
+        <span class="moving-state">静止</span>
+      </div>
+      <div class="telemetry"></div>
+      <div class="range-labels"><span data-part="leftLabel"></span><span>2048 (0°)</span><span data-part="rightLabel"></span></div>
+      <div class="range-shell"><div class="center-mark"></div><div class="actual-marker"></div><input data-action="move" type="range"></div>
+      <div class="range-readout"><b data-part="command"></b><span data-part="limits"></span></div>
+      <div class="step-buttons"></div>
+      <div class="exact-row"><label>精确 tick <input data-action="exact" type="number" step="1"></label><button data-action="apply" class="button small primary">应用</button></div>
+      <details class="limits-box"><summary>软限位调节</summary><div class="limit-inputs"><label>soft_min<input data-action="softMin" type="number"></label><label>soft_max<input data-action="softMax" type="number"></label><button data-action="saveLimits" class="button small">保存限位</button></div><div class="quick-limits"><button data-action="setMin" class="button small ghost">当前位置设为左/小限位</button><button data-action="setMax" class="button small ghost">当前位置设为右/大限位</button><button data-action="restore" class="button small ghost">恢复 EEPROM 限位</button></div></details>
+    </article>
+  </template>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
