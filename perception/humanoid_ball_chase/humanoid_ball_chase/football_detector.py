@@ -291,7 +291,7 @@ class FootballDetector:
         for idx in np.asarray(selected).reshape(-1):
             x,y,bw,bh=boxes[int(idx)]
             cu,cv=x+bw/2,y+bh/2
-            point=point_from_box(cu,cv,bw,bh,depth_m,mat, getattr(self, "ball_radius_m", 0.0))
+            point=point_from_box(cu,cv,bw,bh,depth_m,mat)
             if point is None:continue
             partial,_,_=box_truncation_info(cu,cv,bw,bh,w,h)
             self.last_confidence=float(conf[idx])
@@ -332,18 +332,13 @@ def box_truncation_info(u, v, bw, bh, width, height, margin_px=4.0, aspect_tol=0
     return is_partial, float(u_ray), float(v_ray)
 
 
-def point_from_box(u, v, bw, bh, depth_m, k, ball_radius_m=0.0):
+def point_from_box(u, v, bw, bh, depth_m, k):
     """(u, v, x, y, z) in camera optical axes from a box center and the aligned depth.
 
-    A positive ball_radius_m instead requests a fitted sphere CENTER and may
-    reject partial surfaces without enough support. Otherwise use the surface:
-    median of valid depth (0.1-10 m) in a window of 20 % of the smaller box side
-    around the center; None if the center is outside the image, fewer than five
-    depth samples are valid, or the intrinsics are invalid.
+    Uses the median of valid depth (0.1-10 m) in a window of 20 % of the smaller
+    box side around the center; None if the center is outside the image, fewer
+    than five depth samples are valid, or the intrinsics are invalid.
     """
-    if ball_radius_m > 0:
-        from .ball_surface import point_from_sphere
-        return point_from_sphere(u, v, bw, bh, depth_m, k, ball_radius_m)
     h, w = depth_m.shape
     if not (0 <= u < w and 0 <= v < h):
         return None

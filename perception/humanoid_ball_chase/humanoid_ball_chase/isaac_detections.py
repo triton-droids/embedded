@@ -98,7 +98,7 @@ class IsaacDetectionSource:
         k = np.asarray(k).reshape(3, 3)
         points = []
         for score, (u, v, bw, bh) in candidates:
-            point = point_from_box(u, v, bw, bh, depth_m, k, getattr(self, "ball_radius_m", 0.0))
+            point = point_from_box(u, v, bw, bh, depth_m, k)
             if point is not None:
                 partial, _, _ = box_truncation_info(u, v, bw, bh, w, h)
                 points.append((score, point, bool(partial)))

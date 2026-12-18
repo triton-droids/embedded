@@ -547,13 +547,9 @@ and forbid a new kick request; they do not cancel an already executing kick.
 Inspect `world_model.final_ball` for close confirmation and image age. Normal TF
 and vision validity checks still apply. No simulator ball truth is used for control.
 
-With `shoot:=true`, YOLO detections use a known-radius fit to the visible depth
-surface to estimate the ball center, instead of adding one radius to the median
-box-center depth. The fit uses at most 600 points and 1024 deterministic hypotheses;
-insufficient surface support is rejected. The center is not shifted by a radius a
-second time. The configured `ball_radius` must match the ball; this is a simulation
-assumption, not validation on a physical depth camera. Confidence <0.5 still cannot
-refresh the saved kicking target. Other chase modes keep their original depth path.
+With `shoot:=true`, detections use the median box-center depth shifted by one
+`ball_radius` along the camera ray (via `world_model.ball_center`). Confidence
+<0.5 still cannot refresh the saved kicking target.
 
 Alignment targets 0.055 rad before approach. A kick request is refused if the
 remaining heading error exceeds 0.18 rad (~10 degrees); it holds and reports that

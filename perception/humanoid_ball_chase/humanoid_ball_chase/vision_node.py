@@ -220,10 +220,6 @@ class BallChaseVision(Node):
         elif detector != 'orange_test':
             raise ValueError('detector must be football_yolo, isaac or orange_test')
 
-        if self._detector is not None:
-            self._detector.ball_radius_m = self.ball_radius if self.shoot_enabled else 0.0
-            self._detector.returns_ball_center = self._detector.ball_radius_m > 0
-
         self.base_frame = str(self.get_parameter("base_frame").value).strip()
         self.stop_distance = float(self.get_parameter("stop_distance").value)
         self.max_speed = float(self.get_parameter("max_speed").value)
@@ -386,8 +382,7 @@ class BallChaseVision(Node):
                 if self.world_model and miss.perception_ok:
                     self._world_miss(stamp_sec, frame_id, color_msg.header.stamp, k)
                 raise
-            if not getattr(self._detector, 'returns_ball_center', False):
-                x, y, z = (float(c) for c in world_model.ball_center((x, y, z), self.ball_radius))
+            x, y, z = (float(c) for c in world_model.ball_center((x, y, z), self.ball_radius))
             self._check_timing(stamp_sec, receipt)
 
             self._publish_vision(color_msg, u, v, x, y, z)

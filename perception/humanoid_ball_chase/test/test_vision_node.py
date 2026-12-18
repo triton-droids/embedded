@@ -212,19 +212,6 @@ def test_world_model_status_and_missing_odom_tf(wm_node):
     assert 'world_model' not in status  # added by the timer only
 
 
-def test_fitted_ball_center_is_not_shifted_by_radius_a_second_time(node):
-    class CenterDetector:
-        returns_ball_center = True
-        last_confidence = .9
-        def detect(self, rgb, depth, k):
-            return 80., 60., 0., 0., 2.
-    node._detector = CenterDetector()
-    color,depth,info = frame(node)
-    node._process_frame(color,depth,info)
-    assert node._valid
-    assert node._target.optical == (0.,0.,2.)
-
-
 def test_shooting_plan_uses_gravity_aligned_frame(node):
     from humanoid_ball_chase.kick import KickDecision
     node.shoot_enabled = node.kick_enabled = True
