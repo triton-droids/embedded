@@ -2,6 +2,7 @@ import math
 import numpy as np
 
 from humanoid_localization.ball_ekf import (
+    BallCandidate,
     BallEKF3D,
     DEFAULT_T_CAM_OPT,
     build_zigzag_scan_waypoints,
@@ -161,3 +162,65 @@ def test_ekf_fast_reacquire_after_occlusion_kick_reverse():
     ok = ekf.update(t_s=1.2, u=u2, v=v2, box_w_px=80, box_h_px=80, fx=fx, fy=fy, cx0=320, cy0=240, t_world_opt=t_w_opt, depth_m=z2)
     assert ok
     np.testing.assert_allclose(ekf.x[:3], p_kicked, atol=0.05)
+
+
+def test_single_stage_3d_association_confirm_and_distractor_rejection():
+    fk = _make_upside_down_fk()
+    ekf = BallEKF3D()
+    fx = fy = 605.0
+    p_true = np.array([1.8, 0.15, -0.35], dtype=float)
+    p_fake = np.array([1.8, -0.65, -0.35], dtype=float)
+
+    t0_opt = fk(0.0, -0.20) @ DEFAULT_T_CAM_OPT
+    u0, v0, z0 = _project_point(p_true, t0_opt)
+    # 1st raw hit is tentative (confirm_frames=2 -> rejects 1-frame false positives!)
+    m1 = ekf.associate_and_update(
+        [BallCandidate(u=u0, v=v0, box_w_px=70, box_h_px=70, score=0.85, depth_m=z0)],
+        t_s=0.0, fx=fx, fy=fy, cx0=320.0, cy0=240.0, t_world_opt=t0_opt,
+    )
+    assert m1 is None
+    assert not ekf.initialized
+
+    # 2nd consistent raw hit confirms immediately with zero 2D filter lag!
+    m2 = ekf.associate_and_update(
+        [BallCandidate(u=u0 + 2.0, v=v0 - 1.0, box_w_px=70, box_h_px=70, score=0.88, depth_m=z0)],
+        t_s=0.02, fx=fx, fy=fy, cx0=320.0, cy0=240.0, t_world_opt=t0_opt,
+    )
+    assert m2 is not None and ekf.initialized and ekf.track_id == 1
+
+    # Now rapidly pan head by +25 deg (would break a 2D pixel gate!) and present a higher-score distractor:
+    # 3D Mahalanobis reprojection gate MUST pick the true ball despite higher distractor score!
+    t_pan_opt = fk(math.radians(25.0), -0.20) @ DEFAULT_T_CAM_OPT
+    ut, vt, zt = _project_point(p_true, t_pan_opt)
+    uf, vf, zf = _project_point(p_fake, t_pan_opt)
+    matched = ekf.associate_and_update(
+        [
+            BallCandidate(u=uf, v=vf, box_w_px=70, box_h_px=70, score=0.99, depth_m=zf),
+            BallCandidate(u=ut, v=vt, box_w_px=70, box_h_px=70, score=0.62, depth_m=zt),
+        ],
+        t_s=0.06, fx=fx, fy=fy, cx0=320.0, cy0=240.0, t_world_opt=t_pan_opt,
+    )
+    assert matched is not None
+    assert abs(matched.u - ut) < 1e-6
+
+    # Project 3D world estimate back into raw optical pixels for /vision/ball_roi_hint
+    proj = ekf.project_to_pixel(
+        t_world_opt=t_pan_opt, fx=fx, fy=fy, cx0=320.0, cy0=240.0, img_w=640.0, img_h=480.0
+    )
+    assert proj is not None
+    assert math.hypot(proj[0] - ut, proj[1] - vt) < 5.0
+
+
+def test_depth_timestamp_skew_inflates_sigma_and_falls_back_when_stale():
+    ekf = BallEKF3D()
+    # Aligned RGB+Depth (dt=10ms, stationary head) -> tight base sigma
+    z0, s0, src0 = ekf._choose_depth(depth_m=2.0, box_w_px=64.0, box_h_px=64.0, fx=605.0, depth_dt_s=0.010, head_omega_rad_s=0.0)
+    # 120ms RGB-Depth skew + fast 2.0 rad/s head pan -> much larger sigma_Z (down-weights stale depth)
+    z1, s1, src1 = ekf._choose_depth(depth_m=2.0, box_w_px=64.0, box_h_px=64.0, fx=605.0, depth_dt_s=0.120, head_omega_rad_s=2.0)
+    # >180ms stale depth -> rejected cleanly in favor of monocular box-size prior!
+    z2, s2, src2 = ekf._choose_depth(depth_m=2.0, box_w_px=64.0, box_h_px=64.0, fx=605.0, depth_dt_s=0.250, head_omega_rad_s=0.0)
+
+    assert src0 == 'd435' and src1 == 'd435'
+    assert abs(z0 - 2.0) < 1e-6 and abs(z1 - 2.0) < 1e-6
+    assert s1 > s0 * 2.0
+    assert src2 == 'mono' and z2 is not None and s2 >= 0.15

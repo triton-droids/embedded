@@ -1,6 +1,11 @@
 import numpy as np
 
-from humanoid_localization.causal_tracker import CausalBallReasoner, analyze_depth_occluder
+from humanoid_localization.causal_tracker import (
+    CausalBallReasoner,
+    SceneObjectDetection,
+    SceneObjectTracker3D,
+    analyze_depth_occluder,
+)
 
 
 def test_depth_occluder_detects_foot_stepping_on_ball():
@@ -72,3 +77,62 @@ def test_causal_reasoner_trap_dribble_and_kick_transitions():
     pass_tgt = r.best_pass_target_world(np.array([1.2, 0.3, -0.45]), 1.35)
     assert pass_tgt is not None
     assert pass_tgt[1] > 1.0
+
+
+def test_scene_object_tracker_3d_ids_possessor_and_semantic_pass_target():
+    reasoner = CausalBallReasoner()
+    # Two robots (kicker near ball, teammate to the left) + one goalpost straight ahead, plus a 1-frame ghost
+    p_kicker = np.array([1.5, 0.0, 0.0])
+    p_teammate = np.array([2.2, 1.4, 0.0])
+    p_goal = np.array([4.2, -0.3, 0.0])
+    p_ball = np.array([1.65, 0.08, -0.35])
+
+    # Frame 0: tentative (confirm_frames=2 filters 1-frame ghost!)
+    c0 = reasoner.update_scene_detections(
+        [
+            SceneObjectDetection('robot', p_kicker, 0.90),
+            SceneObjectDetection('robot', p_teammate, 0.85),
+            SceneObjectDetection('robot', np.array([3.5, -2.0, 0.0]), 0.55),  # 1-frame ghost
+            SceneObjectDetection('goalpost', p_goal, 0.80),
+        ],
+        t_s=0.0, ball_pos_world=p_ball,
+    )
+    assert len(c0) == 0
+
+    # Frame 1 & 2: real robots + goalpost confirm with persistent IDs; ghost never confirms
+    for k in (1, 2):
+        t = k * 0.1
+        c = reasoner.update_scene_detections(
+            [
+                SceneObjectDetection('robot', p_kicker + np.array([0.05 * k, 0.02 * k, 0.0]), 0.91),
+                SceneObjectDetection('robot', p_teammate + np.array([0.0, 0.04 * k, 0.0]), 0.86),
+                SceneObjectDetection('goalpost', p_goal, 0.82),
+            ],
+            t_s=t, ball_pos_world=p_ball + np.array([0.05 * k, 0.02 * k, 0.0]),
+        )
+    robots = [tr for tr in c if tr.kind == 'robot']
+    goals = [tr for tr in c if tr.kind == 'goalpost']
+    assert len(robots) == 2 and len(goals) == 1
+    kicker_tr = min(robots, key=lambda tr: float(np.linalg.norm(tr.pos_world[:2] - p_ball[:2])))
+    teammate_tr = max(robots, key=lambda tr: tr.pos_world[1])
+    assert reasoner.possessor_robot_id == kicker_tr.track_id
+
+    # Kicker passes toward teammate (+X/+Y velocity) -> MUST select teammate, NEVER kicker itself!
+    tgt_pass = reasoner.best_pass_target_world(
+        p_ball, 0.25, ball_vel_world=np.array([0.7, 1.3, 0.0])
+    )
+    assert tgt_pass is not None
+    assert reasoner.last_pass_target_label == f'robot:{teammate_tr.track_id}'
+    np.testing.assert_allclose(tgt_pass[:2], teammate_tr.pos_world[:2], atol=0.1)
+
+    # Kicker shoots straight toward goalpost (+X velocity) -> MUST select goalpost!
+    tgt_shoot = reasoner.best_pass_target_world(
+        p_ball, 0.25, ball_vel_world=np.array([1.8, -0.2, 0.0])
+    )
+    assert tgt_shoot is not None
+    assert reasoner.last_pass_target_label == f'goalpost:{goals[0].track_id}'
+
+    snap = reasoner.to_dict(0.25)
+    assert snap['possessor_robot_id'] == kicker_tr.track_id
+    assert len(snap['tracked_robots']) == 2
+    assert snap['tracked_goalposts'] == 1

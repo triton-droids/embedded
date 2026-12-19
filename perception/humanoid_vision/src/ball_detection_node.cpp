@@ -16,6 +16,7 @@
  */
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <memory>
 #include <optional>
@@ -80,6 +81,13 @@ public:
 
     show_image_ = declare_parameter<bool>("show_image", false);
     rotate_180_ = declare_parameter<bool>("rotate_180", false);
+    engine_rotates_180_ = declare_parameter<bool>("engine_rotates_180", false);
+    roi_zoom_enable_ = declare_parameter<bool>("roi_zoom_enable", true);
+    roi_zoom_scale_ = declare_parameter<double>("roi_zoom_scale", 1.6);
+    roi_hint_timeout_s_ = declare_parameter<double>("roi_hint_timeout_s", 1.5);
+    roi_probe_stride_ = std::max(1, static_cast<int>(declare_parameter<int>("roi_probe_stride", 2)));
+    const std::string roi_hint_topic = declare_parameter<std::string>(
+        "roi_hint_topic", "/vision/ball_roi_hint");
 
     YoloDetector::Config config;
     config.input_width = declare_parameter<int>("input_width", 640);
@@ -143,6 +151,14 @@ public:
         "/vision/target_velocity", rclcpp::SensorDataQoS().keep_last(2));
     scene_publisher_ = create_publisher<vision_msgs::msg::Detection2DArray>(
         "/vision/scene_objects", rclcpp::SensorDataQoS().keep_last(2));
+    ball_detections_publisher_ = create_publisher<vision_msgs::msg::Detection2DArray>(
+        "/vision/ball_detections", rclcpp::SensorDataQoS().keep_last(2));
+    roi_hint_subscription_ = create_subscription<geometry_msgs::msg::PointStamped>(
+        roi_hint_topic, rclcpp::SensorDataQoS().keep_last(1),
+        [this](const geometry_msgs::msg::PointStamped::ConstSharedPtr message) {
+          latest_roi_hint_ = message;
+          latest_roi_hint_time_ = std::chrono::steady_clock::now();
+        });
 
     // Report throughput independently of target visibility; no detection is not
     // the same failure as no incoming camera frames.
@@ -153,21 +169,24 @@ public:
       const double seconds = std::chrono::duration<double>(current - metrics_time_).count();
       if (processed_frames_ > 0) {
         RCLCPP_INFO(get_logger(), "Processing %.1f FPS; detection %.1f ms/frame; last balls: %zu; "
-                    "track id: %d (-1 = none)",
+                    "track id: %d (-1 = none); roi_hits: %zu",
                     processed_frames_ / seconds, detection_ms_ / processed_frames_,
-                    last_ball_count_, last_track_id_);
+                    last_ball_count_, last_track_id_, roi_zoom_hits_);
       }
       metrics_time_ = current;
       processed_frames_ = 0;
       detection_ms_ = 0;
+      roi_zoom_hits_ = 0;
       if ((now() - last_image_time_).seconds() > 5.0) {
         RCLCPP_WARN(get_logger(), "No recent color image on %s; check camera driver", color_topic.c_str());
       }
     });
     RCLCPP_INFO(get_logger(), "Ball-position test node started; backend: %s; color topic: %s; "
-                "target class: %d (-1 = any); frame-to-frame tracking: %s; rotate_180: %s",
+                "target class: %d (-1 = any); frame-to-frame tracking: %s; rotate_180: %s (gpu: %s); roi_zoom: %s",
                 use_cuda ? "TensorRT CUDA FP16" : "OpenCV CPU", color_topic.c_str(),
-                target_class_id_, tracker_ ? "on" : "off", rotate_180_ ? "on" : "off");
+                target_class_id_, tracker_ ? "on" : "off", rotate_180_ ? "on" : "off",
+                (rotate_180_ && engine_rotates_180_) ? "on" : "off",
+                roi_zoom_enable_ ? "on" : "off");
   }
 
   /** @brief Release the optional OpenCV GUI window when the node exits. */
@@ -186,24 +205,32 @@ private:
   void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr message) {
     last_image_time_ = now();
     const auto started = std::chrono::steady_clock::now();
-    std::vector<Detection2D> detections;
-    if (rotate_180_) {
-      // Rotate upside-down camera images right-side-up for upright-trained models,
-      // then map boxes back to raw sensor pixels so depth/CameraInfo/overlay match.
-      const auto image_cv =
-          cv_bridge::toCvShare(message, sensor_msgs::image_encodings::BGR8);
-      cv::Mat rotated;
-      cv::rotate(image_cv->image, rotated, cv::ROTATE_180);
-      detections = detector_->detect(rotated);
-      const float img_w = static_cast<float>(image_cv->image.cols);
-      const float img_h = static_cast<float>(image_cv->image.rows);
-      for (auto &d : detections) {
+    const auto image_cv =
+        cv_bridge::toCvShare(message, sensor_msgs::image_encodings::BGR8);
+    const cv::Mat &raw_bgr = image_cv->image;
+    const float img_w = static_cast<float>(raw_bgr.cols);
+    const float img_h = static_cast<float>(raw_bgr.rows);
+    const bool gpu_rot = rotate_180_ && engine_rotates_180_;
+    cv::Mat infer_img;
+    if (rotate_180_ && !engine_rotates_180_) {
+      cv::rotate(raw_bgr, infer_img, cv::ROTATE_180);
+    } else {
+      infer_img = raw_bgr;
+    }
+
+    auto to_raw_coords = [this, img_w, img_h](std::vector<Detection2D> &dets) {
+      if (!rotate_180_) {
+        return;
+      }
+      for (auto &d : dets) {
         d.box.x = img_w - (d.box.x + d.box.width);
         d.box.y = img_h - (d.box.y + d.box.height);
       }
-    } else {
-      detections = detector_->detect(message);
-    }
+    };
+
+    std::vector<Detection2D> detections = detector_->detect(infer_img);
+    to_raw_coords(detections);
+
     // Publish scene context objects (class 1 goalpost, class 2 robot) at zero extra GPU cost.
     if (scene_publisher_->get_subscription_count() > 0) {
       vision_msgs::msg::Detection2DArray scene_msg;
@@ -225,14 +252,119 @@ private:
       }
       scene_publisher_->publish(scene_msg);
     }
-    if (target_class_id_ >= 0) {
-      // Other classes (goalposts, robots, field marks) must never become the target.
-      detections.erase(
-          std::remove_if(detections.begin(), detections.end(),
-                         [this](const Detection2D &detection) {
-                           return detection.class_id != target_class_id_;
+
+    auto filter_target = [this](std::vector<Detection2D> &dets) {
+      if (target_class_id_ < 0) {
+        return;
+      }
+      dets.erase(
+          std::remove_if(dets.begin(), dets.end(),
+                         [this](const Detection2D &d) {
+                           return d.class_id != target_class_id_;
                          }),
-          detections.end());
+          dets.end());
+    };
+    filter_target(detections);
+
+    // P0-2: 3D-prior / last-target / floor-probe ROI crop-and-zoom secondary pass.
+    // Triggers ONLY on full-frame misses, turning ~45 px far balls (0.056) into ~0.82+ detections.
+    if (roi_zoom_enable_ && detections.empty() && img_w >= 160.0F && img_h >= 120.0F) {
+      bool run_roi = false;
+      float u_inf = img_w * 0.50F;
+      float v_inf = img_h * 0.58F;
+      double zoom = roi_zoom_scale_;
+
+      const double hint_age_s = latest_roi_hint_
+          ? std::chrono::duration<double>(started - latest_roi_hint_time_).count()
+          : 1e9;
+      const double last_age_s = has_last_ball_raw_
+          ? std::chrono::duration<double>(started - last_ball_raw_time_).count()
+          : 1e9;
+
+      if (hint_age_s <= roi_hint_timeout_s_) {
+        const float ux = static_cast<float>(latest_roi_hint_->point.x);
+        const float vy = static_cast<float>(latest_roi_hint_->point.y);
+        if (std::isfinite(ux) && std::isfinite(vy) &&
+            ux >= -0.25F * img_w && ux <= 1.25F * img_w &&
+            vy >= -0.25F * img_h && vy <= 1.25F * img_h) {
+          u_inf = rotate_180_ ? (img_w - ux) : ux;
+          v_inf = rotate_180_ ? (img_h - vy) : vy;
+          run_roi = true;
+        }
+      }
+      if (!run_roi && last_age_s <= roi_hint_timeout_s_) {
+        u_inf = rotate_180_ ? (img_w - last_ball_raw_center_.x) : last_ball_raw_center_.x;
+        v_inf = rotate_180_ ? (img_h - last_ball_raw_center_.y) : last_ball_raw_center_.y;
+        run_roi = true;
+      } else if (!run_roi && (++missed_frames_ % static_cast<size_t>(roi_probe_stride_)) == 0) {
+        // Initial far-ball acquisition probe on the lower-center floor region (~1.5x zoom).
+        u_inf = img_w * 0.525F;
+        v_inf = img_h * 0.575F;
+        zoom = 1.5;
+        run_roi = true;
+      }
+
+      if (run_roi && zoom > 1.05) {
+        int rw = std::clamp(static_cast<int>(std::lround(img_w / zoom)), 160, raw_bgr.cols);
+        int rh = std::clamp(static_cast<int>(std::lround(img_h / zoom)), 120, raw_bgr.rows);
+        rw = std::max(160, rw & ~1);
+        rh = std::max(120, rh & ~1);
+        const int rx = std::clamp(static_cast<int>(std::lround(u_inf - rw * 0.5F)), 0, raw_bgr.cols - rw);
+        const int ry = std::clamp(static_cast<int>(std::lround(v_inf - rh * 0.5F)), 0, raw_bgr.rows - rh);
+        cv::Mat crop;
+        if (gpu_rot) {
+          // Zero CPU rotate: slice exact counterpart in raw image; GPU flips the crop 180 deg.
+          const int rx_raw = raw_bgr.cols - (rx + rw);
+          const int ry_raw = raw_bgr.rows - (ry + rh);
+          crop = raw_bgr(cv::Rect(rx_raw, ry_raw, rw, rh));
+        } else {
+          crop = infer_img(cv::Rect(rx, ry, rw, rh));
+        }
+        std::vector<Detection2D> roi_dets = detector_->detect(crop);
+        filter_target(roi_dets);
+        for (auto &d : roi_dets) {
+          d.box.x += static_cast<float>(rx);
+          d.box.y += static_cast<float>(ry);
+        }
+        to_raw_coords(roi_dets);
+        if (!roi_dets.empty()) {
+          detections = std::move(roi_dets);
+          ++roi_zoom_hits_;
+        }
+      }
+    }
+
+    if (!detections.empty()) {
+      missed_frames_ = 0;
+      const auto best = std::max_element(
+          detections.begin(), detections.end(),
+          [](const Detection2D &a, const Detection2D &b) { return a.confidence < b.confidence; });
+      last_ball_raw_center_ = cv::Point2f(
+          best->box.x + best->box.width * 0.5F,
+          best->box.y + best->box.height * 0.5F);
+      last_ball_raw_time_ = started;
+      has_last_ball_raw_ = true;
+    }
+
+    // P0-3: Publish raw (pre-TargetTracker) multi-candidate ball detections in raw optical pixels
+    // so downstream 3D world-frame EKF does single-stage 3D Mahalanobis association with zero 2D lag.
+    if (ball_detections_publisher_->get_subscription_count() > 0) {
+      vision_msgs::msg::Detection2DArray raw_msg;
+      raw_msg.header = message->header;
+      for (const auto &d : detections) {
+        vision_msgs::msg::Detection2D item;
+        item.header = message->header;
+        item.bbox.center.position.x = d.box.x + d.box.width * 0.5F;
+        item.bbox.center.position.y = d.box.y + d.box.height * 0.5F;
+        item.bbox.size_x = d.box.width;
+        item.bbox.size_y = d.box.height;
+        vision_msgs::msg::ObjectHypothesisWithPose hyp;
+        hyp.hypothesis.class_id = std::to_string(d.class_id);
+        hyp.hypothesis.score = d.confidence;
+        item.results.push_back(hyp);
+        raw_msg.detections.push_back(item);
+      }
+      ball_detections_publisher_->publish(raw_msg);
     }
     detection_ms_ += std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - started).count();
@@ -244,9 +376,7 @@ private:
 
     if (!target) {
       if (show_image_) {
-        const auto image_cv = cv_bridge::toCvShare(
-            message, sensor_msgs::image_encodings::BGR8);
-        cv::Mat annotated = image_cv->image.clone();
+        cv::Mat annotated = raw_bgr.clone();
         cv::putText(annotated, "No ball detected", cv::Point(10, 25),
                     cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 255), 2);
         cv::imshow(window_name_, annotated);
@@ -302,9 +432,7 @@ private:
       return;
     }
 
-    const cv_bridge::CvImageConstPtr image_cv =
-        cv_bridge::toCvShare(message, sensor_msgs::image_encodings::BGR8);
-    cv::Mat annotated = image_cv->image.clone();
+    cv::Mat annotated = raw_bgr.clone();
 
     cv::rectangle(annotated, target->box, cv::Scalar(0, 255, 0), 2);
     const cv::Point target_pixel(static_cast<int>(center.point.x),
@@ -386,6 +514,18 @@ private:
   rclcpp::TimerBase::SharedPtr image_watchdog_;
   bool show_image_ = false;
   bool rotate_180_ = false;
+  bool engine_rotates_180_ = false;
+  bool roi_zoom_enable_ = true;
+  double roi_zoom_scale_ = 1.6;
+  double roi_hint_timeout_s_ = 1.5;
+  int roi_probe_stride_ = 2;
+  size_t roi_zoom_hits_ = 0;
+  size_t missed_frames_ = 0;
+  bool has_last_ball_raw_ = false;
+  cv::Point2f last_ball_raw_center_{0.0F, 0.0F};
+  std::chrono::steady_clock::time_point last_ball_raw_time_{};
+  geometry_msgs::msg::PointStamped::ConstSharedPtr latest_roi_hint_;
+  std::chrono::steady_clock::time_point latest_roi_hint_time_{};
   std::unique_ptr<YoloDetector> detector_;
   sensor_msgs::msg::Image::ConstSharedPtr latest_depth_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr latest_camera_info_;
@@ -401,6 +541,8 @@ private:
   rclcpp::Publisher<vision_msgs::msg::Detection2D>::SharedPtr track_publisher_;
   rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr velocity_publisher_;
   rclcpp::Publisher<vision_msgs::msg::Detection2DArray>::SharedPtr scene_publisher_;
+  rclcpp::Publisher<vision_msgs::msg::Detection2DArray>::SharedPtr ball_detections_publisher_;
+  rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr roi_hint_subscription_;
 };
 
 } // namespace humanoid_vision

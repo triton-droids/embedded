@@ -80,6 +80,21 @@ class BallEKFConfig:
     max_depth_m: float = 6.0
     gate_chi2_uv: float = 36.0         # 6-sigma reprojection gate in R^2
     reinit_reject_count: int = 2       # Consecutive gated frames before re-init
+    confirm_frames: int = 2            # Consecutive hits to confirm a brand-new raw track
+    depth_max_dt_s: float = 0.18       # Reject depth older/skewed beyond this vs RGB stamp
+    depth_dt_grace_s: float = 0.025    # Zero penalty below 25 ms (30 Hz depth vs 60 Hz RGB)
+    depth_dt_sigma_mps: float = 2.0    # Extra depth sigma per second of excess RGB-depth skew
+
+
+@dataclass
+class BallCandidate:
+    u: float
+    v: float
+    box_w_px: float
+    box_h_px: float
+    score: float
+    depth_m: Optional[float] = None
+    depth_dt_s: float = 0.0
 
 
 class BallEKF3D:
@@ -93,8 +108,14 @@ class BallEKF3D:
         self.last_meas_t: Optional[float] = None
         self.last_depth_src: str = 'none'
         self.last_depth_m: Optional[float] = None
+        self.last_depth_dt_s: float = 0.0
+        self.last_depth_sigma_m: float = 0.0
         self.last_reproj_err_px: float = 0.0
         self._rejects: int = 0
+        self._tentative_uv: Optional[tuple[float, float]] = None
+        self._tentative_t: float = 0.0
+        self._tentative_hits: int = 0
+        self.track_id: int = 0
 
     def reset(self):
         self.x = None
@@ -103,8 +124,13 @@ class BallEKF3D:
         self.last_meas_t = None
         self.last_depth_src = 'none'
         self.last_depth_m = None
+        self.last_depth_dt_s = 0.0
+        self.last_depth_sigma_m = 0.0
         self.last_reproj_err_px = 0.0
         self._rejects = 0
+        self._tentative_uv = None
+        self._tentative_t = 0.0
+        self._tentative_hits = 0
 
     @property
     def initialized(self) -> bool:
@@ -169,17 +195,23 @@ class BallEKF3D:
         box_w_px: float,
         box_h_px: float,
         fx: float,
+        depth_dt_s: float = 0.0,
+        head_omega_rad_s: float = 0.0,
     ) -> tuple[Optional[float], float, str]:
-        """Fuse D435 depth with monocular size sanity check & graceful fallback."""
+        """Fuse D435 depth with RGB-depth timestamp skew inflation & monocular fallback."""
         box_px = max(box_w_px, box_h_px)
         z_mono = (fx * self.cfg.ball_diameter_m / box_px) if (box_px >= 14.0 and fx > 1.0) else None
         if z_mono is not None and not (self.cfg.min_depth_m <= z_mono <= self.cfg.max_depth_m * 1.5):
             z_mono = None
 
+        dt_abs = abs(float(depth_dt_s)) if math.isfinite(depth_dt_s) else 0.0
+        omega = abs(float(head_omega_rad_s)) if math.isfinite(head_omega_rad_s) else 0.0
+
         depth_ok = (
             depth_m is not None
             and math.isfinite(depth_m)
             and self.cfg.min_depth_m <= depth_m <= self.cfg.max_depth_m
+            and dt_abs <= self.cfg.depth_max_dt_s
         )
         if depth_ok and z_mono is not None:
             # Reject obvious background-wall depth spikes that disagree wildly with apparent ball size.
@@ -189,7 +221,10 @@ class BallEKF3D:
 
         if depth_ok:
             z = float(depth_m)
-            sigma = self.cfg.depth_sigma_base + self.cfg.depth_sigma_quad * (z * z)
+            sigma_base = self.cfg.depth_sigma_base + self.cfg.depth_sigma_quad * (z * z)
+            dt_excess = max(0.0, dt_abs - self.cfg.depth_dt_grace_s)
+            sigma_skew = self.cfg.depth_dt_sigma_mps * dt_excess + 0.35 * z * omega * dt_abs
+            sigma = math.hypot(sigma_base, sigma_skew)
             return z, sigma, 'd435'
         if z_mono is not None:
             sigma = max(0.15, self.cfg.mono_rel_sigma * z_mono)
@@ -210,6 +245,7 @@ class BallEKF3D:
         z_sigma: float,
         t_world_opt: np.ndarray,
         depth_src: str,
+        depth_dt_s: float = 0.0,
     ):
         p_opt = np.array([(u - cx0) * z_m / fx, (v - cy0) * z_m / fy, z_m], dtype=float)
         r_wo = t_world_opt[:3, :3]
@@ -230,6 +266,8 @@ class BallEKF3D:
         self.last_meas_t = t_s
         self.last_depth_src = depth_src
         self.last_depth_m = z_m
+        self.last_depth_dt_s = abs(float(depth_dt_s))
+        self.last_depth_sigma_m = float(z_sigma)
         self.last_reproj_err_px = 0.0
         self._rejects = 0
 
@@ -247,13 +285,20 @@ class BallEKF3D:
         cy0: float,
         t_world_opt: np.ndarray,
         depth_m: Optional[float] = None,
+        depth_dt_s: float = 0.0,
+        head_omega_rad_s: float = 0.0,
     ) -> bool:
         """Fuse one raw optical-frame 2D detection (+ optional D435 depth) via R^3 -> R^2 EKF."""
         if fx <= 1.0 or fy <= 1.0:
             return False
 
         z_meas, z_sigma, depth_src = self._choose_depth(
-            depth_m=depth_m, box_w_px=box_w_px, box_h_px=box_h_px, fx=fx
+            depth_m=depth_m,
+            box_w_px=box_w_px,
+            box_h_px=box_h_px,
+            fx=fx,
+            depth_dt_s=depth_dt_s,
+            head_omega_rad_s=head_omega_rad_s,
         )
 
         if not self.initialized:
@@ -261,7 +306,8 @@ class BallEKF3D:
             s_init = z_sigma if z_meas is not None else 0.8
             self._init_from_measurement(
                 t_s=t_s, u=u, v=v, fx=fx, fy=fy, cx0=cx0, cy0=cy0,
-                z_m=z_init, z_sigma=s_init, t_world_opt=t_world_opt, depth_src=depth_src,
+                z_m=z_init, z_sigma=s_init, t_world_opt=t_world_opt,
+                depth_src=depth_src, depth_dt_s=depth_dt_s,
             )
             return True
 
@@ -278,7 +324,8 @@ class BallEKF3D:
             s_init = z_sigma if z_meas is not None else 0.8
             self._init_from_measurement(
                 t_s=t_s, u=u, v=v, fx=fx, fy=fy, cx0=cx0, cy0=cy0,
-                z_m=z_init, z_sigma=s_init, t_world_opt=t_world_opt, depth_src=depth_src,
+                z_m=z_init, z_sigma=s_init, t_world_opt=t_world_opt,
+                depth_src=depth_src, depth_dt_s=depth_dt_s,
             )
             return True
 
@@ -345,8 +392,152 @@ class BallEKF3D:
         self.last_meas_t = t_s
         self.last_depth_src = depth_src
         self.last_depth_m = z_meas if z_meas is not None else zc
+        self.last_depth_dt_s = abs(float(depth_dt_s))
+        self.last_depth_sigma_m = float(z_sigma)
         return True
 
+
+    def project_to_pixel(
+        self,
+        *,
+        t_world_opt: np.ndarray,
+        fx: float,
+        fy: float,
+        cx0: float,
+        cy0: float,
+        img_w: float,
+        img_h: float,
+        lead_s: float = 0.0,
+    ) -> Optional[tuple[float, float]]:
+        """Project current (or ``lead_s`` ahead) 3D world ball into raw optical pixels."""
+        if not self.initialized or fx <= 1.0 or fy <= 1.0:
+            return None
+        p_w = self.predict_position_ahead(lead_s) if lead_s > 0.0 else self.x[:3]
+        if p_w is None:
+            return None
+        r_ow = t_world_opt[:3, :3].T
+        p_c = r_ow @ (p_w - t_world_opt[:3, 3])
+        if p_c[2] <= 0.15:
+            return None
+        u = float(fx * p_c[0] / p_c[2] + cx0)
+        v = float(fy * p_c[1] / p_c[2] + cy0)
+        if not (-0.15 * img_w <= u <= 1.15 * img_w and -0.15 * img_h <= v <= 1.15 * img_h):
+            return None
+        return _clamp(u, 0.0, max(0.0, img_w - 1.0)), _clamp(v, 0.0, max(0.0, img_h - 1.0))
+
+    def associate_and_update(
+        self,
+        candidates: list[BallCandidate],
+        *,
+        t_s: float,
+        fx: float,
+        fy: float,
+        cx0: float,
+        cy0: float,
+        t_world_opt: np.ndarray,
+        confirm_frames: Optional[int] = None,
+        head_omega_rad_s: float = 0.0,
+    ) -> Optional[BallCandidate]:
+        """Single-stage 3D Mahalanobis multi-candidate association + EKF update (zero 2D filter lag).
+
+        - If the EKF is already active and fresh, evaluates the exact R^3 -> R^2 reprojection
+          Mahalanobis distance d^2 for every raw candidate under live ``t_world_opt`` and updates
+          with the closest in-gate candidate (completely immune to fast head pan/tilt!).
+        - If uninitialized or stale (> 0.6 s), requires ``confirm_frames`` (default 2) mutually
+          consistent consecutive detections before confirming a brand-new track.
+        """
+        if fx <= 1.0 or fy <= 1.0:
+            return None
+        if not candidates:
+            if self.initialized:
+                self.predict(t_s)
+            return None
+
+        req_confirm = self.cfg.confirm_frames if confirm_frames is None else max(1, int(confirm_frames))
+        stale = (not self.initialized) or (self.last_meas_t is None) or ((t_s - self.last_meas_t) > 0.6)
+
+        if self.initialized and not stale:
+            self.predict(t_s)
+            assert self.x is not None and self.P is not None
+            r_ow = t_world_opt[:3, :3].T
+            p_c = r_ow @ (self.x[:3] - t_world_opt[:3, 3])
+            xc, yc, zc = float(p_c[0]), float(p_c[1]), float(p_c[2])
+            if zc > 0.15:
+                u_hat = fx * xc / zc + cx0
+                v_hat = fy * yc / zc + cy0
+                inv_z = 1.0 / zc
+                inv_z2 = inv_z * inv_z
+                J_uv_c = np.array(
+                    [[fx * inv_z, 0.0, -fx * xc * inv_z2], [0.0, fy * inv_z, -fy * yc * inv_z2]],
+                    dtype=float,
+                )
+                H_uv = np.zeros((2, 6), dtype=float)
+                H_uv[:, :3] = J_uv_c @ r_ow
+                R_uv = np.diag([self.cfg.pixel_sigma ** 2, self.cfg.pixel_sigma ** 2])
+                S_uv = H_uv @ self.P @ H_uv.T + R_uv
+
+                best_cand = None
+                best_d2 = float('inf')
+                for c in candidates:
+                    y_uv = np.array([c.u - u_hat, c.v - v_hat], dtype=float)
+                    try:
+                        d2 = float(y_uv.T @ np.linalg.solve(S_uv, y_uv))
+                    except np.linalg.LinAlgError:
+                        d2 = float(y_uv @ y_uv) / (self.cfg.pixel_sigma ** 2)
+                    if d2 <= self.cfg.gate_chi2_uv and d2 < best_d2:
+                        best_d2 = d2
+                        best_cand = c
+
+                if best_cand is not None:
+                    self._tentative_hits = 0
+                    self._tentative_uv = None
+                    ok = self.update(
+                        t_s=t_s, u=best_cand.u, v=best_cand.v,
+                        box_w_px=best_cand.box_w_px, box_h_px=best_cand.box_h_px,
+                        fx=fx, fy=fy, cx0=cx0, cy0=cy0,
+                        t_world_opt=t_world_opt, depth_m=best_cand.depth_m,
+                        depth_dt_s=best_cand.depth_dt_s,
+                        head_omega_rad_s=head_omega_rad_s,
+                    )
+                    return best_cand if ok else None
+
+        # New track or out-of-gate jump: require consistent multi-frame confirmation on highest-score candidate
+        best_raw = max(candidates, key=lambda c: c.score)
+        if (
+            self._tentative_uv is not None
+            and (t_s - self._tentative_t) <= 0.25
+            and math.hypot(best_raw.u - self._tentative_uv[0], best_raw.v - self._tentative_uv[1])
+                <= max(70.0, 2.0 * max(best_raw.box_w_px, best_raw.box_h_px))
+        ):
+            self._tentative_hits += 1
+        else:
+            self._tentative_hits = 1
+        self._tentative_uv = (best_raw.u, best_raw.v)
+        self._tentative_t = t_s
+
+        if self._tentative_hits < req_confirm:
+            return None
+
+        # Confirmed new (or re-acquired) track -> initialize EKF cleanly with zero 2D lag!
+        z_meas, z_sigma, depth_src = self._choose_depth(
+            depth_m=best_raw.depth_m,
+            box_w_px=best_raw.box_w_px,
+            box_h_px=best_raw.box_h_px,
+            fx=fx,
+            depth_dt_s=best_raw.depth_dt_s,
+            head_omega_rad_s=head_omega_rad_s,
+        )
+        z_init = z_meas if z_meas is not None else 1.5
+        s_init = z_sigma if z_meas is not None else 0.8
+        self._init_from_measurement(
+            t_s=t_s, u=best_raw.u, v=best_raw.v, fx=fx, fy=fy, cx0=cx0, cy0=cy0,
+            z_m=z_init, z_sigma=s_init, t_world_opt=t_world_opt,
+            depth_src=depth_src, depth_dt_s=best_raw.depth_dt_s,
+        )
+        self.track_id += 1
+        self._tentative_hits = 0
+        self._tentative_uv = None
+        return best_raw
 
 def solve_head_look_at_ik(
     *,

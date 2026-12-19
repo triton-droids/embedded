@@ -40,7 +40,8 @@ project_2d_to_3d(const cv::Rect2f &box, const rs2_intrinsics &intrinsics,
     return std::nullopt; // Return empty optional if the center is out of bounds
   }
 
-  constexpr int radius = 3; // Centered 7x7 depth region.
+  const int radius = std::clamp(
+      static_cast<int>(std::lround(std::min(box.width, box.height) * 0.22F)), 3, 24);
   const int center_pixel_x = static_cast<int>(center_x);
   const int center_pixel_y = static_cast<int>(center_y);
 
@@ -58,7 +59,7 @@ project_2d_to_3d(const cv::Rect2f &box, const rs2_intrinsics &intrinsics,
     for (int x = x_min; x <= x_max; ++x) {
       const float value_m = depth_frame.get_distance(x, y);
 
-      if (std::isfinite(value_m) && value_m > 0.0F) {
+      if (std::isfinite(value_m) && value_m >= 0.15F && value_m <= 8.0F) {
         valid_depths.push_back(value_m);
       }
     }
@@ -68,12 +69,12 @@ project_2d_to_3d(const cv::Rect2f &box, const rs2_intrinsics &intrinsics,
     return std::nullopt;
   }
 
-  // nth_element selects the upper median without fully sorting the patch.
-  // For an even sample count this is not the average of the two middle values.
-  const auto middle = valid_depths.begin() + valid_depths.size() / 2;
-  std::nth_element(valid_depths.begin(), middle, valid_depths.end());
+  // Foreground-biased 30th percentile rejects background floor/wall spillover
+  // when a ball is small, off-center, or partially occluded.
+  const auto p30 = valid_depths.begin() + (valid_depths.size() * 3) / 10;
+  std::nth_element(valid_depths.begin(), p30, valid_depths.end());
 
-  const float depth_value = *middle;
+  const float depth_value = *p30;
 
   float pixel[2] = {static_cast<float>(center_x), static_cast<float>(center_y)};
   float point[3];
@@ -107,7 +108,8 @@ std::optional<Eigen::Vector3f> project_2d_to_3d(
       cv_bridge::toCvShare(depth_msg, depth_msg->encoding);
 
   std::vector<float> valid_depths;
-  constexpr int radius = 3; // Centered 7x7 depth region.
+  const int radius = std::clamp(
+      static_cast<int>(std::lround(std::min(box.width, box.height) * 0.22F)), 3, 24);
 
   const int x_min = std::max(0, center_x - radius);
   const int x_max =
@@ -133,7 +135,7 @@ std::optional<Eigen::Vector3f> project_2d_to_3d(
         return std::nullopt;
       }
 
-      if (std::isfinite(value_m) && value_m > 0.0F) {
+      if (std::isfinite(value_m) && value_m >= 0.15F && value_m <= 8.0F) {
         valid_depths.push_back(value_m);
       }
     }
@@ -143,11 +145,12 @@ std::optional<Eigen::Vector3f> project_2d_to_3d(
     return std::nullopt;
   }
 
-  const auto middle = valid_depths.begin() + valid_depths.size() / 2;
+  // Foreground-biased 30th percentile rejects background floor/wall spillover.
+  const auto p30 = valid_depths.begin() + (valid_depths.size() * 3) / 10;
 
-  std::nth_element(valid_depths.begin(), middle, valid_depths.end());
+  std::nth_element(valid_depths.begin(), p30, valid_depths.end());
 
-  const float depth_m = *middle;
+  const float depth_m = *p30;
 
   if (!std::isfinite(depth_m) || depth_m <= 0.0F) {
     return std::nullopt;

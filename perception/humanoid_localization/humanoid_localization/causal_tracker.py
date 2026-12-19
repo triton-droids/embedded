@@ -156,6 +156,157 @@ def analyze_depth_occluder(
     )
 
 
+@dataclass
+class SceneObjectDetection:
+    """One 3D world-frame scene object observation (robot or goalpost)."""
+    kind: str  # 'robot' or 'goalpost'
+    pos_world: np.ndarray
+    score: float = 1.0
+
+
+@dataclass
+class SceneTrack3D:
+    """Persistent 3D world-frame track for a teammate/opponent robot or goalpost."""
+    track_id: int
+    kind: str
+    pos_world: np.ndarray
+    vel_world: np.ndarray
+    last_seen_t: float
+    hits: int = 1
+    confirmed: bool = False
+    score: float = 1.0
+
+
+class SceneObjectTracker3D:
+    """Lightweight multi-object 3D ID tracker for ``robot`` and ``goalpost`` detections."""
+
+    def __init__(
+        self,
+        *,
+        robot_gate_m: float = 0.85,
+        goalpost_gate_m: float = 0.65,
+        robot_ttl_s: float = 2.5,
+        goalpost_ttl_s: float = 8.0,
+        confirm_frames: int = 2,
+    ):
+        self.robot_gate_m = float(robot_gate_m)
+        self.goalpost_gate_m = float(goalpost_gate_m)
+        self.robot_ttl_s = float(robot_ttl_s)
+        self.goalpost_ttl_s = float(goalpost_ttl_s)
+        self.confirm_frames = max(1, int(confirm_frames))
+        self.tracks: list[SceneTrack3D] = []
+        self._next_id: int = 1
+
+    def reset(self):
+        self.tracks.clear()
+        self._next_id = 1
+
+    def _ttl_for(self, kind: str) -> float:
+        return self.robot_ttl_s if kind == 'robot' else self.goalpost_ttl_s
+
+    def _gate_for(self, kind: str) -> float:
+        return self.robot_gate_m if kind == 'robot' else self.goalpost_gate_m
+
+    def prune(self, t_s: float):
+        self.tracks = [tr for tr in self.tracks if (t_s - tr.last_seen_t) <= self._ttl_for(tr.kind)]
+
+    def update(self, detections: list[SceneObjectDetection], t_s: float) -> list[SceneTrack3D]:
+        """Associate 3D detections by class in world XY and update persistent IDs."""
+        self.prune(t_s)
+        for kind in ('robot', 'goalpost'):
+            dets = [d for d in detections if d.kind == kind]
+            if not dets:
+                continue
+            existing = [tr for tr in self.tracks if tr.kind == kind]
+            gate = self._gate_for(kind)
+
+            # Predict existing tracks forward to t_s for motion-aware association
+            preds = []
+            for tr in existing:
+                dt = max(0.0, min(0.4, t_s - tr.last_seen_t))
+                pred = (tr.pos_world + tr.vel_world * dt) if kind == 'robot' else tr.pos_world
+                preds.append(pred)
+
+            # Greedy minimum-distance XY matching (O(M*N), tiny M,N <= 12)
+            pairs = []
+            for di, det in enumerate(dets):
+                for ti, pred in enumerate(preds):
+                    dist_xy = float(np.linalg.norm(det.pos_world[:2] - pred[:2]))
+                    if dist_xy <= gate:
+                        pairs.append((dist_xy, di, ti))
+            pairs.sort(key=lambda x: x[0])
+
+            used_d: set[int] = set()
+            used_t: set[int] = set()
+            for _, di, ti in pairs:
+                if di in used_d or ti in used_t:
+                    continue
+                used_d.add(di)
+                used_t.add(ti)
+                det = dets[di]
+                tr = existing[ti]
+                dt = max(1e-3, min(0.6, t_s - tr.last_seen_t))
+                if kind == 'robot':
+                    pred = tr.pos_world + tr.vel_world * min(0.4, dt)
+                    res = det.pos_world - pred
+                    tr.pos_world = pred + 0.45 * res
+                    vel_new = 0.70 * tr.vel_world + 0.30 * (res / dt)
+                    spd = float(np.linalg.norm(vel_new[:2]))
+                    if spd > 3.5:
+                        vel_new[:2] *= 3.5 / spd
+                    tr.vel_world = vel_new
+                else:
+                    # Goalposts are static landmarks -> low-pass average position
+                    tr.pos_world = 0.80 * tr.pos_world + 0.20 * det.pos_world
+                    tr.vel_world[:] = 0.0
+                tr.last_seen_t = t_s
+                tr.hits += 1
+                tr.score = float(det.score)
+                if tr.hits >= self.confirm_frames:
+                    tr.confirmed = True
+
+            for di, det in enumerate(dets):
+                if di in used_d:
+                    continue
+                tr = SceneTrack3D(
+                    track_id=self._next_id,
+                    kind=kind,
+                    pos_world=det.pos_world.astype(float).copy(),
+                    vel_world=np.zeros(3, dtype=float),
+                    last_seen_t=t_s,
+                    hits=1,
+                    confirmed=(self.confirm_frames <= 1),
+                    score=float(det.score),
+                )
+                self._next_id += 1
+                self.tracks.append(tr)
+
+        return self.confirmed_tracks(t_s)
+
+    def confirmed_tracks(self, t_s: float, kind: Optional[str] = None) -> list[SceneTrack3D]:
+        self.prune(t_s)
+        return [
+            tr for tr in self.tracks
+            if tr.confirmed and (kind is None or tr.kind == kind)
+        ]
+
+    def nearest_robot(
+        self,
+        pos_world: np.ndarray,
+        t_s: float,
+        *,
+        max_dist_xy: float = 0.80,
+    ) -> Optional[SceneTrack3D]:
+        best = None
+        best_d = float(max_dist_xy)
+        for tr in self.confirmed_tracks(t_s, kind='robot'):
+            d = float(np.linalg.norm(tr.pos_world[:2] - pos_world[:2]))
+            if d <= best_d:
+                best_d = d
+                best = tr
+        return best
+
+
 class CausalBallReasoner:
     """4-regime Dynamic Bayesian Network for ball-agent causal inference."""
 
@@ -172,6 +323,11 @@ class CausalBallReasoner:
         self.last_contact_ratio: float = 0.0
         self.last_accel_mps2: float = 0.0
         self.pass_targets_world: list[tuple[str, np.ndarray, float]] = []  # (kind, pos_w, t_mono)
+        self.scene_tracker = SceneObjectTracker3D()
+        self.possessor_robot_id: Optional[int] = None
+        self.last_possessor_id: Optional[int] = None
+        self.last_possessor_t: float = 0.0
+        self.last_pass_target_label: Optional[str] = None
 
     def reset(self):
         self.probs = np.array([0.85, 0.05, 0.05, 0.05], dtype=float)
@@ -185,10 +341,48 @@ class CausalBallReasoner:
         self.last_occ_ratio = 0.0
         self.last_contact_ratio = 0.0
         self.last_accel_mps2 = 0.0
+        self.scene_tracker.reset()
+        self.possessor_robot_id = None
+        self.last_possessor_id = None
+        self.last_possessor_t = 0.0
+        self.last_pass_target_label = None
 
     def update_scene_targets(self, targets: list[tuple[str, np.ndarray]], t_s: float):
         """Cache 3D world positions of other robots / goalposts for pass/shoot priors."""
         self.pass_targets_world = [(k, p.copy(), t_s) for k, p in targets]
+
+    def update_scene_detections(
+        self,
+        detections: list[SceneObjectDetection],
+        t_s: float,
+        *,
+        ball_pos_world: Optional[np.ndarray] = None,
+        ball_visible: bool = True,
+    ) -> list[SceneTrack3D]:
+        """P1-6: Track multi-robot + goalpost 3D IDs and infer semantic ball possession."""
+        confirmed = self.scene_tracker.update(detections, t_s)
+        if confirmed:
+            self.pass_targets_world = [(tr.kind, tr.pos_world.copy(), tr.last_seen_t) for tr in confirmed]
+
+        if ball_pos_world is not None:
+            possessor = self.scene_tracker.nearest_robot(ball_pos_world, t_s, max_dist_xy=0.75)
+            if possessor is not None:
+                self.possessor_robot_id = possessor.track_id
+                self.last_possessor_id = possessor.track_id
+                self.last_possessor_t = t_s
+                self.last_contact_t = max(self.last_contact_t, t_s)
+                # Bridge depth-occluder dropouts at longer range using the tracked robot's 3D state
+                if self.agent_pos is None or (t_s - self.agent_last_t) > 0.20:
+                    self.agent_pos = possessor.pos_world.copy()
+                    self.agent_vel = possessor.vel_world.copy()
+                    self.agent_last_t = t_s
+                    if ball_visible:
+                        self.ball_agent_offset = (
+                            0.65 * self.ball_agent_offset + 0.35 * (ball_pos_world - possessor.pos_world)
+                        )
+            else:
+                self.possessor_robot_id = None
+        return confirmed
 
     def update_agent_obs(
         self,
@@ -339,12 +533,49 @@ class CausalBallReasoner:
             return self.agent_pos + self.agent_vel * dt + self.ball_agent_offset
         return None
 
-    def best_pass_target_world(self, origin_world: np.ndarray, t_s: float) -> Optional[np.ndarray]:
-        """Return the highest-priority 3D pass/shoot target (other robot / goalpost) if fresh."""
+    def best_pass_target_world(
+        self,
+        origin_world: np.ndarray,
+        t_s: float,
+        *,
+        ball_vel_world: Optional[np.ndarray] = None,
+    ) -> Optional[np.ndarray]:
+        """Return the highest-priority 3D pass/shoot target (excluding the kicking/possessor robot)."""
         best_p = None
+        best_label = None
         best_score = -1e9
-        agent_v = self.agent_vel
-        v_norm = float(np.linalg.norm(agent_v[:2]))
+
+        # Prefer actual ball velocity vector right after kick; fall back to agent/foot motion vector
+        dir_v = None
+        if ball_vel_world is not None and float(np.linalg.norm(ball_vel_world[:2])) > 0.20:
+            dir_v = ball_vel_world[:2]
+        elif float(np.linalg.norm(self.agent_vel[:2])) > 0.12:
+            dir_v = self.agent_vel[:2]
+        v_norm = float(np.linalg.norm(dir_v)) if dir_v is not None else 0.0
+
+        active_kicker = self.possessor_robot_id
+        if active_kicker is None and self.last_possessor_id is not None and (t_s - self.last_possessor_t) <= 1.5:
+            active_kicker = self.last_possessor_id
+
+        confirmed = self.scene_tracker.confirmed_tracks(t_s)
+        if confirmed:
+            for tr in confirmed:
+                if tr.kind == 'robot' and active_kicker is not None and tr.track_id == active_kicker:
+                    continue  # Never predict a robot passing to itself!
+                vec = tr.pos_world - origin_world
+                dist = float(np.linalg.norm(vec[:2]))
+                if dist < 0.6 or dist > 6.5:
+                    continue
+                align = float(np.dot(vec[:2], dir_v) / (dist * v_norm)) if v_norm > 1e-3 else 0.0
+                bonus = 0.25 if tr.kind == 'robot' else 0.15
+                sc = align + bonus - 0.08 * dist
+                if sc > best_score:
+                    best_score = sc
+                    best_p = tr.pos_world
+                    best_label = f'{tr.kind}:{tr.track_id}'
+            self.last_pass_target_label = best_label
+            return best_p
+
         for kind, pos_w, ts in self.pass_targets_world:
             if (t_s - ts) > 2.0:
                 continue
@@ -352,18 +583,20 @@ class CausalBallReasoner:
             dist = float(np.linalg.norm(vec[:2]))
             if dist < 0.6 or dist > 6.0:
                 continue
-            align = 0.0
-            if v_norm > 0.12:
-                align = float(np.dot(vec[:2], agent_v[:2]) / (dist * v_norm))
+            align = float(np.dot(vec[:2], dir_v) / (dist * v_norm)) if v_norm > 1e-3 else 0.0
             bonus = 0.25 if kind == 'robot' else 0.10
             sc = align + bonus - 0.08 * dist
             if sc > best_score:
                 best_score = sc
                 best_p = pos_w
+                best_label = kind
+        self.last_pass_target_label = best_label
         return best_p
 
     def to_dict(self, t_s: float) -> dict:
         fresh = self.agent_pos is not None and (t_s - self.agent_last_t) <= 0.65
+        robots = self.scene_tracker.confirmed_tracks(t_s, kind='robot')
+        goalposts = self.scene_tracker.confirmed_tracks(t_s, kind='goalpost')
         return {
             'regime': self.regime,
             'confidence': round(self.confidence, 2),
@@ -372,4 +605,15 @@ class CausalBallReasoner:
             'agent_speed': round(float(np.linalg.norm(self.agent_vel)), 2) if fresh else 0.0,
             'occ_ratio': round(self.last_occ_ratio, 2),
             'contact_ratio': round(self.last_contact_ratio, 2),
+            'possessor_robot_id': self.possessor_robot_id,
+            'pass_target': self.last_pass_target_label,
+            'tracked_robots': [
+                {
+                    'id': tr.track_id,
+                    'pos': [round(float(v), 2) for v in tr.pos_world],
+                    'speed': round(float(np.linalg.norm(tr.vel_world[:2])), 2),
+                }
+                for tr in robots
+            ],
+            'tracked_goalposts': len(goalposts),
         }

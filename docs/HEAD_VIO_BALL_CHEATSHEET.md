@@ -125,15 +125,31 @@ ros2 launch humanoid_localization vio_d435.launch.py \
 ROS_DOMAIN_ID=20 ./scripts/run_cuvslam.sh imu_fusion:=true
 ```
 
-### Launch `ball_detection_node` (TensorRT FP16 + 180° Flip + Scene Objects)
+### Launch `ball_detection_node` (TensorRT FP16 + GPU 180° Flip + ROI Crop-Zoom + Scene Objects)
 ```bash
 ros2 run humanoid_vision ball_detection_node --ros-args \
-  -p model_path:="$PWD/.deps/tensorrt/td-perception-u8-fp16.engine" \
+  -p model_path:="$PWD/.deps/tensorrt/td-perception-u8-rot180-fp16.engine" \
   -p target_class_id:=0 \
   -p track_target:=true \
   -p rotate_180:=true \
+  -p engine_rotates_180:=true \
+  -p roi_zoom_enable:=true \
   -p tracker.max_coast_s:=0.30 \
   -p show_image:=false
+```
+
+### Rebuild Native Jetson TensorRT FP16 Engine (Zero-Copy GPU 180° Flip + Zero Cross-Device Warning)
+```bash
+# Optional: fuse 180-deg flip into ONNX GPU preprocessing (zero CPU cv::rotate!)
+python3 scripts/make_u8_input_onnx.py \
+  .deps/tensorrt/td-perception-u8.onnx \
+  .deps/tensorrt/td-perception-u8-rot180.onnx --rotate-180
+
+cd .deps/tensorrt
+trtexec --onnx=td-perception-u8-rot180.onnx \
+  --saveEngine=td-perception-u8-rot180-fp16.engine \
+  --fp16 --memPoolSize=workspace:512 --builderOptimizationLevel=3 \
+  --timingCacheFile=timing.cache
 ```
 
 ### Launch `vio_stream` (HTTP `:8766`)
@@ -163,8 +179,10 @@ python3 scripts/sts3215_bench/sts3215_web/server.py --mock --http-port 8765
 | `/localization/odom` | 30 Hz | Robot base pose in `world` (`vio_localizer`) |
 | `/camera/camera/color/image_raw` | 60 Hz | D435 RGB (raw upside-down) |
 | `/camera/camera/aligned_depth_to_color/image_raw` | 30 Hz | Passive stereo depth aligned to RGB (`emitter_enabled=0`) |
-| `/vision/target_track` | ~58 Hz | Tracked ball 2D bbox (`score=0` = coasting prediction) |
-| `/vision/ball_3d_position` | ~58 Hz | Ball 3D optical-frame point from 7×7 median aligned depth |
+| `/vision/ball_detections` | ~58 Hz | Raw post-NMS multi-candidate ball bboxes (pre-2D-tracker, fed directly to 3D EKF) |
+| `/vision/ball_roi_hint` | 20 Hz | 3D-EKF-projected pixel prior `(u, v)` guiding secondary ROI crop-and-zoom on misses |
+| `/vision/target_track` | ~58 Hz | Legacy 2D-tracked ball bbox (`score=0` = coasting prediction; automatic fallback) |
+| `/vision/ball_3d_position` | ~58 Hz | Ball 3D optical-frame point from adaptive foreground 30th-percentile aligned depth |
 | `/vision/scene_objects` | ~58 Hz | `goalpost` (class 1) & `robot` (class 2) detections for pass/shoot priors |
 | `/head/bridge_status` | 1 Hz | JSON health, 3D EKF ball pose/vel, depth source, causal regime posterior |
 

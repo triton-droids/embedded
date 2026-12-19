@@ -43,6 +43,7 @@ from std_msgs.msg import String
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 from .ball_ekf import (
+    BallCandidate,
     BallEKF3D,
     DEFAULT_T_CAM_OPT,
     build_zigzag_scan_waypoints,
@@ -51,8 +52,12 @@ from .ball_ekf import (
     quat_to_matrix,
     solve_head_look_at_ik,
 )
-from .causal_tracker import CausalBallReasoner, analyze_depth_occluder
+from .causal_tracker import CausalBallReasoner, SceneObjectDetection, analyze_depth_occluder
 from .fusion import matrix_to_quat, transform
+
+
+def _stamp_to_sec(stamp) -> float:
+    return float(stamp.sec) + float(stamp.nanosec) * 1e-9
 
 # ST LSM6DSO sensitivities matching pico_head_stream_mpy.py:
 #   CTRL1_XL = 0x58 -> +-4g, 0.122 mg/LSB
@@ -518,6 +523,8 @@ class PicoHeadBridge(Node):
             'track_ball_3d_topic': '/vision/ball_3d_position',
             'track_depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
             'track_scene_topic': '/vision/scene_objects',
+            'track_raw_detections_topic': '/vision/ball_detections',
+            'track_roi_hint_topic': '/vision/ball_roi_hint',
             'odom_topic': '/localization/odom',
             'track_scan_high_pitch_deg': -12.0,
             'track_scan_low_pitch_deg': -36.0,
@@ -552,6 +559,9 @@ class PicoHeadBridge(Node):
         self.imu_pub = self.create_publisher(Imu, str(self.p['imu_topic']), qos_profile_sensor_data)
         self.joint_pub = self.create_publisher(JointState, str(self.p['joint_states_topic']), 10)
         self.status_pub = self.create_publisher(String, '/head/bridge_status', 2)
+        self.roi_hint_pub = self.create_publisher(
+            PointStamped, str(self.p['track_roi_hint_topic']), qos_profile_sensor_data
+        )
         self.tf_broadcaster = TransformBroadcaster(self)
         self.static_tf_broadcaster = StaticTransformBroadcaster(self)
 
@@ -627,11 +637,14 @@ class PicoHeadBridge(Node):
         self._t_world_base = np.eye(4, dtype=float)
         self._latest_depth_m: Optional[float] = None
         self._latest_depth_mono = 0.0
+        self._latest_depth_stamp_s = 0.0
         self._latest_depth_img: Optional[np.ndarray] = None
         self._latest_depth_img_mono = 0.0
+        self._latest_depth_img_stamp_s = 0.0
         self._last_ball_raw_box = (320.0, 240.0, 60.0, 60.0)
         self._causal = CausalBallReasoner()
         self._last_causal_eval_mono = 0.0
+        self._raw_det_active_mono = 0.0
         self.create_subscription(
             CameraInfo,
             str(self.p['track_camera_info_topic']),
@@ -667,6 +680,12 @@ class PicoHeadBridge(Node):
                 RosDetection2DArray,
                 str(self.p['track_scene_topic']),
                 self._on_scene_objects,
+                qos_profile_sensor_data,
+            )
+            self.create_subscription(
+                RosDetection2DArray,
+                str(self.p['track_raw_detections_topic']),
+                self._on_ball_detections,
                 qos_profile_sensor_data,
             )
         if RosDetection2D is not None:
@@ -1011,24 +1030,25 @@ class PicoHeadBridge(Node):
             with self._lock:
                 self._latest_depth_m = z
                 self._latest_depth_mono = time.monotonic()
+                self._latest_depth_stamp_s = _stamp_to_sec(msg.header.stamp)
 
     def _on_aligned_depth(self, msg: RosImage):
         if msg.encoding != '16UC1' or msg.width <= 0 or msg.height <= 0:
             return
         now = time.monotonic()
-        # Keep latest aligned depth frame at ~15 Hz to stay ultra-light on CPU (< 0.4 ms/frame)
+        # Keep latest aligned depth frame at ~20 Hz to tighten RGB-Depth alignment (< 0.4 ms/frame)
         with self._lock:
-            if (now - self._latest_depth_img_mono) < 0.06:
+            if (now - self._latest_depth_img_mono) < 0.045:
                 return
             arr = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width).copy()
             self._latest_depth_img = arr
             self._latest_depth_img_mono = now
+            self._latest_depth_img_stamp_s = _stamp_to_sec(msg.header.stamp)
 
     def _on_scene_objects(self, msg):
+        """P1-6: Deproject robot/goalpost detections to 3D world frame & update persistent 3D IDs."""
         now = time.monotonic()
         with self._lock:
-            if self._latest_depth_img is None or (now - self._latest_depth_img_mono) > 0.4:
-                return
             ym = self._by_name['yaw']
             pm = self._by_name['pitch']
             if ym.pos is None or pm.pos is None:
@@ -1036,35 +1056,53 @@ class PicoHeadBridge(Node):
             yaw_rad = ticks_to_rad(ym.pos, float(self.p['yaw_sign']), float(self.p['yaw_offset_rad']))
             pitch_rad = ticks_to_rad(pm.pos, float(self.p['pitch_sign']), float(self.p['pitch_offset_rad']))
             t_w_opt = self._t_world_base @ self._head_fk_mat(yaw_rad, pitch_rad) @ DEFAULT_T_CAM_OPT
-            dimg = self._latest_depth_img
-            dh, dw = dimg.shape
-            targets = []
+            dimg = self._latest_depth_img if (self._latest_depth_img is not None and (now - self._latest_depth_img_mono) <= 0.40) else None
+            scene_dets: list[SceneObjectDetection] = []
             for det in msg.detections:
                 if not det.results:
                     continue
                 cid = str(det.results[0].hypothesis.class_id)
+                sc = float(det.results[0].hypothesis.score)
                 kind = 'goalpost' if cid == '1' else ('robot' if cid == '2' else None)
-                if kind is None:
+                if kind is None or sc < 0.25:
                     continue
-                ux = int(_clamp(round(det.bbox.center.position.x), 4, dw - 5))
-                vy = int(_clamp(round(det.bbox.center.position.y), 4, dh - 5))
-                patch = dimg[vy - 4:vy + 5, ux - 4:ux + 5]
-                nz = patch[patch > 200]
-                if nz.size == 0:
-                    continue
-                z_m = float(np.median(nz)) * 0.001
-                if not (0.3 <= z_m <= 6.5):
+                cu = float(det.bbox.center.position.x)
+                cv = float(det.bbox.center.position.y)
+                bw = float(det.bbox.size_x)
+                bh = float(det.bbox.size_y)
+
+                z_m = None
+                if dimg is not None:
+                    dh, dw = dimg.shape
+                    r = max(4, min(20, int(round(min(bw, bh) * 0.20))))
+                    x0, x1 = max(0, int(round(cu)) - r), min(dw, int(round(cu)) + r + 1)
+                    y0, y1 = max(0, int(round(cv)) - r), min(dh, int(round(cv)) + r + 1)
+                    if x1 > x0 and y1 > y0:
+                        patch = dimg[y0:y1, x0:x1]
+                        nz = patch[(patch >= 250) & (patch <= 6500)]
+                        if nz.size >= 5:
+                            # 30th percentile foreground depth locks onto the robot/post instead of background
+                            z_m = float(np.percentile(nz, 30)) * 0.001
+                if z_m is None:
+                    # Monocular size fallback when D435 passive depth has holes at 3-6 m
+                    if kind == 'robot' and bh >= 35.0 and self._track_fy > 1.0:
+                        z_m = self._track_fy * 0.85 / bh
+                    elif kind == 'goalpost' and bw >= 8.0 and self._track_fx > 1.0:
+                        z_m = self._track_fx * 0.10 / bw
+                if z_m is None or not (0.3 <= z_m <= 6.5):
                     continue
                 p_opt = np.array(
-                    [(ux - self._track_cx0) * z_m / self._track_fx,
-                     (vy - self._track_cy0) * z_m / self._track_fy,
+                    [(cu - self._track_cx0) * z_m / self._track_fx,
+                     (cv - self._track_cy0) * z_m / self._track_fy,
                      z_m],
                     dtype=float,
                 )
                 p_w = t_w_opt[:3, :3] @ p_opt + t_w_opt[:3, 3]
-                targets.append((kind, p_w))
-            if targets:
-                self._causal.update_scene_targets(targets, now)
+                scene_dets.append(SceneObjectDetection(kind=kind, pos_world=p_w, score=sc))
+            b_pos = self._ball_ekf.x[:3].copy() if self._ball_ekf.initialized else None
+            self._causal.update_scene_detections(
+                scene_dets, now, ball_pos_world=b_pos, ball_visible=self._track_measured
+            )
 
     def _eval_causal_locked(self, now: float, ym: _MotorState, pm: _MotorState, *, ball_visible: bool) -> str:
         """Run depth foot/occluder analysis + 4-regime Causal DBN update at <= 16 Hz."""
@@ -1138,8 +1176,229 @@ class PicoHeadBridge(Node):
             self._track_vel_px = (float(msg.vector.x), float(msg.vector.y))
             self._track_vel_mono = time.monotonic()
 
+    def _sample_box_depth_locked(
+        self, u: float, v: float, bw: float, bh: float, now: float, img_stamp_s: float = 0.0
+    ) -> tuple[Optional[float], float]:
+        """P1-4: Foreground-biased (30th percentile) depth + exact RGB-to-Depth timestamp skew."""
+        if self._latest_depth_img is not None and (now - self._latest_depth_img_mono) <= 0.20:
+            dimg = self._latest_depth_img
+            dh, dw = dimg.shape
+            r = max(3, min(24, int(round(min(bw, bh) * 0.22))))
+            x0, x1 = max(0, int(round(u)) - r), min(dw, int(round(u)) + r + 1)
+            y0, y1 = max(0, int(round(v)) - r), min(dh, int(round(v)) + r + 1)
+            if x1 > x0 and y1 > y0:
+                patch = dimg[y0:y1, x0:x1]
+                nz = patch[(patch >= 250) & (patch <= 6500)]
+                if nz.size >= 5:
+                    if img_stamp_s > 0.0 and self._latest_depth_img_stamp_s > 0.0:
+                        dt_s = abs(img_stamp_s - self._latest_depth_img_stamp_s)
+                    else:
+                        dt_s = max(0.0, now - self._latest_depth_img_mono)
+                    return float(np.percentile(nz, 30)) * 0.001, dt_s
+        if self._latest_depth_m is not None and (now - self._latest_depth_mono) <= 0.18:
+            if img_stamp_s > 0.0 and self._latest_depth_stamp_s > 0.0:
+                dt_s = abs(img_stamp_s - self._latest_depth_stamp_s)
+            else:
+                dt_s = max(0.0, now - self._latest_depth_mono)
+            return self._latest_depth_m, dt_s
+        return None, 0.0
+
+    def _on_ball_detections(self, msg):
+        """P0-3 + P1-4: Zero-lag raw multi-candidate path -> single-stage 3D EKF with timestamp-aware depth."""
+        now = time.monotonic()
+        img_stamp_s = _stamp_to_sec(msg.header.stamp)
+        with self._lock:
+            self._raw_det_active_mono = now
+            ym = self._by_name['yaw']
+            pm = self._by_name['pitch']
+            if (
+                ym.pos is None or pm.pos is None
+                or ym.soft_min is None or ym.soft_max is None
+                or pm.soft_min is None or pm.soft_max is None
+            ):
+                return
+
+            yaw_rad = ticks_to_rad(ym.pos, float(self.p['yaw_sign']), float(self.p['yaw_offset_rad']))
+            pitch_rad = ticks_to_rad(pm.pos, float(self.p['pitch_sign']), float(self.p['pitch_offset_rad']))
+            t_w_opt = self._t_world_base @ self._head_fk_mat(yaw_rad, pitch_rad) @ DEFAULT_T_CAM_OPT
+            _, gy, gz = self._imu_gyro_filt
+            head_omega = math.hypot(gy, gz)
+
+            cands = []
+            for det in msg.detections:
+                sc = float(det.results[0].hypothesis.score) if det.results else 0.0
+                if sc <= 0.0:
+                    continue
+                cu = float(det.bbox.center.position.x)
+                cv = float(det.bbox.center.position.y)
+                bw = float(det.bbox.size_x)
+                bh = float(det.bbox.size_y)
+                dm, dt_s = self._sample_box_depth_locked(cu, cv, bw, bh, now, img_stamp_s)
+                cands.append(BallCandidate(u=cu, v=cv, box_w_px=bw, box_h_px=bh, score=sc, depth_m=dm, depth_dt_s=dt_s))
+
+            matched = self._ball_ekf.associate_and_update(
+                cands, t_s=now,
+                fx=self._track_fx, fy=self._track_fy, cx0=self._track_cx0, cy0=self._track_cy0,
+                t_world_opt=t_w_opt, head_omega_rad_s=head_omega,
+            )
+
+            if matched is not None:
+                measured = True
+                cx, cy, bw, bh, score = matched.u, matched.v, matched.box_w_px, matched.box_h_px, matched.score
+                tid = str(self._ball_ekf.track_id)
+                self._track_last_measured_mono = now
+                self._track_coast_frames = 0
+                self._track_score = score
+                self._search_had_lock = True
+                self._search_phase = 'idle'
+                self._search_scan_legs = 0
+                self._search_scan_round = 0
+                self._search_cooldown_until = 0.0
+                self._search_waypoints.clear()
+                self._last_ball_raw_box = (cx, cy, bw, bh)
+                u_up = (self._track_img_w - cx) if self._track_upside_down else cx
+                v_up = (self._track_img_h - cy) if self._track_upside_down else cy
+                self._last_ball_uv_norm = (
+                    _clamp(u_up / max(1.0, self._track_img_w), 0.0, 1.0),
+                    _clamp(v_up / max(1.0, self._track_img_h), 0.0, 1.0),
+                )
+            elif (
+                self._ball_ekf.initialized
+                and self._track_last_measured_mono > 0.0
+                and (now - self._track_last_measured_mono) <= float(self.p['track_coast_max_s'])
+            ):
+                measured = False
+                self._track_coast_frames += 1
+                proj = self._ball_ekf.project_to_pixel(
+                    t_world_opt=t_w_opt, fx=self._track_fx, fy=self._track_fy,
+                    cx0=self._track_cx0, cy0=self._track_cy0,
+                    img_w=self._track_img_w, img_h=self._track_img_h,
+                )
+                cx, cy = proj if proj is not None else self._last_ball_raw_box[:2]
+                bw, bh = self._last_ball_raw_box[2], self._last_ball_raw_box[3]
+                tid = str(self._ball_ekf.track_id)
+            else:
+                return
+
+            self._track_last_seen_mono = now
+            self._track_target_id = tid
+            self._track_measured = measured
+            self._eval_causal_locked(now, ym, pm, ball_visible=measured)
+            self._command_track_from_ekf_locked(now, ym, pm, cx, cy, measured=measured)
+
+    def _command_track_from_ekf_locked(self, now: float, ym: _MotorState, pm: _MotorState, cx: float, cy: float, *, measured: bool):
+        vx, vy = self._track_vel_px if (now - self._track_vel_mono) <= 0.25 else (0.0, 0.0)
+        _, gy, gz = self._imu_gyro_filt
+        w_yaw_dps, w_pitch_dps = compute_gyro_compensated_ball_vel(
+            cx=cx, cy=cy, vx_px_s=vx, vy_px_s=vy,
+            fx=self._track_fx, fy=self._track_fy,
+            cx0=self._track_cx0, cy0=self._track_cy0,
+            upside_down=self._track_upside_down,
+            gyro_y_rad_s=gy, gyro_z_rad_s=gz,
+        )
+        self._track_world_vel_dps = (w_yaw_dps, w_pitch_dps)
+
+        y_lo, y_hi, p_lo, p_hi = self._track_bounds_locked(ym, pm)
+        deadband = float(self.p['track_deadband_deg'])
+        max_step = float(self.p['track_max_step_deg'])
+        gain_scale = 1.0 if measured else float(self.p['track_coast_gain_scale'])
+        lead_s = float(self.p['track_lead_s']) if measured else 0.0
+        ticks_per_deg = STS_TICKS_PER_REV / 360.0
+
+        if self._ball_ekf.initialized:
+            p_cur_w = self._ball_ekf.x[:3]
+            p_lead_w = self._ball_ekf.predict_position_ahead(lead_s)
+            t_bw = invert_se3(self._t_world_base)
+            p_cur_b = t_bw[:3, :3] @ p_cur_w + t_bw[:3, 3]
+            p_lead_b = t_bw[:3, :3] @ p_lead_w + t_bw[:3, 3]
+            _, _, err_yaw_now, err_pitch_now = solve_head_look_at_ik(
+                target_base=p_cur_b, fk_fn=self._head_fk_mat, t_cam_opt=DEFAULT_T_CAM_OPT,
+                upside_down=self._track_upside_down,
+                yaw_pos=ym.pos, yaw_min=y_lo, yaw_max=y_hi,
+                pitch_pos=pm.pos, pitch_min=p_lo, pitch_max=p_hi,
+                yaw_sign_fk=float(self.p['yaw_sign']), pitch_sign_fk=float(self.p['pitch_sign']),
+                yaw_offset_rad=float(self.p['yaw_offset_rad']), pitch_offset_rad=float(self.p['pitch_offset_rad']),
+                yaw_sign_track=float(self.p['track_yaw_sign']), pitch_sign_track=float(self.p['track_pitch_sign']),
+                iters=1,
+            )
+            y_ik, p_ik, err_yaw_lead, err_pitch_lead = solve_head_look_at_ik(
+                target_base=p_lead_b, fk_fn=self._head_fk_mat, t_cam_opt=DEFAULT_T_CAM_OPT,
+                upside_down=self._track_upside_down,
+                yaw_pos=ym.pos, yaw_min=y_lo, yaw_max=y_hi,
+                pitch_pos=pm.pos, pitch_min=p_lo, pitch_max=p_hi,
+                yaw_sign_fk=float(self.p['yaw_sign']), pitch_sign_fk=float(self.p['pitch_sign']),
+                yaw_offset_rad=float(self.p['yaw_offset_rad']), pitch_offset_rad=float(self.p['pitch_offset_rad']),
+                yaw_sign_track=float(self.p['track_yaw_sign']), pitch_sign_track=float(self.p['track_pitch_sign']),
+                iters=3,
+            )
+            self._track_err_yaw_deg = err_yaw_now
+            self._track_err_pitch_deg = err_pitch_now
+            self._track_lead_deg = (
+                _clamp(err_yaw_lead - err_yaw_now, -float(self.p['track_max_lead_deg']), float(self.p['track_max_lead_deg'])),
+                _clamp(err_pitch_lead - err_pitch_now, -float(self.p['track_max_lead_deg']), float(self.p['track_max_lead_deg'])),
+            )
+
+            def _damped_ik_step(cur_pos: int, ik_goal: int, err_deg: float, kp: float, lo: int, hi: int) -> Optional[int]:
+                if abs(err_deg) <= deadband:
+                    return None
+                delta_deg = (ik_goal - cur_pos) / ticks_per_deg
+                if abs(delta_deg) <= deadband:
+                    return None
+                eff_deg = delta_deg - math.copysign(deadband, delta_deg)
+                step_deg = _clamp(kp * eff_deg, -max_step, max_step)
+                return int(_clamp(int(round(cur_pos + step_deg * ticks_per_deg)), lo, hi))
+
+            yaw_goal = _damped_ik_step(ym.pos, y_ik, err_yaw_lead, float(self.p['track_kp_yaw']) * gain_scale, y_lo, y_hi)
+            pitch_goal = _damped_ik_step(pm.pos, p_ik, err_pitch_lead, float(self.p['track_kp_pitch']) * gain_scale, p_lo, p_hi)
+        else:
+            max_lead = float(self.p['track_max_lead_deg'])
+            lead_yaw = _clamp(w_yaw_dps * lead_s, -max_lead, max_lead)
+            lead_pitch = _clamp(w_pitch_dps * lead_s, -max_lead, max_lead)
+            self._track_lead_deg = (lead_yaw, lead_pitch)
+            yaw_goal, pitch_goal, err_yaw, err_pitch = compute_visual_track_targets(
+                cx=cx, cy=cy, img_w=self._track_img_w, img_h=self._track_img_h,
+                fx=self._track_fx, fy=self._track_fy, cx0=self._track_cx0, cy0=self._track_cy0,
+                upside_down=self._track_upside_down,
+                yaw_pos=ym.pos, yaw_min=y_lo, yaw_max=y_hi,
+                pitch_pos=pm.pos, pitch_min=p_lo, pitch_max=p_hi,
+                yaw_sign=float(self.p['track_yaw_sign']), pitch_sign=float(self.p['track_pitch_sign']),
+                kp_yaw=float(self.p['track_kp_yaw']) * gain_scale,
+                kp_pitch=float(self.p['track_kp_pitch']) * gain_scale,
+                deadband_deg=deadband, max_step_deg=max_step,
+                lead_yaw_deg=lead_yaw, lead_pitch_deg=lead_pitch, max_lead_deg=max_lead,
+            )
+            self._track_err_yaw_deg = err_yaw
+            self._track_err_pitch_deg = err_pitch
+
+        if not self._auto_track or self._estop or not self._connected:
+            return
+        if not (ym.torque and pm.torque):
+            self._auto_track = False
+            self._pending_moves.clear()
+            return
+        if now - self._track_last_cmd_mono < 0.04:
+            return
+
+        sp = int(_clamp(min(self._speed, int(self.p['track_max_speed'])), SPEED_MIN, SPEED_MAX))
+        sent_any = False
+        for m, goal in ((ym, yaw_goal), (pm, pitch_goal)):
+            if goal is None:
+                continue
+            prev = self._track_last_goal.get(m.name)
+            if prev is not None and abs(goal - prev) < 3 and abs(goal - m.pos) < 6:
+                continue
+            m.target = goal
+            self._pending_moves[m.name] = (goal, sp)
+            self._track_last_goal[m.name] = goal
+            sent_any = True
+        if sent_any:
+            self._track_last_cmd_mono = now
+
     def _on_target_track(self, msg):
         now = time.monotonic()
+        # Defer to zero-lag raw /vision/ball_detections when active (avoids 2D+3D double filtering).
+        if (now - self._raw_det_active_mono) <= 0.5:
+            return
         score = float(msg.results[0].hypothesis.score) if msg.results else 0.0
         cx = float(msg.bbox.center.position.x)
         cy = float(msg.bbox.center.position.y)
@@ -1195,7 +1454,10 @@ class PicoHeadBridge(Node):
             t_w_opt = self._t_world_base @ t_b_opt
 
             # 1. Update 3D world-frame EKF (R^3 -> R^2 pinhole + adaptive D435 depth / mono fallback)
-            depth_m = self._latest_depth_m if (now - self._latest_depth_mono) <= 0.15 else None
+            img_stamp_s = _stamp_to_sec(msg.header.stamp)
+            depth_m, depth_dt_s = self._sample_box_depth_locked(cx, cy, bw, bh, now, img_stamp_s)
+            _, gy, gz = self._imu_gyro_filt
+            head_omega = math.hypot(gy, gz)
             if measured:
                 self._ball_ekf.update(
                     t_s=now,
@@ -1209,6 +1471,8 @@ class PicoHeadBridge(Node):
                     cy0=self._track_cy0,
                     t_world_opt=t_w_opt,
                     depth_m=depth_m,
+                    depth_dt_s=depth_dt_s,
+                    head_omega_rad_s=head_omega,
                 )
             elif self._ball_ekf.initialized:
                 self._ball_ekf.predict(now)
@@ -1378,12 +1642,38 @@ class PicoHeadBridge(Node):
         self._pending_moves['yaw'] = (wy, sp)
         self._pending_moves['pitch'] = (wp, sp)
 
+    def _publish_roi_hint_locked(self, now: float, ym: _MotorState, pm: _MotorState):
+        """P0-2: Project 3D EKF world ball into raw optical pixels for ball_detection_node ROI zoom."""
+        if (
+            not self._ball_ekf.initialized
+            or ym.pos is None or pm.pos is None
+            or self._track_last_measured_mono <= 0.0
+            or (now - self._track_last_measured_mono) > 1.5
+        ):
+            return
+        yaw_rad = ticks_to_rad(ym.pos, float(self.p['yaw_sign']), float(self.p['yaw_offset_rad']))
+        pitch_rad = ticks_to_rad(pm.pos, float(self.p['pitch_sign']), float(self.p['pitch_offset_rad']))
+        t_w_opt = self._t_world_base @ self._head_fk_mat(yaw_rad, pitch_rad) @ DEFAULT_T_CAM_OPT
+        proj = self._ball_ekf.project_to_pixel(
+            t_world_opt=t_w_opt, fx=self._track_fx, fy=self._track_fy,
+            cx0=self._track_cx0, cy0=self._track_cy0,
+            img_w=self._track_img_w, img_h=self._track_img_h, lead_s=0.05,
+        )
+        if proj is None:
+            return
+        hint = PointStamped()
+        hint.header.stamp = self.get_clock().now().to_msg()
+        hint.header.frame_id = 'camera_color_optical_frame'
+        hint.point.x = proj[0]
+        hint.point.y = proj[1]
+        hint.point.z = float(max(self._last_ball_raw_box[2], self._last_ball_raw_box[3]))
+        self.roi_hint_pub.publish(hint)
+
     def _track_search_tick(self):
-        """20 Hz human-like lost-ball FSM:
-        coast -> edge follow-through (or interior occlusion guard hold) -> periodic 2D zig-zag scan (up to 10 rounds) -> wait.
-        """
+        """20 Hz human-like lost-ball FSM + 3D EKF ROI hint publisher."""
         now = time.monotonic()
         with self._lock:
+            self._publish_roi_hint_locked(now, self._by_name['yaw'], self._by_name['pitch'])
             if not self._auto_track or self._estop or not self._connected:
                 if self._search_phase != 'idle':
                     self._reset_search_locked()
@@ -1477,7 +1767,9 @@ class PicoHeadBridge(Node):
             if self._search_phase == 'idle':
                 # Causal Pass/Kick prior: if a kick happened and a pass/goalpost 3D target exists, look there first!
                 if causal_reg == 'kick_pass' and self._ball_ekf.initialized:
-                    pass_w = self._causal.best_pass_target_world(self._ball_ekf.x[:3], now)
+                    pass_w = self._causal.best_pass_target_world(
+                        self._ball_ekf.x[:3], now, ball_vel_world=self._ball_ekf.x[3:]
+                    )
                     if pass_w is not None:
                         t_bw = invert_se3(self._t_world_base)
                         p_b = t_bw[:3, :3] @ pass_w + t_bw[:3, 3]
@@ -1690,6 +1982,8 @@ class PicoHeadBridge(Node):
             'ball_vel': b_vel,
             'depth_m': None if (not ekf_ok or self._ball_ekf.last_depth_m is None) else round(float(self._ball_ekf.last_depth_m), 2),
             'depth_src': self._ball_ekf.last_depth_src if ekf_ok else 'none',
+            'depth_dt_ms': round(self._ball_ekf.last_depth_dt_s * 1000.0, 1) if ekf_ok else 0.0,
+            'depth_sigma_m': round(self._ball_ekf.last_depth_sigma_m, 3) if ekf_ok else 0.0,
             'reproj_px': round(self._ball_ekf.last_reproj_err_px, 1) if ekf_ok else 0.0,
             'age_s': None if age is None else round(age, 2),
             'search_phase': self._search_phase,

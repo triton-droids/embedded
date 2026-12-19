@@ -35,7 +35,21 @@ WEB_PORT="${WEB_PORT:-8765}"
 ENABLE_STREAM="${ENABLE_STREAM:-true}"
 STREAM_PORT="${STREAM_PORT:-8766}"
 ENABLE_YOLO="${ENABLE_YOLO:-true}"
-MODEL_PATH="${MODEL_PATH:-$REPO_ROOT/.deps/tensorrt/td-perception-u8-fp16.engine}"
+if [[ -z "${MODEL_PATH:-}" ]]; then
+  if [[ "$CAMERA_UPSIDE_DOWN" == "true" && -f "$REPO_ROOT/.deps/tensorrt/td-perception-u8-rot180-fp16.engine" ]]; then
+    MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-u8-rot180-fp16.engine"
+  else
+    MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-u8-fp16.engine"
+  fi
+fi
+if [[ -z "${ENGINE_ROTATES_180:-}" ]]; then
+  if [[ "$MODEL_PATH" == *"rot180"* ]]; then
+    ENGINE_ROTATES_180="true"
+  else
+    ENGINE_ROTATES_180="false"
+  fi
+fi
+ROI_ZOOM_ENABLE="${ROI_ZOOM_ENABLE:-true}"
 MAX_COAST_S="${MAX_COAST_S:-0.30}"
 LOG_DIR="${LOG_DIR:-/tmp}"
 
@@ -60,8 +74,17 @@ echo "[run_head_vio_ball] Starting Docker cuVSLAM (imu_fusion:=$IMU_FUSION, cont
 P2=$!
 
 if [[ "$ENABLE_YOLO" == "true" ]]; then
-  echo "[run_head_vio_ball] Starting ball_detection_node (model=$MODEL_PATH, rotate_180=$CAMERA_UPSIDE_DOWN)"
-  ros2 run humanoid_vision ball_detection_node --ros-args     -p model_path:="$MODEL_PATH"     -p target_class_id:=0     -p track_target:=true     -p rotate_180:="$CAMERA_UPSIDE_DOWN"     -p tracker.max_coast_s:="$MAX_COAST_S"     -p show_image:=false     > "$LOG_DIR/vio_live_ball.log" 2>&1 &
+  echo "[run_head_vio_ball] Starting ball_detection_node (model=$MODEL_PATH, rotate_180=$CAMERA_UPSIDE_DOWN, gpu_rot180=$ENGINE_ROTATES_180, roi_zoom=$ROI_ZOOM_ENABLE)"
+  ros2 run humanoid_vision ball_detection_node --ros-args \
+    -p model_path:="$MODEL_PATH" \
+    -p target_class_id:=0 \
+    -p track_target:=true \
+    -p rotate_180:="$CAMERA_UPSIDE_DOWN" \
+    -p engine_rotates_180:="$ENGINE_ROTATES_180" \
+    -p roi_zoom_enable:="$ROI_ZOOM_ENABLE" \
+    -p tracker.max_coast_s:="$MAX_COAST_S" \
+    -p show_image:=false \
+    > "$LOG_DIR/vio_live_ball.log" 2>&1 &
   P3=$!
 fi
 
