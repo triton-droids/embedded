@@ -19,11 +19,12 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(vision_msgs REQUIRED)
 
-add_library(humanoid_obstacle_core src/obstacle_avoidance.cpp)
+add_library(humanoid_obstacle_core src/obstacle_avoidance.cpp src/ground_plane.cpp)
 target_compile_features(humanoid_obstacle_core PUBLIC cxx_std_17)
 target_include_directories(humanoid_obstacle_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -33,7 +34,7 @@ ament_target_dependencies(humanoid_obstacle_core PUBLIC sensor_msgs)
 add_executable(depth_obstacle_node src/depth_obstacle_node.cpp)
 target_link_libraries(depth_obstacle_node humanoid_obstacle_core)
 ament_target_dependencies(depth_obstacle_node
-  geometry_msgs nav_msgs rclcpp sensor_msgs tf2 tf2_ros vision_msgs)
+  geometry_msgs nav_msgs rclcpp sensor_msgs std_msgs tf2 tf2_ros vision_msgs)
 
 add_executable(avoidance_node src/avoidance_node.cpp)
 target_link_libraries(avoidance_node humanoid_obstacle_core)
@@ -51,6 +52,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_obstacle_avoidance test/test_obstacle_avoidance.cpp)
   target_link_libraries(test_obstacle_avoidance humanoid_obstacle_core)
+  ament_add_gtest(test_ground_plane test/test_ground_plane.cpp)
+  target_link_libraries(test_ground_plane humanoid_obstacle_core)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

@@ -86,6 +86,8 @@ struct Grid
 
 using Path = std::vector<Vec2>;
 
+struct Plane;
+
 Box network_to_image(
   double cx, double cy, double box_width, double box_height,
   int image_width, int image_height, int network_size = 640);
@@ -139,9 +141,12 @@ public:
     const DepthImage & depth_mm, const CameraIntrinsics & intrinsics,
     const Transform3 * odom_from_camera = nullptr,
     const Vec2 * robot_xy = nullptr) const;
+  // With `ground_cam` (camera-frame ground plane), point height is measured
+  // from that plane instead of odom z.
   void update(
     double stamp_s, const DepthImage & depth_mm, const CameraIntrinsics & intrinsics,
-    const Transform3 & odom_from_camera, const Vec2 * robot_xy = nullptr);
+    const Transform3 & odom_from_camera, const Vec2 * robot_xy = nullptr,
+    const Plane * ground_cam = nullptr);
   std::pair<Grid, Vec2> to_grid(double stamp_s, Vec2 center_xy);
 
 private:

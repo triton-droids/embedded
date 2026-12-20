@@ -19,12 +19,14 @@
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
 #include "tf2/exceptions.hpp"
 #include "tf2/time.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 #include "vision_msgs/msg/detection2_d_array.hpp"
 
+#include "humanoid_obstacle_cpp/ground_plane.hpp"
 #include "humanoid_obstacle_cpp/obstacle_avoidance.hpp"
 
 namespace humanoid_obstacle_cpp
@@ -198,6 +200,18 @@ public:
     costmap_resolution_ = declare_parameter<double>("costmap_resolution", 0.05);
     costmap_size_m_ = declare_parameter<double>("costmap_size_m", 6.0);
     tf_timeout_s_ = declare_parameter<double>("tf_timeout_s", 0.05);
+    ground_fit_ = declare_parameter<bool>("ground_fit", false);
+    ground_topic_ = declare_parameter<std::string>("ground_topic", "/obstacles/ground_plane");
+    ground_cloud_topic_ = declare_parameter<std::string>(
+      "ground_cloud_topic", "/obstacles/above_ground_points");
+    ground_params_.prior_band_m = declare_parameter<double>("ground_prior_band_m", 0.15);
+    ground_params_.inlier_threshold_m = declare_parameter<double>("ground_inlier_threshold_m", 0.03);
+    ground_params_.max_tilt_rad =
+      declare_parameter<double>("ground_max_tilt_deg", 8.0) * M_PI / 180.0;
+    ground_params_.max_offset_shift_m = declare_parameter<double>("ground_max_offset_shift_m", 0.10);
+    ground_params_.min_inliers = static_cast<std::size_t>(
+      std::max<std::int64_t>(3, declare_parameter<std::int64_t>("ground_min_inliers", 200)));
+    ground_params_.min_inlier_ratio = declare_parameter<double>("ground_min_inlier_ratio", 0.40);
 
     const std::array<double, 9> positive{{
       ball_hold_s_, static_cast<double>(stride_), max_range_m_, cloud_rate_hz_, voxel_size_,
@@ -224,6 +238,12 @@ public:
 
     const auto sensor_qos = rclcpp::SensorDataQoS();
     cloud_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(cloud_topic_, sensor_qos);
+    if (ground_fit_) {
+      ground_publisher_ = create_publisher<std_msgs::msg::Float64MultiArray>(
+        ground_topic_, rclcpp::QoS(rclcpp::KeepLast(5)));
+      ground_cloud_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+        ground_cloud_topic_, sensor_qos);
+    }
     costmap_publisher_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
       costmap_topic_, rclcpp::QoS(rclcpp::KeepLast(2)).reliable());
     depth_subscription_ = create_subscription<sensor_msgs::msg::Image>(
@@ -441,6 +461,50 @@ private:
     }
   }
 
+  // Fits the floor around the TF prior; returns it only when the fit is valid
+  // so the voxel grid otherwise keeps its odom-z height test.
+  std::optional<Plane> fit_ground(
+    const std::vector<Vec3> & points, const std::string & frame,
+    const sensor_msgs::msg::Image & message, bool publish)
+  {
+    const Plane prior = ground_prior_in_camera(
+      lookup_transform(base_frame_, frame, message.header.stamp));
+    const auto start = SteadyClock::now();
+    const GroundPlaneResult result = estimate_ground_plane(points, prior, ground_params_);
+    const double fit_ms =
+      std::chrono::duration<double, std::milli>(SteadyClock::now() - start).count();
+    if (publish) {
+      std_msgs::msg::Float64MultiArray diag;
+      // valid, nx, ny, nz, camera_height, prior_camera_height, tilt_deg,
+      // height_shift_m, inliers, candidates, fit_ms  (fitted plane in camera
+      // frame, reported even when rejected; see `valid`)
+      diag.data = {
+        result.valid ? 1.0 : 0.0, result.fitted.normal.x, result.fitted.normal.y,
+        result.fitted.normal.z, result.fitted.offset, prior.offset,
+        result.tilt_rad * 180.0 / M_PI, result.offset_shift_m,
+        static_cast<double>(result.inliers), static_cast<double>(result.candidates), fit_ms};
+      ground_publisher_->publish(diag);
+      std::vector<Vec3> above;
+      above.reserve(points.size() / 4);
+      for (const Vec3 & point : points) {
+        const double height = signed_distance(result.plane, point);
+        if (height >= min_obstacle_height_m_ && height <= max_obstacle_height_m_) {
+          above.push_back(point);
+        }
+      }
+      ground_cloud_publisher_->publish(pack_pointcloud2(above, message.header.stamp, frame));
+      RCLCPP_INFO_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "ground %s: height %.3f m (tf %.3f), tilt %.2f deg, inliers %zu/%zu, %.2f ms",
+        result.reason.c_str(), result.fitted.offset, prior.offset,
+        result.tilt_rad * 180.0 / M_PI, result.inliers, result.candidates, fit_ms);
+    }
+    if (!result.valid) {
+      return std::nullopt;
+    }
+    return result.plane;
+  }
+
   void process_depth(sensor_msgs::msg::Image::ConstSharedPtr message)
   {
     const auto info = camera_info_;
@@ -454,7 +518,7 @@ private:
     const bool cloud_due = !last_cloud_wall_ ||
       now - *last_cloud_wall_ >= std::chrono::duration<double>(1.0 / cloud_rate_hz_);
     if (!publish_local_costmap_) {
-      if (!publish_cloud_ || !cloud_due) {
+      if (!(publish_cloud_ || ground_fit_) || !cloud_due) {
         return;
       }
     }
@@ -480,13 +544,21 @@ private:
       const Vec2 robot_xy{odom_from_base.translation.x, odom_from_base.translation.y};
       const std::vector<Vec3> points = voxel_grid_->extract_points_cam(
         *depth, intrinsics, &odom_from_camera, &robot_xy);
-      if (publish_cloud_ && cloud_due) {
-        cloud_publisher_->publish(pack_pointcloud2(points, message->header.stamp, frame));
+      if (cloud_due) {
+        if (publish_cloud_) {
+          cloud_publisher_->publish(pack_pointcloud2(points, message->header.stamp, frame));
+        }
         last_cloud_wall_ = now;
+      }
+      std::optional<Plane> ground;
+      if (ground_fit_) {
+        ground = fit_ground(points, frame, *message, cloud_due);
       }
       if (publish_local_costmap_) {
         const double stamp_s = key * 1.0e-9;
-        voxel_grid_->update(stamp_s, *depth, intrinsics, odom_from_camera, &robot_xy);
+        voxel_grid_->update(
+          stamp_s, *depth, intrinsics, odom_from_camera, &robot_xy,
+          ground ? &*ground : nullptr);
         auto [grid, origin] = voxel_grid_->to_grid(stamp_s, robot_xy);
         nav_msgs::msg::OccupancyGrid costmap;
         costmap.header.stamp = message->header.stamp;
@@ -535,6 +607,10 @@ private:
   double costmap_resolution_{0.05};
   double costmap_size_m_{6.0};
   double tf_timeout_s_{0.05};
+  bool ground_fit_{false};
+  std::string ground_topic_;
+  std::string ground_cloud_topic_;
+  GroundPlaneParams ground_params_{};
 
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
@@ -549,6 +625,8 @@ private:
 
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_publisher_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr costmap_publisher_;
+  rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr ground_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr ground_cloud_publisher_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_subscription_;
   rclcpp::Subscription<vision_msgs::msg::Detection2DArray>::SharedPtr detections_subscription_;

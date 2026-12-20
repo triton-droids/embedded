@@ -1,4 +1,5 @@
 #include "humanoid_obstacle_cpp/obstacle_avoidance.hpp"
+#include "humanoid_obstacle_cpp/ground_plane.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -599,7 +600,7 @@ std::vector<Vec3> TemporalVoxelGrid::extract_points_cam(
 
 void TemporalVoxelGrid::update(
   double stamp_s, const DepthImage & depth_mm, const CameraIntrinsics & intrinsics,
-  const Transform3 & odom_from_camera, const Vec2 * robot_xy)
+  const Transform3 & odom_from_camera, const Vec2 * robot_xy, const Plane * ground_cam)
 {
   if (!finite(stamp_s) || !valid_transform(odom_from_camera)) {
     return;
@@ -609,7 +610,8 @@ void TemporalVoxelGrid::update(
       depth_mm, intrinsics, &odom_from_camera, robot_xy))
   {
     const Vec3 point = transform_point(odom_from_camera, camera_point);
-    if (point.z < min_obstacle_height_m_ || point.z > max_obstacle_height_m_) {
+    const double height = ground_cam ? signed_distance(*ground_cam, camera_point) : point.z;
+    if (!finite(height) || height < min_obstacle_height_m_ || height > max_obstacle_height_m_) {
       continue;
     }
     const auto voxel = std::make_tuple(
