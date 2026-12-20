@@ -501,14 +501,17 @@ def main() -> int:
     p.add_argument("--kick", metavar="CHECKPOINT", help="a gated kick policy (Booster-K1-Kick)")
     p.add_argument("--settle", type=float, default=1.0, help="seconds to stand before a kick")
     p.add_argument("--walk-vx", type=float, default=0.0,
-                   help="headless --kick: first walk at this speed for 2 s, then stop --settle s")
+                   help="headless --kick: first walk at this speed for --walk-s, then stop --settle s")
+    p.add_argument("--walk-s", type=float, default=2.0,
+                   help="headless --kick: seconds of walking at --walk-vx (sets the gait phase at the stop)")
     p.add_argument("--no-ball", action="store_true",
                    help="headless --kick: no ball to touch; the kick sees a virtual one where it would be")
     args = p.parse_args()
     if args.viewer:
         return run_viewer(args.kick, args.settle)
     if args.kick:
-        return run_headless_kick(args.kick, args.settle, args.video, args.walk_vx, ball=not args.no_ball)
+        return run_headless_kick(args.kick, args.settle, args.video, args.walk_vx, args.walk_s,
+                                 ball=not args.no_ball)
     return run_headless(args.video, args.save_actions)
 
 
