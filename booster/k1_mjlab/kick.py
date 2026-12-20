@@ -81,6 +81,7 @@ from mjlab.utils.lab_api.math import (
     yaw_quat,
 )
 
+from k1_mjlab import stance_gate
 from k1_mjlab.ball import (
     BALL,
     BALL_CONTACT_SENSOR,
@@ -167,6 +168,10 @@ class TaskModeCommandCfg(CommandTermCfg):
     speed_level, instead of the velocity term's uniform ranges."""
     start_speed_level: int = 0
     """The speed_level at the start (the curriculum raises it)."""
+    stance_gate: bool = False
+    """Walk, stop, kick: when the kick is due, start it only if the feet
+    stand as in the clip's first frame; otherwise re-step and check again
+    (stance_gate.py)."""
 
     def build(self, env: ManagerBasedRlEnv) -> TaskModeCommand:
         return TaskModeCommand(self, env)
@@ -220,6 +225,13 @@ class TaskModeCommand(CommandTerm):
         self.speed_level = cfg.start_speed_level
         self.level_kicks = 0
         self.level_fails = 0
+        # Stance gate (stance_gate.py): re-steps taken before this episode's
+        # kick, and the step the current re-step began (-1: none running).
+        self.feet_ids = [robot.body_names.index(b) for b in stance_gate.FEET]
+        self.clip_stance_dx = stance_gate.clip_stance_dx(self.clip)
+        self.resteps = torch.zeros(n, dtype=torch.long, device=dev)
+        self.restep_at = torch.full((n,), -1, dtype=torch.long, device=dev)
+        self.stance_err_at_kick = torch.full((n,), float("nan"), device=dev)
 
     @property
     def command(self) -> torch.Tensor:
@@ -324,6 +336,9 @@ class TaskModeCommand(CommandTerm):
         self.kick_started[env_ids] = False
         self.ball_touched[env_ids] = False
         self.aim_angle[env_ids] = 0.0
+        self.resteps[env_ids] = 0
+        self.restep_at[env_ids] = -1
+        self.stance_err_at_kick[env_ids] = float("nan")
         self.clip_t[env_ids] = 0
         if self.cfg.walk_before_kick_s is not None:
             # Walk, stop, kick: loco mode first, the kick planned.
@@ -416,8 +431,21 @@ class TaskModeCommand(CommandTerm):
         # Walk, stop, kick: a planned kick starts when its step comes.
         self.episode_step += 1
         start = (self.kick_at >= 0) & ~self.kick_started & (self.episode_step >= self.kick_at)
+        if bool(start.any()):
+            err = self.stance_error()
+            self.stance_err_at_kick = torch.where(start, err, self.stance_err_at_kick)
+            if self.cfg.stance_gate:
+                # Off the clip's stance and re-steps left: re-step instead.
+                restep = start & (err.abs() > stance_gate.STANCE_TOL) & (self.resteps < stance_gate.MAX_RESTEPS)
+                self.resteps += restep.long()
+                self.restep_at = torch.where(restep, self.episode_step, self.restep_at)
+                self.kick_at = torch.where(
+                    restep, self.episode_step + round(stance_gate.RESTEP_TOTAL_S / self._env.step_dt), self.kick_at
+                )
+                start &= ~restep
         start_ids = start.nonzero(as_tuple=False).squeeze(-1)
         if len(start_ids) > 0:
+            self.restep_at[start_ids] = -1
             self._start_kick(start_ids)
         # The velocity term may have re-drawn or re-aimed its command this step.
         self._zero_velocity_command()
@@ -443,6 +471,18 @@ class TaskModeCommand(CommandTerm):
     def _zero_velocity_command(self) -> None:
         twist = self._env.command_manager.get_term(self.cfg.velocity_command_name)
         twist.vel_command_b[self.is_kick | self.stopping] = 0.0
+        # A re-step walks straight ahead on its own schedule.
+        stepping = (self.restep_at >= 0) & ~self.kick_started
+        if bool(stepping.any()):
+            t = (self.episode_step - self.restep_at).float() * self._env.step_dt
+            twist.vel_command_b[:, 0] = torch.where(stepping, stance_gate.restep_vx(t), twist.vel_command_b[:, 0])
+
+    def stance_error(self) -> torch.Tensor:
+        """The feet's stance minus the clip's first frame's (stance_gate.py), m."""
+        robot = self._env.scene[self.cfg.robot_name].data
+        pos = robot.body_link_pos_w
+        return stance_gate.stance_error(pos[:, self.feet_ids[0]], pos[:, self.feet_ids[1]],
+                                        robot.root_link_quat_w, self.clip_stance_dx)
 
     def _update_metrics(self) -> None:
         pass

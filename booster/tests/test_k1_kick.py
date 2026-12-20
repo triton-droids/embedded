@@ -25,6 +25,10 @@ What must hold, and why:
   paper's (times the group scale 0.5); the predicted miss follows the
   ball's straight, slowing path; KickAimPPO starts from kick_swing15_v1's
   actor and critic and trains what KickPPO trains.
+- Stance gate: the re-step command follows its schedule; a robot standing
+  in its default pose is within tolerance of the clip's first stance; a
+  failed check re-steps (0.4 m/s, kick postponed) instead of kicking, and
+  after MAX_RESTEPS the kick starts anyway.
 """
 
 from __future__ import annotations
@@ -39,7 +43,7 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.utils.lab_api.math import matrix_from_quat
 
-from k1_mjlab import kick_rewards
+from k1_mjlab import kick_rewards, stance_gate
 from k1_mjlab.critic_only import CRITIC_CHECKPOINT
 from k1_mjlab.env_cfg import (
     BALL_MASS_SCALE,
@@ -471,6 +475,43 @@ class ShootingTest(unittest.TestCase):
             self.assertEqual(trainable, expected)
             in_optimizer = {id(p) for g in ppo.optimizer.param_groups for p in g["params"]}
             self.assertEqual(in_optimizer, expected | {id(p) for p in critic.parameters()})
+        finally:
+            env.close()
+
+
+class StanceGateTest(unittest.TestCase):
+    def test_restep_schedule(self):
+        G = stance_gate
+        t = [0.0, 0.59, G.RESTEP_S + 0.5 * G.RESTEP_RAMP_S, G.RESTEP_S + G.RESTEP_RAMP_S, G.RESTEP_TOTAL_S]
+        want = [G.RESTEP_VX, G.RESTEP_VX, 0.5 * G.RESTEP_VX, 0.0, 0.0]
+        for ti, wi in zip(t, want, strict=True):
+            self.assertAlmostEqual(G.restep_vx(ti), wi, places=6)
+        torch.testing.assert_close(G.restep_vx(torch.tensor(t)), torch.tensor(want))
+
+    def test_gate_resteps_then_kicks(self):
+        env = make_walk_kick_env(num_envs=2)
+        try:
+            env.reset()
+            task = env.command_manager.get_term("task")
+            twist = env.command_manager.get_term("twist")
+            # Standing in the default pose: feet side by side, within tolerance.
+            self.assertTrue((task.stance_error().abs() < stance_gate.STANCE_TOL).all(), task.stance_error())
+            task.cfg.stance_gate = True
+            action = torch.zeros(env.num_envs, 20)
+            kick_at = int(task.kick_at[0])
+            with mock.patch.object(stance_gate, "STANCE_TOL", -1.0):  # every check fails
+                for _ in range(kick_at + 1):
+                    env.step(action)
+                self.assertFalse(task.is_kick.any())
+                self.assertTrue((task.resteps == 1).all())
+                self.assertTrue(torch.allclose(twist.vel_command_b[:, 0], torch.tensor(stance_gate.RESTEP_VX)))
+                restep_steps = round(stance_gate.RESTEP_TOTAL_S / env.step_dt)
+                self.assertTrue((task.kick_at == kick_at + restep_steps).all())
+                # Out of re-steps: the kick starts anyway.
+                for _ in range(stance_gate.MAX_RESTEPS * restep_steps + 1):
+                    env.step(action)
+                self.assertTrue(task.kick_started.all())
+                self.assertTrue((task.resteps == stance_gate.MAX_RESTEPS).all())
         finally:
             env.close()
 

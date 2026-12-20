@@ -295,6 +295,32 @@ class K1KickPolicy(K1WalkPolicy):
         return h
 
 
+def stance_gate_steps(model: mujoco.MjModel, data: mujoco.MjData, policy: "K1KickPolicy",
+                      on_step=None) -> tuple[int, float]:
+    """The stance gate before a kick (k1_mjlab/stance_gate.py), from a robot
+    already stopped: re-step until the feet stand as in the clip's first
+    frame (or MAX_RESTEPS). on_step() runs after every policy step (e.g. to
+    film). Returns (re-steps taken, final stance error in m)."""
+    from k1_mjlab import stance_gate as G
+
+    feet = [model.body(b).id for b in G.FEET]
+    clip_dx = G.clip_stance_dx(policy.clip)
+
+    def error() -> float:
+        return float(G.stance_error(data.xpos[feet[0]], data.xpos[feet[1]], data.qpos[3:7], clip_dx))
+
+    resteps = 0
+    while abs(error()) > G.STANCE_TOL and resteps < G.MAX_RESTEPS:
+        resteps += 1
+        for i in range(round(G.RESTEP_TOTAL_S / POLICY_DT)):
+            pd_step(model, data, policy.step(data, (G.restep_vx(i * POLICY_DT), 0.0, 0.0)))
+            if on_step is not None:
+                on_step()
+            if fallen(data):
+                return resteps, error()
+    return resteps, error()
+
+
 def fallen(data: mujoco.MjData) -> bool:
     """Booster's safety stop: body tilted more than 60 degrees."""
     return projected_gravity(data.qpos[3:7].astype(np.float32))[2] > -0.5
@@ -355,11 +381,12 @@ def run_headless(video: str | None, actions_out: str | None) -> int:
 
 
 def run_headless_kick(checkpoint: str, settle: float, video: str | None,
-                      walk_vx: float = 0.0, walk_s: float = 2.0, ball: bool = True) -> int:
+                      walk_vx: float = 0.0, walk_s: float = 2.0, ball: bool = True,
+                      gate: bool = False) -> int:
     """(Walk at walk_vx for walk_s,) stand or stop for settle seconds, kick,
     stand, walk: does the kick work outside mjlab? ball=False: no ball to
-    touch, the kick sees a virtual one. A fall ends the run; the video keeps
-    1.5 s more of it."""
+    touch, the kick sees a virtual one. gate: the stance gate before the kick
+    (stance_gate_steps). A fall ends the run; the video keeps 1.5 s more of it."""
     model, data = make_sim(ball=True)
     policy = K1KickPolicy(checkpoint)
     policy.physical_ball = ball
@@ -383,7 +410,15 @@ def run_headless_kick(checkpoint: str, settle: float, video: str | None,
             renderer.update_scene(data, cam)
             frames.append(renderer.render())
 
+    def record_step():  # one more policy step taken
+        nonlocal step
+        step += 1
+        record()
+
     for n, cmd, label, kick in phases:
+        if kick and gate:
+            resteps, err = stance_gate_steps(model, data, policy, record_step)
+            print(f"        stance gate: {resteps} re-step(s), stance error {err:+.3f} m")
         if kick:
             print(f"        speed at kick start {np.linalg.norm(data.qvel[:2]):.2f} m/s")
             policy.start_kick(model, data)
@@ -504,6 +539,9 @@ def main() -> int:
                    help="headless --kick: first walk at this speed for --walk-s, then stop --settle s")
     p.add_argument("--walk-s", type=float, default=2.0,
                    help="headless --kick: seconds of walking at --walk-vx (sets the gait phase at the stop)")
+    p.add_argument("--stance-gate", action="store_true",
+                   help="headless --kick: before the kick, re-step until the feet stand as in the clip "
+                        "(k1_mjlab/stance_gate.py)")
     p.add_argument("--no-ball", action="store_true",
                    help="headless --kick: no ball to touch; the kick sees a virtual one where it would be")
     args = p.parse_args()
@@ -511,7 +549,7 @@ def main() -> int:
         return run_viewer(args.kick, args.settle)
     if args.kick:
         return run_headless_kick(args.kick, args.settle, args.video, args.walk_vx, args.walk_s,
-                                 ball=not args.no_ball)
+                                 ball=not args.no_ball, gate=args.stance_gate)
     return run_headless(args.video, args.save_actions)
 
 

@@ -226,7 +226,13 @@ no fall, and with `--ball` hit, ball speed, direction error) runs locally or
 as the Antioch scenario `kick_table` (`booster/scenarios/kick_table.py`).
 Each kick walks a random 2–3 s (`--walk-jitter`), so the stop lands at
 different gait phases; `--sim mujoco` runs the same rows in plain MuJoCo,
-`--video` films one env per row:
+`--video` films one env per row. `--stance-gate` checks the feet before each
+kick (`k1_mjlab/stance_gate.py`): if they stand more than 7 cm front/back
+off the clip's first frame, the robot re-steps (0.4 m/s for 0.6 s, slows to
+0 over 1 s, stands 1 s) and is checked again, up to 4 times. Booster's walk
+does not step below about 0.35 m/s, hence 0.4. `k1_walk.py --kick ...
+--walk-vx 1.0 --walk-s 2.25 --stance-gate --video out.mp4` shows one such
+kick in plain MuJoCo:
 
 ```bash
 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \

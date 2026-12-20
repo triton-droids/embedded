@@ -47,6 +47,12 @@ spread over --workers processes, no-fall only (no ball), the walk times
 seeded. A fall uses mjlab's criteria (trunk tilt > 70 deg or trunk below
 0.30 m).
 
+--stance-gate: when the stop ends, the kick starts only once the feet stand
+as in the clip's first frame; otherwise the robot re-steps (0.4 m/s for
+0.6 s, slowing to 0 over 1 s, standing 1 s) and is checked again, up to 4
+times (k1_mjlab/stance_gate.py). Reported: re-steps per kick (mean, max) and
+the stance error at the kick. Both sims.
+
 --video (mjlab only): also records env 0 of each row as
 kick_table_<speed>.mp4, until its episode ends or 1.5 s after it falls. To
 show the fall, falls don't end episodes then: the script checks the same
@@ -113,6 +119,7 @@ def evaluate_row(args, fraction: float) -> dict:
     cfg.seed = args.seed
     task_cfg = cfg.commands["task"]
     task_cfg.aim_range = 0.0
+    task_cfg.stance_gate = args.stance_gate
     twist = cfg.commands["twist"]  # one fixed command, never redrawn
     twist.ranges.lin_vel_x = (vx, vx)
     twist.ranges.lin_vel_y = (0.0, 0.0)
@@ -170,7 +177,12 @@ def evaluate_row(args, fraction: float) -> dict:
 
     clip_dx = float(heading_dx(clip.body_pos_w[0, cf[0]], clip.body_pos_w[0, cf[1]], clip.body_quat_w[0, 0]))
 
-    steps = round((args.walk_s + args.stop_s + args.after_s + 1.5) / base.step_dt) + task.clip.num_frames + 10
+    from k1_mjlab import stance_gate
+
+    gate_s = stance_gate.MAX_RESTEPS * stance_gate.RESTEP_TOTAL_S if args.stance_gate else 0.0
+    steps = round((args.walk_s + args.walk_jitter + args.stop_s + gate_s + args.after_s + 1.5) / base.step_dt) \
+        + task.clip.num_frames + 10
+    resteps = torch.zeros(n, device=dev)
     step = 0
     fell_at = torch.full((n,), -1, dtype=torch.long, device=dev)
     with torch.no_grad():
@@ -188,6 +200,7 @@ def evaluate_row(args, fraction: float) -> dict:
                 body = robot.data.body_link_pos_w
                 dx = heading_dx(body[:, feet[0]], body[:, feet[1]], robot.data.root_link_quat_w)
                 stance_err = torch.where(new, (dx - clip_dx).abs(), stance_err)
+                resteps = torch.where(new, task.resteps.float(), resteps)
                 started |= new
             obs, _, dones, extras = env.step(actor(obs))
             if args.video:
@@ -241,20 +254,23 @@ def evaluate_row(args, fraction: float) -> dict:
         "speed_at_kick": mean(speed_at_kick, kicked),
         "stance_error_up": mean(stance_err, kicked & ~fell),
         "stance_error_fell": mean(stance_err, kicked & fell),
+        "resteps_mean": mean(resteps, kicked),
+        "resteps_max": float(resteps[kicked].max()) if kicked.any() else float("nan"),
     }
 
 
 _MJ = {}
 
 
-def _mujoco_run(job) -> tuple[bool, float]:
-    """One plain-MuJoCo kick: walk, stop, kick, stand. (fell, speed at kick)."""
+def _mujoco_run(job) -> tuple[bool, float, int, float]:
+    """One plain-MuJoCo kick: walk, stop, (stance gate,) kick, stand.
+    (fell, speed at kick, re-steps, |stance error| at the kick)."""
     import math
 
     import k1_walk as K
     import numpy as np
 
-    checkpoint, vx, walk_s, stop_s, after_s = job
+    checkpoint, vx, walk_s, stop_s, after_s, gate = job
     if checkpoint not in _MJ:  # one sim and policy per worker
         model, data = K.make_sim(ball=True)
         policy = K.K1KickPolicy(checkpoint)
@@ -271,15 +287,24 @@ def _mujoco_run(job) -> tuple[bool, float]:
     for steps, cmd in ((round(walk_s / K.POLICY_DT), (vx, 0.0, 0.0)), (round(stop_s / K.POLICY_DT), (0.0, 0.0, 0.0))):
         for _ in range(steps):
             K.pd_step(model, data, policy.step(data, cmd))
+    resteps, err = 0, float("nan")
+    if gate:
+        resteps, err = K.stance_gate_steps(model, data, policy)
+    else:
+        from k1_mjlab import stance_gate as G
+
+        feet = [model.body(b).id for b in G.FEET]
+        err = float(G.stance_error(data.xpos[feet[0]], data.xpos[feet[1]], data.qpos[3:7],
+                                   G.clip_stance_dx(policy.clip)))
     speed = float(np.linalg.norm(data.qvel[:2]))
     if down():
-        return True, speed
+        return True, speed, resteps, abs(err)
     policy.start_kick(model, data)
     for _ in range(policy.clip.num_frames + round(after_s / K.POLICY_DT)):
         K.pd_step(model, data, policy.step(data, (0.0, 0.0, 0.0)))
         if down():
-            return True, speed
-    return False, speed
+            return True, speed, resteps, abs(err)
+    return False, speed, resteps, abs(err)
 
 
 def evaluate_row_mujoco(args, fraction: float) -> dict:
@@ -291,17 +316,25 @@ def evaluate_row_mujoco(args, fraction: float) -> dict:
 
     vx = fraction * VX_RANGE[1]
     rng = random.Random(args.seed + round(1000 * fraction))
-    jobs = [(args.checkpoint, vx, args.walk_s + args.walk_jitter * rng.random(), args.stop_s, args.after_s)
-            for _ in range(args.runs_per_row)]
+    jobs = [(args.checkpoint, vx, args.walk_s + args.walk_jitter * rng.random(), args.stop_s, args.after_s,
+             args.stance_gate) for _ in range(args.runs_per_row)]
     with mp.get_context("spawn").Pool(args.workers) as pool:
         results = pool.map(_mujoco_run, jobs, chunksize=4)
-    fell = [f for f, _ in results]
-    speeds = [v for _, v in results]
+    fell = [r[0] for r in results]
+    speeds = [r[1] for r in results]
+    resteps = [r[2] for r in results]
     nan = float("nan")
+
+    def mean(values):
+        return sum(values) / len(values) if values else nan
+
     return {
         "fraction": fraction, "walk_vx": vx, "kicks": len(jobs), "fell_before": 0,
         "no_fall": 1.0 - sum(fell) / len(jobs), "hit": nan, "ball_speed": nan, "dir_error_deg": nan,
-        "speed_at_kick": sum(speeds) / len(speeds), "stance_error_up": nan, "stance_error_fell": nan,
+        "speed_at_kick": mean(speeds),
+        "stance_error_up": mean([r[3] for r in results if not r[0]]),
+        "stance_error_fell": mean([r[3] for r in results if r[0]]),
+        "resteps_mean": mean(resteps), "resteps_max": float(max(resteps)),
     }
 
 
@@ -326,7 +359,8 @@ def render(result: dict, out: Path) -> None:
     cols = columns(lab)
 
     md = [f"{result['checkpoint']} ({result['num_envs']} envs per row, walk {result['walk_s']} s, "
-          f"stop {result['stop_s']} s, {'real ball' if with_ball else 'no ball'}, "
+          f"stop {result['stop_s']} s{', stance gate' if result.get('stance_gate') else ''}, "
+          f"{'real ball' if with_ball else 'no ball'}, "
           f"{'plain MuJoCo' if result.get('sim') == 'mujoco' else 'mjlab'})", "",
           "| " + " | ".join([lab["state"], *cols]) + " |", "|" + "---|" * (len(cols) + 1)]
     for r in rows:
@@ -379,6 +413,8 @@ def main() -> None:
     p.add_argument("--walk-jitter", type=float, default=1.0,
                    help="each kick walks a random time in [--walk-s, --walk-s + this] s, so the "
                         "stop lands at different gait phases (0: every env stops at the same phase)")
+    p.add_argument("--stance-gate", action="store_true",
+                   help="re-step until the feet stand as in the clip before kicking (k1_mjlab/stance_gate.py)")
     p.add_argument("--video", action="store_true", help="mjlab: record env 0 of each row")
     p.add_argument("--runs-per-row", type=int, default=200, help="--sim mujoco: runs per row")
     p.add_argument("--workers", type=int, default=8, help="--sim mujoco: processes")
@@ -412,10 +448,13 @@ def main() -> None:
                 f"dir err {r['dir_error_deg']:.1f} deg  " if args.ball else "")
         print(f"{row_label(fraction):22s} no fall {100 * r['no_fall']:5.1f}%  {ball}"
               f"(kicks {r['kicks']}, fell before {r['fell_before']}, speed at kick {r['speed_at_kick']:.2f} m/s, "
-              f"stance error up {r['stance_error_up']:.3f} / fell {r['stance_error_fell']:.3f} m)",
+              f"stance error up {r['stance_error_up']:.3f} / fell {r['stance_error_fell']:.3f} m"
+              + (f", re-steps mean {r['resteps_mean']:.2f} max {r['resteps_max']:.0f}" if args.stance_gate else "")
+              + ")",
               flush=True)
     result = {"checkpoint": args.checkpoint, "num_envs": args.num_envs, "walk_s": args.walk_s,
               "stop_s": args.stop_s, "after_s": args.after_s, "seed": args.seed, "ball": args.ball, "sim": args.sim,
+              "stance_gate": args.stance_gate,
               "rows": rows}
     (out / "kick_table.json").write_text(json.dumps(result, indent=2))
     render(result, out)
