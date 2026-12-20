@@ -62,7 +62,7 @@ Writes kick_table.json, kick_table.md and kick_table.png into --out.
 --render JSON redraws the .md and .png from a saved kick_table.json.
 
     PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \\
-        --checkpoint booster/policies/k1_kick_v1.pt --out runs/kick_table/kick_v1
+        --stance-gate --out runs/kick_table/k1_kick
 """
 
 from __future__ import annotations
@@ -105,6 +105,7 @@ def evaluate_row(args, fraction: float) -> dict:
 
     from k1_mjlab.env_cfg import VX_RANGE, make_k1_kick_env_cfg
     from k1_mjlab.gated import GatedMLPModel
+    from k1_mjlab.kick import policy_clip
     from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 
     vx = fraction * VX_RANGE[1]
@@ -114,6 +115,7 @@ def evaluate_row(args, fraction: float) -> dict:
         walk_before_kick_s=(args.walk_s, args.walk_s + args.walk_jitter),
         stop_before_kick_s=(args.stop_s, args.stop_s),
         physical_ball=args.ball,
+        clip_file=str(policy_clip(args.checkpoint)),
     )
     cfg.scene.num_envs = args.num_envs
     cfg.seed = args.seed
@@ -401,7 +403,8 @@ def render(result: dict, out: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--checkpoint", help="a gated kick checkpoint (actor_state_dict)")
+    p.add_argument("--checkpoint", default=None,
+                   help="a gated kick policy (default policies/k1_kick.pt); its clip is read from it")
     p.add_argument("--speeds", type=float, nargs="+", default=[0.0, 0.25, 0.5, 1.0],
                    help="walk speed at kick start, fractions of the top forward speed")
     p.add_argument("--num-envs", type=int, default=1024)
@@ -432,7 +435,9 @@ def main() -> None:
         print(f"wrote {out}/kick_table.md, {out}/kick_table.png")
         return
     if not args.checkpoint:
-        p.error("--checkpoint (or --render)")
+        from k1_contract import KICK_POLICY
+
+        args.checkpoint = str(KICK_POLICY)
     if args.sim == "mujoco" and args.ball:
         p.error("--sim mujoco measures no-fall only (no --ball)")
     if args.device is None:

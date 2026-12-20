@@ -9,6 +9,8 @@ train a kick from it.
 |---|---|---|
 | `assets/K1/K1_22dof.xml` + `meshes/` | K1 MuJoCo model, 22 joints | `booster_assets` (BSD-3), see `UPSTREAM.txt` |
 | `policies/k1_walk.pt` | Booster's pre-trained K1 walking policy (TorchScript) | `booster_deploy` (Apache-2.0), see `UPSTREAM.txt` |
+| `policies/k1_kick.pt` | The current kick policy (gated: walk part = `k1_walk.pt`), on clip `kick_R_p000_t01_swing15` | ours, see `policies/UPSTREAM.txt` |
+| `policies/k1_kick_v1.pt`, `*_critic*.pt` | The first kick (clip `kick_R_p000_t01`) and the critics training starts from | ours |
 | `k1_contract.py` | The policy contract: joint order, default pose, gains, scales | ours, from `booster_deploy` |
 | `k1_walk.py` | Runs `k1_walk.pt` in MuJoCo with no dependency on `booster_deploy` | ours |
 | `k1_mjlab/` | The K1 as an mjlab training environment, and critic training for `k1_walk.pt` | ours |
@@ -31,14 +33,29 @@ booster/.venv/bin/python booster/k1_walk.py --video runs/videos/k1_walk.mp4
 booster/.venv/bin/python booster/k1_walk.py --viewer                       # type "vx vy wz" + Enter
 ```
 
-With `--kick <checkpoint>` (a `Booster-K1-Kick` checkpoint) the same script
-runs the gated kick policy: walk mode is still `k1_walk.pt`, and `k` in the
-viewer stops the robot, puts a ball in front of it and kicks. This needs
-mjlab's Python and `PYTHONPATH=booster`; on macOS the viewer needs `mjpython`:
+## Watch the kick in MuJoCo
 
 ```bash
-DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))") \
-PYTHONPATH=booster mjlab/.venv/bin/mjpython booster/k1_walk.py --viewer --kick <model.pt>
+booster/view_kick.sh                    # policies/k1_kick.pt
+booster/view_kick.sh <checkpoint.pt>    # another kick policy
+```
+
+A MuJoCo window opens; type in the terminal: `1 0 0` + Enter walks at
+1 m/s (`vx vy wz`), `k` stops, checks the stance (re-steps if the feet are
+staggered, `k1_mjlab/stance_gate.py`), puts a ball in front and kicks, `s`
+stops, `q` quits. The script runs `k1_walk.py --viewer --stance-gate --kick`
+with mjlab's Python (`mjpython` and its `DYLD_LIBRARY_PATH` on macOS).
+
+A kick policy names the clip it was trained on (key `clip` in the file), and
+every tool reads it from there. A training checkpoint (`model_*.pt`) has no
+such key: it gets `DEFAULT_KICK_CLIP` (`k1_mjlab/kick.py`), which
+`K1_KICK_CLIP=<name in motions/>` overrides. With `--kick` (default
+`policies/k1_kick.pt`) `k1_walk.py` also runs headless, e.g. walk 1 m/s for
+2.25 s, stop 1 s, gate, kick, as a video:
+
+```bash
+PYTHONPATH=booster mjlab/.venv/bin/python booster/k1_walk.py --kick --walk-vx 1.0 --walk-s 2.25 \
+    --stance-gate --no-ball --video runs/videos/kick.mp4
 ```
 
 The headless run walks through standing, 0.5 and 1.0 m/s forward, 0.3 m/s
@@ -166,11 +183,12 @@ K1_KICK_CRITIC=<model_499.pt> PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mj
     Booster-K1-Kick --env.scene.num-envs 4096
 ```
 
-The clip is `motions/kick_R_p000_t01.pt`; `K1_KICK_CLIP=<name in motions/>`
-picks another for training and for every tool that evaluates a kick, e.g.
-`K1_KICK_CLIP=kick_R_p000_t01_swing15` (the same kick, its swing 1.5x
-faster, made with the retargeting repo's `make_pt.py --swing`). Evaluate a
-policy with the clip it was trained on.
+These two train on `DEFAULT_KICK_CLIP` (`motions/kick_R_p000_t01.pt`);
+`K1_KICK_CLIP=<name in motions/>` picks another, e.g.
+`kick_R_p000_t01_swing15` (the same kick, its swing 1.5x faster, made with
+the retargeting repo's `make_pt.py --swing`; `policies/k1_kick.pt` was
+trained on it). To keep a run's result as a policy, copy its checkpoint into
+`policies/` with the clip's name under the key `clip`.
 
 ### Kick, aimed (paper Stage 3)
 
@@ -180,12 +198,11 @@ adds shooting rewards in kick mode (`SHOOTING_TERMS` in
 `k1_mjlab/kick_rewards.py`: ball to target, ball velocity towards it,
 predicted miss, foot direction at contact, foot near the ball before it),
 their weights ramped from 0 over 2000 iterations. One run, from a Stage 2
-policy's actor and critic (`K1_KICK_INIT`; default
-`policies/k1_kick_swing15_v1.pt`, trained on the swing15 clip, so set that
-clip):
+policy's actor and critic (`K1_KICK_INIT`; default `policies/k1_kick.pt`),
+on that policy's clip:
 
 ```bash
-K1_KICK_CLIP=kick_R_p000_t01_swing15 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
     Booster-K1-Kick-Aim --env.scene.num-envs 4096
 ```
 
@@ -236,19 +253,18 @@ kick in plain MuJoCo:
 
 ```bash
 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.kick_table \
-    --checkpoint booster/policies/k1_kick_v1.pt --out runs/kick_table/kick_v1
+    --stance-gate --out runs/kick_table/k1_kick     # --checkpoint: default policies/k1_kick.pt
 antioch scenario run kick_table --session <session> --set checkpoint=<project path> --set stop_s=1.0
 antioch scenario download <run id> -o runs/kick_table/<name>
 ```
 
-To measure a checkpoint (one kick per env; `--baseline` for Booster standing
-still), or to drive it by hand in a MuJoCo window (type `0.5` to walk at
-0.5 m/s, `k` to stop and kick, `q` to quit; macOS needs `mjpython` and the
-`DYLD_LIBRARY_PATH` shown):
+To measure a policy (one kick per env; `--baseline` for Booster standing
+still; `--checkpoint` defaults to `policies/k1_kick.pt`), or to drive it by
+hand in a MuJoCo window running mjlab's physics (`teleop`; the plain-MuJoCo
+window is `view_kick.sh` above):
 
 ```bash
-PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick \
-    --checkpoint <model.pt> --num-envs 32
+PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.check_kick --num-envs 32
 ```
 ```bash
 DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))") \

@@ -25,7 +25,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 @antioch.scenario(config=None, tags=["k1", "kick", "eval"])
 def kick_table(
     run: antioch.ScenarioRun,
-    checkpoint: str = antioch.param("booster/policies/k1_kick_v1.pt",
+    checkpoint: str = antioch.param("booster/policies/k1_kick.pt",
                                     description="Gated kick checkpoint, relative to the project"),
     speeds: str = antioch.param("0,0.25,0.5,1", description="Walk speeds before the kick, fractions of top speed"),
     num_envs: int = antioch.param(1024, description="Envs (kicks) per row", ge=1),

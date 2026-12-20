@@ -94,12 +94,30 @@ from k1_mjlab.kick_clip import MOTION_DIR, TRACKED_BODIES, KickClip
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
 
-# The kick clip: a name in booster/motions or a path. $K1_KICK_CLIP picks
-# another one for every user of this default (training, check_kick,
-# kick_table, k1_walk.py --kick), e.g. K1_KICK_CLIP=kick_R_p000_t01_swing15
-# (the swing played 1.5x faster, research notes 14.1).
-_clip = os.environ.get("K1_KICK_CLIP", "kick_R_p000_t01")
-DEFAULT_KICK_CLIP = Path(_clip) if _clip.endswith(".pt") else MOTION_DIR / f"{_clip}.pt"
+
+
+def clip_path(clip: str) -> Path:
+    """A clip name in booster/motions (no .pt), or a path to a .pt."""
+    return Path(clip) if clip.endswith(".pt") else MOTION_DIR / f"{clip}.pt"
+
+
+# The clip a kick task trains on when nothing else picks one: the
+# Stage 2 tasks (Booster-K1-Kick-Critic, Booster-K1-Kick) and a checkpoint
+# that does not name its clip. $K1_KICK_CLIP picks another, e.g.
+# kick_R_p000_t01_swing15 (the swing played 1.5x faster, notes 14.1).
+DEFAULT_KICK_CLIP = clip_path(os.environ.get("K1_KICK_CLIP", "kick_R_p000_t01"))
+
+
+def policy_clip(checkpoint) -> Path:
+    """The clip a kick policy was trained on. The kick policies in
+    booster/policies name it ("clip"); a training checkpoint (model_*.pt)
+    does not, so it gets DEFAULT_KICK_CLIP ($K1_KICK_CLIP). A policy run
+    with another clip than its own sees the wrong reference motion."""
+    import torch
+
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    clip = state.get("clip")
+    return clip_path(clip) if clip else DEFAULT_KICK_CLIP
 AIM_REF = math.radians(45.0)  # aim angle that maps to 1.0, as in the paper
 FUTURE_FRAMES = (0, 5, 10, 15)  # policy steps ahead (50 Hz): 0, 0.1, 0.2, 0.3 s
 TARGET_DISTANCE = 5.0  # m, the paper's D (Eq. 3)

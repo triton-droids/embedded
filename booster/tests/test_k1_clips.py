@@ -10,16 +10,23 @@ What must hold, and why:
   own root pose and joint angles (to 1 mm). This catches a clip made from
   another model (GMR's K1 has its hips 1.5 cm higher; make_pt.py corrects
   that) or columns in the wrong order.
+- Every kick policy in booster/policies names a clip that is in motions/,
+  and policy_clip reads it (k1_kick.pt: the swing15 clip); a checkpoint
+  without the key gets DEFAULT_KICK_CLIP.
 """
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import mujoco
 import numpy as np
-from k1_contract import JOINTS
-from k1_mjlab.kick import DEFAULT_KICK_CLIP
+import torch
+from k1_contract import HERE, JOINTS, KICK_POLICY
+
+from k1_mjlab.kick import DEFAULT_KICK_CLIP, policy_clip
 from k1_mjlab.kick_clip import MOTION_DIR, TRACKED_BODIES, load_clip
 from k1_mjlab.robot import get_spec
 
@@ -29,6 +36,18 @@ CLIPS = sorted(MOTION_DIR.glob("*.pt"))
 class ClipTest(unittest.TestCase):
     def test_default_clip_is_there(self):
         self.assertIn(DEFAULT_KICK_CLIP, CLIPS)
+
+    def test_kick_policies_name_their_clip(self):
+        policies = [p for p in (HERE / "policies").glob("k1_kick*.pt") if "critic" not in p.name]
+        self.assertIn(KICK_POLICY, policies)
+        for path in policies:
+            with self.subTest(policy=path.name):
+                self.assertIn(policy_clip(path), CLIPS)
+        self.assertEqual(policy_clip(KICK_POLICY).name, "kick_R_p000_t01_swing15.pt")
+        with tempfile.TemporaryDirectory() as tmp:  # a training checkpoint: no "clip"
+            bare = Path(tmp) / "model_0.pt"
+            torch.save({"actor_state_dict": {}}, bare)
+            self.assertEqual(policy_clip(bare), DEFAULT_KICK_CLIP)
 
     def test_format(self):
         for path in CLIPS:

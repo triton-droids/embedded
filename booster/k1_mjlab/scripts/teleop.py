@@ -21,7 +21,7 @@ where uv's Python library is (DYLD_LIBRARY_PATH):
     DYLD_LIBRARY_PATH=$(mjlab/.venv/bin/python -c \
         "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))") \
     PYTHONPATH=booster mjlab/.venv/bin/mjpython -m k1_mjlab.scripts.teleop \
-        --checkpoint runs/antioch/k1_kick/kick_v1/model_4999.pt
+        --checkpoint booster/policies/k1_kick.pt
 
 Without --checkpoint it runs Booster's walking policy alone ('k' then plays
 the clip with a kick part of 0: the robot stands through it).
@@ -41,14 +41,15 @@ from mjlab.rl import RslRlVecEnvWrapper
 from k1_mjlab.critic_only import load_booster_actor
 from k1_mjlab.env_cfg import VX_RANGE, VY_RANGE, WZ_RANGE, make_k1_kick_env_cfg
 from k1_mjlab.gated import GatedMLPModel
+from k1_mjlab.kick import policy_clip
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 
 RANGES = (VX_RANGE, VY_RANGE, WZ_RANGE)
 HELP = "commands: 'vx [vy [wz]]' walk | 's' stop | 'k' kick | 'q' quit"
 
 
-def make_env(device: str) -> RslRlVecEnvWrapper:
-    cfg = make_k1_kick_env_cfg(play=True, kick_probability=0.0, handoff_window_s=None)
+def make_env(device: str, clip_file: str | None = None) -> RslRlVecEnvWrapper:
+    cfg = make_k1_kick_env_cfg(play=True, kick_probability=0.0, handoff_window_s=None, clip_file=clip_file)
     cfg.scene.num_envs = 1
     task = cfg.commands["task"]
     task.start_frames = (0, 0)  # a kick plays the whole clip
@@ -155,7 +156,7 @@ def main() -> None:
     parser.add_argument("--headless-steps", type=int, default=0, help="no window; run N steps (a test)")
     args = parser.parse_args()
 
-    env = make_env(args.device)
+    env = make_env(args.device, str(policy_clip(args.checkpoint)) if args.checkpoint else None)
     obs = env.get_observations()
     dist = {"class_name": "GaussianDistribution", "init_std": ACTION_STD, "std_type": "scalar"}
     actor = GatedMLPModel(obs, KICK_OBS_GROUPS, "actor", 20, hidden_dims=HIDDEN, activation="elu",

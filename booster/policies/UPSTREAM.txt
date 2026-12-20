@@ -20,7 +20,10 @@ k1_kick_v1.pt is ours: the gated actor and critic of Booster-K1-Kick run
 kick_v1 (model_4999), kicks from standing. Its walk part is k1_walk.pt's
 weights, unchanged. Booster-K1-Kick-Walk(-Critic) start from it.
 
-k1_kick_swing15_v1.pt is ours: the gated actor and critic of Booster-K1-Kick
-run kick_swing15_v1 (model_4999), trained on clip kick_R_p000_t01_swing15
-(the swing 1.5x faster). Walk part = k1_walk.pt. Booster-K1-Kick-Aim starts
-from it.
+k1_kick.pt is ours, the current kick: the gated actor and critic of
+Booster-K1-Kick run kick_swing15_v1 (model_4999), trained on clip
+kick_R_p000_t01_swing15 (the swing 1.5x faster). Walk part = k1_walk.pt.
+Booster-K1-Kick-Aim starts from it, and every tool uses it by default.
+
+The kick policies name their clip under the key "clip" (k1_kick.pt:
+kick_R_p000_t01_swing15; k1_kick_v1.pt: kick_R_p000_t01).

@@ -47,12 +47,14 @@ from __future__ import annotations
 import argparse
 
 import torch
+from k1_contract import KICK_POLICY
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 
 from k1_mjlab.critic_only import load_booster_actor
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg
 from k1_mjlab.gated import GatedMLPModel
+from k1_mjlab.kick import policy_clip
 from k1_mjlab.kick_clip import STRIKE_FOOT_BODY
 from k1_mjlab.kick_rewards import predicted_miss
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
@@ -60,7 +62,8 @@ from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--checkpoint")
+    parser.add_argument("--checkpoint", default=str(KICK_POLICY),
+                        help="a gated kick policy (default policies/k1_kick.pt); its clip is read from it")
     parser.add_argument("--baseline", action="store_true", help="kick part at 0 (Booster standing)")
     parser.add_argument("--num-envs", type=int, default=512)
     parser.add_argument("--walk-seconds", type=float, default=3.0)
@@ -72,8 +75,6 @@ def main() -> None:
     parser.add_argument("--walk-s", type=float, default=2.0, help="seconds of walking before the stop")
     parser.add_argument("--stop-s", type=float, default=0.0, help="seconds of stop before the kick")
     args = parser.parse_args()
-    if not args.baseline and not args.checkpoint:
-        parser.error("--checkpoint or --baseline")
 
     walk_kick = args.walk_vx is not None
     cfg = make_k1_kick_env_cfg(
@@ -82,6 +83,7 @@ def main() -> None:
         walk_before_kick_s=(args.walk_s, args.walk_s) if walk_kick else None,
         stop_before_kick_s=(args.stop_s, args.stop_s),
         physical_ball=not args.no_ball,
+        clip_file=None if args.baseline else str(policy_clip(args.checkpoint)),
     )
     cfg.scene.num_envs = args.num_envs
     cfg.commands["task"].start_frames = (0, 0)

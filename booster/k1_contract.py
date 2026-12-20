@@ -18,6 +18,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 MJCF = HERE / "assets" / "K1" / "K1_22dof.xml"
 CHECKPOINT = HERE / "policies" / "k1_walk.pt"
+KICK_POLICY = HERE / "policies" / "k1_kick.pt"  # the current kick (it names its clip)
 
 POLICY_DT = 0.02
 DECIMATION = 10

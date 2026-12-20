@@ -27,9 +27,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
-from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse, yaw_quat
-
 from k1_contract import HERE, JOINTS, POLICY_DT
+from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse, yaw_quat
 
 from k1_mjlab.ball import BALL_RADIUS
 

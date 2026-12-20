@@ -299,6 +299,7 @@ def make_k1_kick_env_cfg(
     ball_dr: bool = False,
     physical_ball: bool = True,
     shooting_ramp_steps: int | None = None,
+    clip_file: str | None = None,
 ):
     """The walk environment plus a ball, a task mode with its kick clip, and
     the gated kick observations, rewards and terminations (kick.py).
@@ -327,6 +328,8 @@ def make_k1_kick_env_cfg(
     ("kick_*", the paper's Stage 2: tracking, alive, regularization) gated to
     kick mode. Terminations: the walk's falls in both modes, clip-tracking
     failures in kick mode only (kick_rewards.py).
+
+    clip_file: the kick clip (default kick.DEFAULT_KICK_CLIP).
 
     shooting_ramp_steps: the paper's Stage 3. Adds the shooting terms
     ("kick_shoot_*", kick_rewards.SHOOTING_TERMS), gated to kick mode, their
@@ -357,6 +360,8 @@ def make_k1_kick_env_cfg(
         stop_before_kick_s=stop_before_kick_s,
         physical_ball=physical_ball,
     )
+    if clip_file is not None:
+        cfg.commands["task"].clip_file = str(clip_file)
     if walk_before_kick_s is not None:
         cfg.commands["task"].start_frames = (0, 0)  # the whole stance to settle in
     if speed_curriculum or walk_speed_level is not None:

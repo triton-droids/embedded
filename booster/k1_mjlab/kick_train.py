@@ -37,7 +37,7 @@ $K1_KICK_INIT): its actor (the kick learned from standing) and its critic.
 Aim (paper Stage 3, task Booster-K1-Kick-Aim):
 5. KickAimPPO: as KickPPO (kick parameters and std trained, whole critic),
    from a Stage 2 policy's actor and critic ($K1_KICK_INIT; default
-   kick_swing15_v1, on clip kick_R_p000_t01_swing15), with the shooting
+   policies/k1_kick.pt, the swing15 clip), on that policy's clip, with the shooting
    rewards ramping up (env_cfg shooting_ramp_steps). No critic warm-up: the
    critic already knows the tracking returns, and the ramp starts the
    shooting ones at 0, so it can follow them as they grow.
@@ -49,6 +49,7 @@ import os
 from pathlib import Path
 
 import torch
+from k1_contract import KICK_POLICY
 from rsl_rl.algorithms import PPO
 from rsl_rl.utils.utils import resolve_optimizer
 
@@ -58,7 +59,7 @@ POLICIES = Path(__file__).resolve().parent.parent / "policies"
 KICK_CRITIC_CHECKPOINT = POLICIES / "k1_kick_critic_warm.pt"
 KICK_V1_CHECKPOINT = POLICIES / "k1_kick_v1.pt"
 KICK_WALK_STD = 0.2  # about kick_v1's final std (0.19)
-KICK_SWING15_CHECKPOINT = POLICIES / "k1_kick_swing15_v1.pt"
+KICK_CHECKPOINT = KICK_POLICY  # the current kick (swing15 clip)
 
 
 def kick_init_checkpoint() -> str:
@@ -134,8 +135,13 @@ class KickWalkPPO(KickPPO):
         return list(self.actor.kick_parameters())  # the std stays fixed
 
 
+def aim_start_checkpoint() -> str:
+    """Where Booster-K1-Kick-Aim starts: $K1_KICK_INIT, else k1_kick.pt."""
+    return os.environ.get("K1_KICK_INIT", str(KICK_CHECKPOINT))
+
+
 class KickAimPPO(KickPPO):
     def load_start(self) -> None:
-        start = os.environ.get("K1_KICK_INIT", str(KICK_SWING15_CHECKPOINT))
+        start = aim_start_checkpoint()
         load_gated_actor(self.actor, start)
         load_critic(self.critic, start)

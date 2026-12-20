@@ -7,7 +7,7 @@
   Booster-K1-Kick-Walk         walk, stop, kick: train the kick from kick_v1,
                                speed curriculum, ball randomization
   Booster-K1-Kick-Aim          aim (paper Stage 3): shooting rewards, from a
-                               Stage 2 kick (default kick_swing15_v1)
+                               Stage 2 kick (default policies/k1_kick.pt)
 
 Files
   robot.py         the K1 entity: Booster's XML, PD gains and default pose
@@ -36,7 +36,9 @@ The policy contract (joint order, gains, scales) is in ../k1_contract.py.
 from mjlab.tasks.registry import register_mjlab_task
 
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg, make_k1_walk_env_cfg
+from k1_mjlab.kick import policy_clip
 from k1_mjlab.kick_curriculum import SPEED_LEVELS
+from k1_mjlab.kick_train import aim_start_checkpoint
 from k1_mjlab.rl_cfg import (
     AIM_RAMP_ITERATIONS,
     make_k1_critic_rl_cfg,
@@ -115,16 +117,18 @@ register_mjlab_task(
 
 
 # Aim (paper Stage 3): the kick from standing as Booster-K1-Kick, plus the
-# shooting rewards, their weights ramped from 0 over AIM_RAMP_ITERATIONS. The
-# start policy was trained on clip kick_R_p000_t01_swing15, so run with
-# K1_KICK_CLIP=kick_R_p000_t01_swing15 (also for check_kick).
+# shooting rewards, their weights ramped from 0 over AIM_RAMP_ITERATIONS, on
+# the clip of the policy it starts from (kick_train.aim_start_checkpoint).
 _aim_rl = make_k1_kick_aim_rl_cfg()
+_aim_clip = str(policy_clip(aim_start_checkpoint()))
 register_mjlab_task(
     task_id="Booster-K1-Kick-Aim",
     env_cfg=make_k1_kick_env_cfg(
         **KICK_TRAIN_ENV,
         shooting_ramp_steps=AIM_RAMP_ITERATIONS * _aim_rl.num_steps_per_env,
+        clip_file=_aim_clip,
     ),
-    play_env_cfg=make_k1_kick_env_cfg(play=True, kick_probability=1.0, shooting_ramp_steps=0),
+    play_env_cfg=make_k1_kick_env_cfg(play=True, kick_probability=1.0, shooting_ramp_steps=0,
+                                      clip_file=_aim_clip),
     rl_cfg=_aim_rl,
 )

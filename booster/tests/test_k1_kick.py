@@ -23,7 +23,7 @@ What must hold, and why:
   in their ranges, redrawn per episode, never compounding.
 - Aim (Stage 3): the shooting weights start at 0 and grow linearly to the
   paper's (times the group scale 0.5); the predicted miss follows the
-  ball's straight, slowing path; KickAimPPO starts from kick_swing15_v1's
+  ball's straight, slowing path; KickAimPPO starts from k1_kick.pt's
   actor and critic and trains what KickPPO trains.
 - Stance gate: the re-step command follows its schedule; a robot standing
   in its default pose is within tolerance of the clip's first stance; a
@@ -62,7 +62,7 @@ from k1_mjlab.kick_curriculum import (
     sample_walk_commands,
 )
 from k1_mjlab.kick_train import (
-    KICK_SWING15_CHECKPOINT,
+    KICK_CHECKPOINT,
     KICK_V1_CHECKPOINT,
     KICK_WALK_STD,
     KickAimPPO,
@@ -453,7 +453,7 @@ class ShootingTest(unittest.TestCase):
         finally:
             env.close()
 
-    def test_kick_aim_starts_from_swing15(self):
+    def test_kick_aim_starts_from_k1_kick(self):
         env = RslRlVecEnvWrapper(make_env(num_envs=2))
         try:
             obs = env.get_observations()
@@ -465,7 +465,7 @@ class ShootingTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("K1_KICK_INIT", None)
                 ppo = KickAimPPO(actor, critic, storage=None, learning_rate=1e-3)
-            saved = torch.load(KICK_SWING15_CHECKPOINT, map_location="cpu", weights_only=False)
+            saved = torch.load(KICK_CHECKPOINT, map_location="cpu", weights_only=False)
             for key, value in saved["actor_state_dict"].items():
                 self.assertTrue(torch.equal(actor.state_dict()[key], value), key)
             for key, value in saved["critic_state_dict"].items():
