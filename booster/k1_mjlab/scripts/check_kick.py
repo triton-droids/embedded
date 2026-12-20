@@ -17,6 +17,17 @@ action). Reported over all envs:
                  joint angle (rad, all 22 joints)
   strike foot    distance between the striking foot and the reference's at
                  the strike frame (m)
+  aim            (kicks that touched the ball) each kick's aim is drawn in
+                 +-15 deg and its target put 5 m out (paper Eq. 3). Shot
+                 error: the closest the ball came to the target, from its
+                 path so far and, if still rolling at the end, the path
+                 predicted ahead (kick_rewards.predicted_miss). Success
+                 within 0.5 m / 1.0 m (the paper's suc@0.5 / suc@1.0, i.e.
+                 +-5.7 / +-11.3 deg at 5 m). Aim error: the ball's direction
+                 minus the aimed one. Aim slope: least squares of the ball's
+                 direction (from the clip's) on the aim; 1 = follows the aim
+                 exactly, 0 = ignores it. A ball needs about --walk-seconds
+                 4 or more to get near a 5 m target.
 
 --baseline runs the same with the kick part of the actor at 0, i.e. Booster's
 walking policy standing still through the clip: what training improved on.
@@ -43,6 +54,7 @@ from k1_mjlab.critic_only import load_booster_actor
 from k1_mjlab.env_cfg import make_k1_kick_env_cfg
 from k1_mjlab.gated import GatedMLPModel
 from k1_mjlab.kick_clip import STRIKE_FOOT_BODY
+from k1_mjlab.kick_rewards import predicted_miss
 from k1_mjlab.rl_cfg import ACTION_STD, HIDDEN, KICK_OBS_GROUPS
 
 
@@ -121,6 +133,10 @@ def main() -> None:
     kick_dir = task.clip.bearing_w + torch.atan2(
         2 * (task.align_quat[:, 0] * task.align_quat[:, 3]), 1 - 2 * task.align_quat[:, 3] ** 2
     )
+    aim = task.aim_angle.clone()
+    target = task.target_w[:, :2].clone()
+    closest = torch.full((n,), float("inf"), device=dev)
+    ball_vel_end = torch.zeros(n, 2, device=dev)
 
     before = (args.walk_s + args.stop_s) if walk_kick else 0.0
     steps = clip.num_frames + round((args.walk_seconds + before) / base.step_dt) + 5
@@ -137,6 +153,8 @@ def main() -> None:
                 q = task.align_quat
                 yaw = task.clip.bearing_w + torch.atan2(2 * q[:, 0] * q[:, 3], 1 - 2 * q[:, 3] ** 2)
                 kick_dir = torch.where(new, yaw, kick_dir)
+                aim = torch.where(new, task.aim_angle, aim)
+                target = torch.where(new[:, None], task.target_w[:, :2], target)
                 v = robot.data.root_link_lin_vel_w[:, :2].norm(dim=-1)
                 speed_at_kick = torch.where(new, v, speed_at_kick)
                 seen |= new
@@ -156,6 +174,10 @@ def main() -> None:
             done = dones.bool() & alive
             # A done env was reset in this step: its ball is already re-placed.
             ball_end = torch.where((alive & seen & ~done)[:, None], ball.data.root_link_pos_w, ball_end)
+            rolling = alive & seen & ~done
+            ball_vel_end = torch.where(rolling[:, None], ball.data.root_link_lin_vel_w[:, :2], ball_vel_end)
+            gap = (ball.data.root_link_pos_w[:, :2] - target).norm(dim=-1)
+            closest = torch.where(rolling & touched, torch.minimum(closest, gap), closest)
             timeout = extras["time_outs"].bool()
             kick_failed |= done & ~timeout & kicking
             fell_before |= done & ~timeout & ~started
@@ -190,6 +212,21 @@ def main() -> None:
     print(f"ball travel    {dist_m.mean():.2f} m mean; moved >5 cm in {pct(moved)}"
           + (f", direction {angle[moved].mean():+.1f} +- {angle[moved].std():.1f} deg from the kick's"
              if moved.sum() > 1 else ""))
+    shot = torch.minimum(closest, predicted_miss(ball_end, ball_vel_end, target))
+    hit = touched & moved
+    if hit.sum() > 1:
+        achieved = torch.deg2rad(angle[hit])  # the ball's direction from the clip's
+        aimed = aim[hit]
+        aim_err = torch.rad2deg(achieved - aimed)
+        a = aimed - aimed.mean()
+        slope = float((a * (achieved - achieved.mean())).sum() / a.square().sum().clamp(min=1e-9))
+        print(f"shot error     {shot[hit].median():.2f} m median, {shot[hit].mean():.2f} mean; "
+              f"success {pct(shot[hit] < 0.5)} within 0.5 m, {pct(shot[hit] < 1.0)} within 1.0 m "
+              f"(of kicks that moved the ball)")
+        print(f"aim error      {aim_err.mean():+.1f} +- {aim_err.std():.1f} deg; "
+              f"aim slope {slope:.2f} (aims {torch.rad2deg(aimed).min():+.0f}..{torch.rad2deg(aimed).max():+.0f} deg)")
+    else:
+        print("aim            n/a")
     print(f"root error     {(root_err / mean_kick).mean():.3f} m")
     print(f"joint error    {(joint_err / mean_kick).mean():.3f} rad")
     ok = ~torch.isnan(strike_err)

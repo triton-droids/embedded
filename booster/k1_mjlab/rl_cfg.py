@@ -130,3 +130,19 @@ def make_k1_kick_walk_train_rl_cfg() -> RslRlOnPolicyRunnerCfg:
     cfg.experiment_name = "k1_kick_walk"
     cfg.max_iterations = 4000
     return cfg
+
+
+AIM_RAMP_ITERATIONS = 2000  # shooting weights 0 -> full (the user's choice)
+
+
+def make_k1_kick_aim_rl_cfg() -> RslRlOnPolicyRunnerCfg:
+    """Aim (paper Stage 3, kick_train.KickAimPPO): KickPPO's settings from a
+    Stage 2 policy, the shooting rewards ramped over AIM_RAMP_ITERATIONS,
+    5000 iterations. Entropy as walk-kick's 0.002: the kick already exists
+    and only has to adapt."""
+    cfg = make_k1_kick_train_rl_cfg()
+    cfg.algorithm.class_name = "k1_mjlab.kick_train:KickAimPPO"
+    cfg.algorithm.entropy_coef = 0.002
+    cfg.experiment_name = "k1_kick_aim"
+    cfg.max_iterations = 5000
+    return cfg

@@ -298,6 +298,7 @@ def make_k1_kick_env_cfg(
     walk_speed_level: int | None = None,
     ball_dr: bool = False,
     physical_ball: bool = True,
+    shooting_ramp_steps: int | None = None,
 ):
     """The walk environment plus a ball, a task mode with its kick clip, and
     the gated kick observations, rewards and terminations (kick.py).
@@ -326,6 +327,11 @@ def make_k1_kick_env_cfg(
     ("kick_*", the paper's Stage 2: tracking, alive, regularization) gated to
     kick mode. Terminations: the walk's falls in both modes, clip-tracking
     failures in kick mode only (kick_rewards.py).
+
+    shooting_ramp_steps: the paper's Stage 3. Adds the shooting terms
+    ("kick_shoot_*", kick_rewards.SHOOTING_TERMS), gated to kick mode, their
+    weights growing linearly from 0 to full over this many env steps
+    (kick_rewards.shooting_ramp; 0: full from the start). None: no shooting.
     """
     from k1_mjlab import kick_rewards
     from k1_mjlab.ball import BALL, ball_cfg, ball_contact_sensor
@@ -436,6 +442,21 @@ def make_k1_kick_env_cfg(
     rewards["kick_alive"] = kick(kick_alive, 4.0, pre_contact_scale=0.1)
     for name in ("dof_pos_limits", "action_rate_l2", "torque_tiredness", "power", "collision"):
         rewards[f"kick_{name}"] = kick(walk[name].func, walk[name].weight, **walk[name].params)
+    if shooting_ramp_steps is not None:  # Stage 3
+        from mjlab.managers.curriculum_manager import CurriculumTermCfg
+
+        weights = {}
+        for name, (weight, params) in kick_rewards.SHOOTING_TERMS.items():
+            term = f"kick_shoot_{name}"
+            rewards[term] = kick(kick_rewards.SHOOTING_FUNCS[name], weight, "shooting", **params)
+            weights[term] = rewards[term].weight
+            if shooting_ramp_steps > 0:
+                rewards[term].weight = 0.0  # the ramp raises it
+        if shooting_ramp_steps > 0:
+            cfg.curriculum["shooting_ramp"] = CurriculumTermCfg(
+                func=kick_rewards.shooting_ramp,
+                params={"weights": weights, "ramp_steps": shooting_ramp_steps},
+            )
     cfg.rewards = rewards
 
     # --- Terminations. The walk's three (tilt over 70 deg, trunk below

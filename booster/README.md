@@ -172,6 +172,27 @@ picks another for training and for every tool that evaluates a kick, e.g.
 faster, made with the retargeting repo's `make_pt.py --swing`). Evaluate a
 policy with the clip it was trained on.
 
+### Kick, aimed (paper Stage 3)
+
+Each kick draws an aim in ±15° and puts its target 5 m from the ball, along
+the clip's kick direction turned by the aim; the actor sees the aim. Stage 3
+adds shooting rewards in kick mode (`SHOOTING_TERMS` in
+`k1_mjlab/kick_rewards.py`: ball to target, ball velocity towards it,
+predicted miss, foot direction at contact, foot near the ball before it),
+their weights ramped from 0 over 2000 iterations. One run, from a Stage 2
+policy's actor and critic (`K1_KICK_INIT`; default
+`policies/k1_kick_swing15_v1.pt`, trained on the swing15 clip, so set that
+clip):
+
+```bash
+K1_KICK_CLIP=kick_R_p000_t01_swing15 PYTHONPATH=booster mjlab/.venv/bin/python -m k1_mjlab.scripts.train \
+    Booster-K1-Kick-Aim --env.scene.num-envs 4096
+```
+
+`check_kick` reports the aim: shot error, success within 0.5 m / 1.0 m (the
+paper's suc@0.5 / suc@1.0) and how closely the ball's direction follows the
+aim (aim slope). Give the ball time to roll, e.g. `--walk-seconds 5`.
+
 ### Kick, from walking: walk, stop, kick
 
 Each episode walks 1-4 s at one velocity command (vx, vy, wz), stops

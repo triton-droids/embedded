@@ -21,6 +21,10 @@ What must hold, and why:
 - The speed curriculum scales the walk's velocity ranges and moves up only
   when few started kicks failed; the ball's mass and rolling friction stay
   in their ranges, redrawn per episode, never compounding.
+- Aim (Stage 3): the shooting weights start at 0 and grow linearly to the
+  paper's (times the group scale 0.5); the predicted miss follows the
+  ball's straight, slowing path; KickAimPPO starts from kick_swing15_v1's
+  actor and critic and trains what KickPPO trains.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.utils.lab_api.math import matrix_from_quat
 
 from k1_mjlab import kick_rewards
+from k1_mjlab.critic_only import CRITIC_CHECKPOINT
 from k1_mjlab.env_cfg import (
     BALL_MASS_SCALE,
     BALL_ROLLING_FRICTION_SCALE,
@@ -44,7 +49,6 @@ from k1_mjlab.env_cfg import (
     WZ_RANGE,
     make_k1_kick_env_cfg,
 )
-from k1_mjlab.critic_only import CRITIC_CHECKPOINT
 from k1_mjlab.gated import GatedMLPModel, load_plain_into
 from k1_mjlab.kick_curriculum import (
     REPLAY,
@@ -54,8 +58,10 @@ from k1_mjlab.kick_curriculum import (
     sample_walk_commands,
 )
 from k1_mjlab.kick_train import (
+    KICK_SWING15_CHECKPOINT,
     KICK_V1_CHECKPOINT,
     KICK_WALK_STD,
+    KickAimPPO,
     KickPPO,
     KickWalkPPO,
     actor_std_parameters,
@@ -405,6 +411,66 @@ class WalkStopKickTest(unittest.TestCase):
                 draws.append(mass.clone())
             self.assertGreater(draws[0].std().item(), 0.0)
             self.assertFalse(torch.equal(draws[0], draws[1]))
+        finally:
+            env.close()
+
+
+class ShootingTest(unittest.TestCase):
+    def test_predicted_miss(self):
+        decel = kick_rewards.ROLL_DECEL
+        ball = torch.zeros(5, 3)
+        target = torch.tensor([[5.0, 0.0, 0.0]]).expand(5, 3)
+        vel = torch.tensor([[2.0, 0, 0], [1.0, 0, 0], [0, 1.0, 0], [0, 0, 0], [-1.0, 0, 0]])
+        miss = kick_rewards.predicted_miss(ball, vel, target)
+        self.assertAlmostEqual(miss[0].item(), 0.0, places=5)  # rolls 9 m, past the target
+        self.assertAlmostEqual(miss[1].item(), 5.0 - 1.0 / (2 * decel), places=4)  # stops short
+        for i in (2, 3, 4):  # sideways, still, away: never closer than now
+            self.assertAlmostEqual(miss[i].item(), 5.0, places=5)
+
+    def test_weights_ramp_from_zero(self):
+        env = make_env(num_envs=2, shooting_ramp_steps=100)
+        try:
+            env.reset()
+            names = [f"kick_shoot_{k}" for k in kick_rewards.SHOOTING_TERMS]
+            full = {f"kick_shoot_{k}": 0.5 * w for k, (w, _) in kick_rewards.SHOOTING_TERMS.items()}
+            for name in names:
+                self.assertEqual(env.reward_manager.get_term_cfg(name).weight, 0.0)
+            for step, scale in ((50, 0.5), (100, 1.0), (300, 1.0)):
+                env.common_step_counter = step
+                env.curriculum_manager.compute(env_ids=torch.arange(2))
+                for name in names:
+                    self.assertAlmostEqual(env.reward_manager.get_term_cfg(name).weight, scale * full[name])
+            # Before the touch the ball terms pay nothing.
+            task = env.command_manager.get_term("task")
+            self.assertFalse(task.ball_touched.any())
+            for key in ("ball_to_target", "ball_velocity", "predicted_to_target"):
+                value = kick_rewards.SHOOTING_FUNCS[key](env, **kick_rewards.SHOOTING_TERMS[key][1])
+                self.assertTrue(torch.equal(value, torch.zeros(2)), key)
+        finally:
+            env.close()
+
+    def test_kick_aim_starts_from_swing15(self):
+        env = RslRlVecEnvWrapper(make_env(num_envs=2))
+        try:
+            obs = env.get_observations()
+            dist = {"class_name": "GaussianDistribution", "init_std": ACTION_STD, "std_type": "scalar"}
+            actor = GatedMLPModel(obs, KICK_OBS_GROUPS, "actor", 20, hidden_dims=HIDDEN, activation="elu",
+                                  obs_normalization=False, distribution_cfg=dist)
+            critic = GatedMLPModel(obs, KICK_OBS_GROUPS, "critic", 1, hidden_dims=HIDDEN, activation="elu",
+                                   obs_normalization=True)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("K1_KICK_INIT", None)
+                ppo = KickAimPPO(actor, critic, storage=None, learning_rate=1e-3)
+            saved = torch.load(KICK_SWING15_CHECKPOINT, map_location="cpu", weights_only=False)
+            for key, value in saved["actor_state_dict"].items():
+                self.assertTrue(torch.equal(actor.state_dict()[key], value), key)
+            for key, value in saved["critic_state_dict"].items():
+                self.assertTrue(torch.equal(critic.state_dict()[key], value), key)
+            trainable = {id(p) for p in actor.parameters() if p.requires_grad}
+            expected = {id(p) for p in [*actor.kick_parameters(), *actor_std_parameters(actor)]}
+            self.assertEqual(trainable, expected)
+            in_optimizer = {id(p) for g in ppo.optimizer.param_groups for p in g["params"]}
+            self.assertEqual(in_optimizer, expected | {id(p) for p in critic.parameters()})
         finally:
             env.close()
 
