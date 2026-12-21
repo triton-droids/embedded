@@ -1,0 +1,61 @@
+# Platform capability manifest for Triton (custom humanoid robot).
+# Values are extracted directly from existing configs in this repository:
+#   - control/humanoid_task_bt/config/soccer_bt.yaml
+#   - perception/humanoid_obstacle_cpp/src/avoidance_node.cpp
+#   - config/launch_profiles.json (soccer_real)
+#   - perception/humanoid_ball_chase/launch/isaac_yolo.launch.py
+#   - control/motor_control_hybrid/config/motors.yaml
+
+schema_version: 1
+platform_id: triton
+display_name: "Triton Humanoid (Custom RobStride + STS3215)"
+size_class: mid          # RoboCup KidSize / mid (base_height_m ~= 0.63 m)
+has_arms: false          # Default robot:=legs (true when robot:=full_body_arms)
+
+dof:
+  total: 12              # 10 leg (RobStride CAN) + 2 head (STS3215); full_body_arms adds arm DoFs
+  legs: 10
+  arms: 0
+  head: 2
+
+locomotion:
+  max_vx_m_s: 0.22       # soccer_bt.yaml chase_max_speed (avoidance_node default: 0.20)
+  max_vy_m_s: 0.0        # Current chase/avoidance pipeline commands (vx, wz) only
+  max_wz_rad_s: 0.50     # avoidance_node / vision_node max_yaw_rate
+
+head:
+  dof: 2                 # STS3215 2-DOF pan/tilt head (mechanical envelope +-1.7453 rad)
+  yaw_min_rad: -1.65     # launch_profiles.json soccer_real head_min_angle_rad
+  yaw_max_rad: 1.65      # launch_profiles.json soccer_real head_max_angle_rad
+  pitch_min_rad: -1.00   # launch_profiles.json soccer_real head_pitch_min_rad
+  pitch_max_rad: 0.75    # launch_profiles.json soccer_real head_pitch_max_rad
+  max_yaw_speed_rad_s: 1.2
+  max_pitch_speed_rad_s: 0.6
+
+camera:
+  model: "Intel RealSense D435"
+  color_width: 1280
+  color_height: 720
+  color_fps: 30
+  depth_width: 640
+  depth_height: 480
+  depth_fps: 30
+  hfov_deg: 69.0         # D435 RGB HFOV (depth/IR passive stereo is ~87 deg)
+  vfov_deg: 42.0         # D435 RGB VFOV (depth/IR passive stereo is ~58 deg)
+
+kick:
+  supported: true        # Supported when walking controller is active (refused under tracking_policy)
+  max_distance_m: 2.0    # soccer_bt.yaml shoot_range_m
+  max_ball_speed_m_s: null  # TODO: measure physical kick ball speed on Triton hardware
+
+variants:
+  legs:
+    motor_config_package: motor_control_hybrid
+    motor_config_file: config/motors.yaml
+    description_package: humanoid_leg_description
+    urdf_file: urdf/human_offset_corrected_with_head.urdf
+  full_body_arms:
+    motor_config_package: humanoid_full_body_description
+    motor_config_file: config/motors_full_body.yaml
+    description_package: humanoid_full_body_description
+    urdf_file: urdf/full_body_wbc_arms.urdf

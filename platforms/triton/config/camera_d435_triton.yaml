@@ -1,0 +1,43 @@
+# Consolidated Triton RealSense D435 camera parameters.
+# Previously scattered across:
+#   - perception/humanoid_ball_chase/launch/isaac_yolo.launch.py
+#   - perception/humanoid_vision/launch/head_tracking.launch.py
+#   - perception/humanoid_localization/launch/vio_d435.launch.py
+#   - scripts/run_real_perception.sh
+#   - scripts/run_head_vio_ball.sh
+#   - config/launch_profiles.json (head_tracking)
+#
+# Existing scripts keep their current defaults; this file serves as the
+# canonical Triton camera overlay reference.
+camera:
+  camera:
+    ros__parameters:
+      enable_color: true
+      enable_depth: true
+      align_depth.enable: false
+      enable_infra1: true
+      enable_infra2: true
+      enable_gyro: false
+      enable_accel: false
+      enable_sync: true
+      pointcloud.enable: false
+      publish_tf: true
+      initial_reset: false
+      # Passive stereo for RoboCup / cuVSLAM (IR dot projector interferes with VIO)
+      depth_module.emitter_enabled: 0
+      rgb_camera.color_profile: "1280x720x30"
+      depth_module.depth_profile: "640x480x30"
+      depth_module.infra_profile: "640x480x30"
+
+triton_camera_topics:
+  color_image: /camera/camera/color/image_raw
+  color_info: /camera/camera/color/camera_info
+  depth_image: /camera/camera/depth/image_rect_raw
+  aligned_depth_image: /camera/camera/aligned_depth_to_color/image_raw
+  depth_info: /camera/camera/depth/camera_info
+  infra1_image: /camera/camera/infra1/image_rect_raw
+  infra2_image: /camera/camera/infra2/image_rect_raw
+  extrinsics_depth_to_color: /camera/camera/extrinsics/depth_to_color
+  head_mount_upside_down: true
+  camera_yaw_rad: -1.570796
+  head_imu_yaw_rad: 1.570796

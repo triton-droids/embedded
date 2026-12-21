@@ -1,0 +1,24 @@
+# Triton-specific hardware safety parameters (RobStride CAN / motor / joint checks).
+# Mirrors the hardware-specific section of safety/humanoid_safety/config/safety.yaml
+# while leaving generic IMU/fall/latch defaults in humanoid_safety untouched.
+safety_node:
+  ros__parameters:
+    joint_states_topic: /joint_states
+    motor_telemetry_topic: /motor_telemetry
+    can_timing_topic: /can_timing
+    motor_temperature_enabled: true
+    motor_max_temp_c: 80.0
+    motor_reset_temp_c: 70.0
+    motor_fault_enabled: true
+    motor_torque_enabled: true
+    motor_max_torque_nm: 60.0
+    motor_torque_confirm_samples: 5
+    motor_feedback_enabled: true
+    motor_feedback_timeout_s: 0.25
+    joint_position_enabled: true
+    joint_position_margin_rad: 0.05
+    joint_velocity_enabled: true
+    joint_max_velocity_rad_s: 8.0
+    joint_velocity_confirm_samples: 3
+    can_link_enabled: true
+    can_timeout_s: 3.0

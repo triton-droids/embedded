@@ -65,7 +65,36 @@ def app_pinning(context):
     return actions
 
 
+PLATFORMS = ('triton', 'booster_k1', 'booster_t1')
 ROBOTS = ('legs', 'full_body_arms')
+
+
+def _booster_stack(context, platform):
+    arg = LaunchConfiguration
+    stack = [Node(
+        package='booster_platform_adapter',
+        executable='booster_adapter_node',
+        name='booster_adapter_node',
+        output='screen',
+        ros_arguments=['--log-level', arg('log_level')],
+        parameters=[{
+            'platform_model': platform,
+            'dry_run': flag(context, 'booster_dry_run'),
+        }],
+    )]
+    if flag(context, 'mode_manager'):
+        stack.append(Node(
+            package='humanoid_mode_manager', executable='mode_manager', name='mode_manager',
+            output='screen', ros_arguments=['--log-level', arg('log_level')],
+            parameters=[PathJoinSubstitution([
+                FindPackageShare('humanoid_mode_manager'), 'config', 'mode_manager.yaml']), {
+                    'dry_run': flag(context, 'mode_manager_dry_run'),
+                    'controller': 'policy',
+                    'gate_cmd_vel': flag(context, 'mode_manager_gate_cmd_vel'),
+                    'use_fall_warning': flag(context, 'fall_predictor'),
+                    'getup': 'none',
+                }]))
+    return stack
 
 
 def _registry_path(robot, given):
@@ -159,6 +188,11 @@ def body_imu_agent_nodes(context):
 
 def robot_stack(context):
     arg = LaunchConfiguration
+    platform = arg('platform').perform(context).strip().lower()
+    if platform not in PLATFORMS:
+        raise ValueError(f'platform must be one of {PLATFORMS}, not {platform!r}')
+    if platform != 'triton':
+        return _booster_stack(context, platform)
     robot = arg('robot').perform(context).strip()
     registry_path = _registry_path(robot, arg('motor_config_file').perform(context))
     with open(registry_path, encoding='utf-8') as stream:
@@ -334,7 +368,9 @@ def generate_launch_description():
     share = FindPackageShare
     defaults = [
         ('log_level', 'warn', 'ROS log severity'),
-        ('robot', 'legs', 'Robot registry: legs or full_body_arms'),
+        ('platform', 'triton', 'Target robot platform: triton, booster_k1 or booster_t1'),
+        ('booster_dry_run', 'true', 'Run Booster adapter SDK stub (dry-run mode)'),
+        ('robot', 'legs', 'Triton internal robot registry: legs or full_body_arms'),
         ('model_paths', '[]', 'YAML list of extra preloaded tracking models'),
         ('can_backend', 'cpp', 'CAN owner: cpp, python or none'),
         ('can_command_timeout_s', '0.5', 'CAN command timeout; expiry disables motors'),

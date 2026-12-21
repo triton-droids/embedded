@@ -1,0 +1,45 @@
+# Platform capability manifest for Booster K1.
+# Joint ranges and locomotion speeds verified against booster_assets (K1_22dof.xml)
+# and k1_walk.py on origin/booster-k1; unverified hardware fields are marked TODO.
+
+schema_version: 1
+platform_id: booster_k1
+display_name: "Booster K1"
+size_class: mid          # RoboCup KidSize / mid (~0.95 m height)
+has_arms: true           # 4 DoF per arm in K1_22dof.xml
+
+dof:
+  total: 22              # 12 legs + 8 arms + 2 head (K1_22dof.xml)
+  legs: 12
+  arms: 8
+  head: 2
+
+locomotion:
+  max_vx_m_s: 1.0        # Verified in k1_walk.py (measured ~0.93 m/s); TODO: verify official SDK Move() cap
+  max_vy_m_s: 0.3        # Verified in k1_walk.py (measured ~0.27 m/s); TODO: verify official SDK Move() cap
+  max_wz_rad_s: 1.0      # Verified in k1_walk.py (measured ~1.07 rad/s); TODO: verify official SDK Move() cap
+
+head:
+  dof: 2                 # aahead_yaw_joint (axis +Z), aahead_pitch_joint (axis +Y)
+  yaw_min_rad: -1.012    # From K1_22dof.xml aahead_yaw_joint range
+  yaw_max_rad: 1.012     # From K1_22dof.xml aahead_yaw_joint range
+  pitch_min_rad: -0.314  # From K1_22dof.xml aahead_pitch_joint range (up)
+  pitch_max_rad: 0.794   # From K1_22dof.xml aahead_pitch_joint range (down)
+  max_yaw_speed_rad_s: null    # TODO: verify RotateHead yaw speed limit on physical K1
+  max_pitch_speed_rad_s: null  # TODO: verify RotateHead pitch speed limit on physical K1
+
+camera:
+  model: "Intel RealSense D435i / Booster Stereo (TODO: confirm active RoboCup sensor)"
+  color_width: 1280      # TODO: verify active camera profile on physical K1
+  color_height: 720      # TODO: verify active camera profile on physical K1
+  color_fps: 30          # TODO: verify active camera FPS on physical K1
+  depth_width: 640       # TODO: verify active depth profile on physical K1
+  depth_height: 480      # TODO: verify active depth profile on physical K1
+  depth_fps: 30          # TODO: verify active depth FPS on physical K1
+  hfov_deg: null         # TODO: measure or confirm calibrated HFOV on physical K1
+  vfov_deg: null         # TODO: measure or confirm calibrated VFOV on physical K1
+
+kick:
+  supported: true        # B1LocoClient::VisualKick + rt/kick_ball
+  max_distance_m: null   # TODO: measure K1 VisualKick max kick range
+  max_ball_speed_m_s: null  # TODO: measure K1 VisualKick max ball speed

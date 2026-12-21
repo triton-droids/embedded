@@ -1,0 +1,17 @@
+# Triton RobStride CAN actuator overlay reference.
+# Authoritative per-joint registries remain in place to preserve safety tests
+# and colcon package share paths:
+#   - legs:           control/motor_control_hybrid/config/motors.yaml
+#   - full_body_arms: description/humanoid_full_body_description/config/motors_full_body.yaml
+#
+# Values below mirror control/motor_control_hybrid/config/motors.yaml exactly.
+motor_control_node:
+  ros__parameters:
+    hardware_verified: false
+    default_can_interface: can1
+    default_master_id: 255
+    MAX_VEL_RAD_S: 4.5
+    MAX_POSITION_ERROR_RAD: 2.0
+    FIRMWARE_CAN_TIMEOUT_S: 1.0
+    KP: 10.0
+    KD: 0.2

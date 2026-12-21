@@ -1,0 +1,44 @@
+# Platform capability manifest for Booster T1.
+# Unverified hardware limits are left as conservative placeholders or null with TODO.
+
+schema_version: 1
+platform_id: booster_t1
+display_name: "Booster T1"
+size_class: large        # RoboCup AdultSize / large (~1.2 m height)
+has_arms: true           # 4 DoF per arm + 1 waist DoF
+
+dof:
+  total: 23              # 12 legs + 8 arms + 1 waist + 2 head (TODO: confirm exact T1 revision)
+  legs: 12
+  arms: 8
+  head: 2
+
+locomotion:
+  max_vx_m_s: 1.0        # TODO: verify official Booster T1 B1LocoClient::Move() forward limit
+  max_vy_m_s: 0.4        # TODO: verify official Booster T1 B1LocoClient::Move() lateral limit
+  max_wz_rad_s: 1.0      # TODO: verify official Booster T1 B1LocoClient::Move() yaw limit
+
+head:
+  dof: 2
+  yaw_min_rad: -1.0      # TODO: verify against official Booster T1 URDF / SDK limit
+  yaw_max_rad: 1.0       # TODO: verify against official Booster T1 URDF / SDK limit
+  pitch_min_rad: -0.3    # TODO: verify against official Booster T1 URDF / SDK limit
+  pitch_max_rad: 1.0     # TODO: verify against official Booster T1 URDF / SDK limit
+  max_yaw_speed_rad_s: null    # TODO: verify RotateHead yaw speed limit on physical T1
+  max_pitch_speed_rad_s: null  # TODO: verify RotateHead pitch speed limit on physical T1
+
+camera:
+  model: "Intel RealSense D455 / Stereo (TODO: confirm T1 camera hardware)"
+  color_width: 1280      # TODO: verify active camera profile on physical T1
+  color_height: 720      # TODO: verify active camera profile on physical T1
+  color_fps: 30          # TODO: verify active camera FPS on physical T1
+  depth_width: 640       # TODO: verify active depth profile on physical T1
+  depth_height: 480      # TODO: verify active depth profile on physical T1
+  depth_fps: 30          # TODO: verify active depth FPS on physical T1
+  hfov_deg: null         # TODO: confirm calibrated HFOV on physical T1
+  vfov_deg: null         # TODO: confirm calibrated VFOV on physical T1
+
+kick:
+  supported: true        # B1LocoClient::VisualKick + rt/kick_ball
+  max_distance_m: null   # TODO: measure T1 VisualKick max kick range
+  max_ball_speed_m_s: null  # TODO: measure T1 VisualKick max ball speed

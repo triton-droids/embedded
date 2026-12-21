@@ -1,0 +1,234 @@
+"""Architecture boundary, platform_caps schema, and launch platform-dispatch tests."""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+
+import pytest
+
+from humanoid_bringup.launch_profiles import resolve_profile
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_JSON = REPO_ROOT / 'config' / 'launch_profiles.json'
+
+
+def _load_script_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _import_ros_launch():
+    """Import ROS 2 `launch` safely even when repo root has a `launch/` folder."""
+    existing = sys.modules.get('launch')
+    if existing is not None and hasattr(existing, 'LaunchContext'):
+        return existing
+    if existing is not None:
+        sys.modules.pop('launch', None)
+    saved = list(sys.path)
+    try:
+        sys.path = [
+            entry for entry in saved
+            if not (Path(entry or '.').joinpath('launch').is_dir()
+                    and not Path(entry or '.').joinpath('launch', '__init__.py').exists())
+        ]
+        import launch as ros_launch
+        return ros_launch
+    finally:
+        sys.path = saved
+
+
+# ------------------------------------------------------------------ 1. Dep check
+def test_generic_layer_has_no_forbidden_platform_dependencies():
+    checker = _load_script_module('check_platform_deps', REPO_ROOT / 'scripts' / 'check_platform_deps.py')
+    scanned, violations = checker.check_repository(REPO_ROOT)
+    assert scanned >= 20
+    assert violations == [], '\n'.join(v.format() for v in violations)
+
+
+def test_platform_dep_checker_positive_controls():
+    checker = _load_script_module('check_platform_deps', REPO_ROOT / 'scripts' / 'check_platform_deps.py')
+
+    py_bad = (
+        'import booster_robotics_sdk\n'
+        'from unitree_sdk2.core import Channel\n'
+        'import motor_control_hybrid.can_transport\n'
+        'from scripts.sts3215_uart import bus\n'
+    )
+    py_hits = checker.scan_python_source(py_bad, 'synthetic.py')
+    assert len(py_hits) == 4
+
+    cpp_bad = (
+        '#include <rclcpp/rclcpp.hpp>\n'
+        '#include "motor_control_hybrid/robstride_codec.hpp"\n'
+        '#include <booster_robotics_sdk/b1_loco_client.hpp>\n'
+        '#include <unitree_sdk2/dds/channel.hpp>\n'
+    )
+    cpp_hits = checker.scan_cpp_source(cpp_bad, 'synthetic.cpp')
+    assert len(cpp_hits) == 3
+
+    xml_bad = '<package><exec_depend>booster_robotics_sdk</exec_depend></package>'
+    xml_hits = checker.scan_package_xml(xml_bad, 'package.xml')
+    assert len(xml_hits) == 1
+
+
+# ------------------------------------------------------------------ 2. Caps YAML
+def test_all_platform_caps_yaml_files_are_valid():
+    validator = _load_script_module(
+        'validate_platform_caps', REPO_ROOT / 'scripts' / 'validate_platform_caps.py'
+    )
+    files = validator.discover_caps_files(REPO_ROOT)
+    names = {p.name for p in files}
+    assert {'platform_caps.yaml', 'platform_caps_k1.yaml', 'platform_caps_t1.yaml'} <= names
+    for path in files:
+        errors = validator.validate_caps_file(path)
+        assert errors == [], f'{path}: {errors}'
+
+
+def test_platform_caps_validator_catches_invalid_entries():
+    validator = _load_script_module(
+        'validate_platform_caps', REPO_ROOT / 'scripts' / 'validate_platform_caps.py'
+    )
+    bad = {
+        'schema_version': 2,
+        'platform_id': '',
+        'display_name': 'Bad',
+        'size_class': 'tiny',
+        'has_arms': 'yes',
+        'dof': {'total': 5, 'legs': 10, 'arms': 0, 'head': 2},
+        'locomotion': {'max_vx_m_s': -1.0, 'max_vy_m_s': 0.0, 'max_wz_rad_s': 0.5},
+        'head': {
+            'dof': 2,
+            'yaw_min_rad': 1.0,
+            'yaw_max_rad': -1.0,
+            'pitch_min_rad': -0.5,
+            'pitch_max_rad': 0.5,
+            'max_yaw_speed_rad_s': 0.0,
+            'max_pitch_speed_rad_s': None,
+        },
+        'camera': {
+            'model': 'TestCam',
+            'color_width': 640, 'color_height': 480, 'color_fps': 30,
+            'depth_width': 640, 'depth_height': 480, 'depth_fps': 30,
+            'hfov_deg': 200.0, 'vfov_deg': 40.0,
+        },
+        'kick': {'supported': True, 'max_distance_m': -2.0, 'max_ball_speed_m_s': None},
+    }
+    errors = validator.validate_caps_dict(bad)
+    assert len(errors) >= 8
+
+
+# ------------------------------------------------------------------ 3. Profiles
+def test_booster_dry_run_profiles_extend_soccer_dry_run():
+    k1 = resolve_profile('booster_k1_dry_run', DEFAULT_JSON)
+    t1 = resolve_profile('booster_t1_dry_run', DEFAULT_JSON)
+    assert k1.package == 'humanoid_ball_chase'
+    assert k1.launch_file == 'ball_chase.launch.py'
+    assert k1.args['platform'] == 'booster_k1'
+    assert k1.args['booster_dry_run'] == 'true'
+    assert k1.args['can_backend'] == 'none'
+    assert k1.args['use_bt'] == 'true'
+    assert k1.args['enable_head_tracking'] == 'false'
+    assert k1.args['enable_pitch_tracking'] == 'false'
+    assert k1.args['enable_leg_odometry'] == 'false'
+
+    assert t1.args['platform'] == 'booster_t1'
+    assert t1.args['booster_dry_run'] == 'true'
+
+
+# ------------------------------------------------------------------ 4. Launch dispatch
+def _eval_robot_launch(overrides: dict[str, str]):
+    _import_ros_launch()
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument, OpaqueFunction
+
+    mod = _load_script_module(
+        'robot_launch_under_test',
+        REPO_ROOT / 'bringup' / 'humanoid_bringup' / 'launch' / 'robot.launch.py',
+    )
+    desc = mod.generate_launch_description()
+    ctx = LaunchContext()
+    for ent in desc.entities:
+        if isinstance(ent, DeclareLaunchArgument):
+            ent.visit(ctx)
+    for k, v in overrides.items():
+        ctx.launch_configurations[k] = v
+    opaques = [e for e in desc.entities if isinstance(e, OpaqueFunction)]
+    # Last OpaqueFunction is robot_stack
+    return opaques[-1].execute(ctx), ctx
+
+
+def _node_executables(actions, ctx) -> set[tuple[str, str]]:
+    from launch_ros.actions import Node
+
+    out = set()
+    for act in actions:
+        if isinstance(act, Node):
+            pkg = act._Node__package
+            exe = act._Node__node_executable
+            pkg_s = ''.join(p.perform(ctx) if hasattr(p, 'perform') else str(p) for p in pkg) if isinstance(pkg, list) else str(pkg)
+            exe_s = ''.join(p.perform(ctx) if hasattr(p, 'perform') else str(p) for p in exe) if isinstance(exe, list) else str(exe)
+            out.add((pkg_s, exe_s))
+    return out
+
+
+def test_robot_launch_platform_dispatch():
+    try:
+        _import_ros_launch()
+        import launch_ros  # noqa: F401
+    except ImportError as exc:
+        pytest.skip(f'ROS 2 launch unavailable: {exc}')
+
+    # Default (triton) keeps cpp_control_node + robstride_can_node, no booster adapter.
+    triton_actions, triton_ctx = _eval_robot_launch({})
+    triton_nodes = _node_executables(triton_actions, triton_ctx)
+    assert ('motor_control_hybrid', 'cpp_control_node') in triton_nodes
+    assert ('motor_control_hybrid', 'robstride_can_node') in triton_nodes
+    assert ('booster_platform_adapter', 'booster_adapter_node') not in triton_nodes
+
+    # booster_k1 / booster_t1 start booster_adapter_node and skip Triton CAN/control nodes.
+    for plat in ('booster_k1', 'booster_t1'):
+        actions, ctx = _eval_robot_launch({'platform': plat})
+        nodes = _node_executables(actions, ctx)
+        assert ('booster_platform_adapter', 'booster_adapter_node') in nodes
+        assert ('motor_control_hybrid', 'cpp_control_node') not in nodes
+        assert ('motor_control_hybrid', 'robstride_can_node') not in nodes
+
+    with pytest.raises(ValueError, match='platform must be one of'):
+        _eval_robot_launch({'platform': 'unknown_bot'})
+
+
+def test_ball_chase_launch_platform_dispatch():
+    try:
+        _import_ros_launch()
+        import launch_ros  # noqa: F401
+        from launch import LaunchContext
+        from launch.actions import DeclareLaunchArgument
+    except ImportError as exc:
+        pytest.skip(f'ROS 2 launch unavailable: {exc}')
+
+    mod = _load_script_module(
+        'ball_chase_launch_under_test',
+        REPO_ROOT / 'perception' / 'humanoid_ball_chase' / 'launch' / 'ball_chase.launch.py',
+    )
+    desc = mod.generate_launch_description()
+
+    def _eval_loc(overrides: dict[str, str]):
+        ctx = LaunchContext()
+        for ent in desc.entities:
+            if isinstance(ent, DeclareLaunchArgument):
+                ent.visit(ctx)
+        for k, v in overrides.items():
+            ctx.launch_configurations[k] = v
+        return _node_executables(mod._build_localization_actions(ctx), ctx)
+
+    # Default (triton) starts leg_odometry; booster_k1 / booster_t1 skip Triton leg_odometry.
+    assert any(exe == 'leg_odometry' for _, exe in _eval_loc({}))
+    assert not any(exe == 'leg_odometry' for _, exe in _eval_loc({'platform': 'booster_k1'}))
+    assert not any(exe == 'leg_odometry' for _, exe in _eval_loc({'platform': 'booster_t1'}))
+    assert 'platform' in mod.ROBOT_FORWARD
+    assert 'booster_dry_run' in mod.ROBOT_FORWARD
+

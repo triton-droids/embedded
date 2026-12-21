@@ -122,6 +122,24 @@
         "max_accel_rad_s2": 3.0,
         "control_rate_hz": 50.0
       }
+    },
+    "booster_k1_dry_run": {
+      "description": "Generic perception/BT/avoidance stack + Booster K1 dry-run adapter skeleton (no booster_robotics_sdk).",
+      "extends": "soccer_dry_run",
+      "args": {
+        "platform": "booster_k1",
+        "booster_dry_run": true,
+        "enable_head_tracking": false,
+        "enable_pitch_tracking": false,
+        "enable_leg_odometry": false
+      }
+    },
+    "booster_t1_dry_run": {
+      "description": "Generic perception/BT/avoidance stack + Booster T1 dry-run adapter skeleton (no booster_robotics_sdk).",
+      "extends": "booster_k1_dry_run",
+      "args": {
+        "platform": "booster_t1"
+      }
     }
   }
 }

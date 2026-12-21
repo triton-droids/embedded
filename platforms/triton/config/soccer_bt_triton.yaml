@@ -1,0 +1,16 @@
+# Triton-specific BehaviorTree motion & soccer range overrides.
+# Extracted from control/humanoid_task_bt/config/soccer_bt.yaml (which keeps
+# identical defaults so existing launches remain 100% unchanged).
+task_bt_node:
+  ros__parameters:
+    # Triton locomotion & kick envelope
+    kick_enter_m: 0.55
+    kick_exit_m: 0.70
+    shoot_range_m: 2.0
+    dribble_enter_m: 0.85
+    dribble_exit_m: 1.05
+    dribble_speed: 0.12
+    chase_max_speed: 0.22
+    search_sweep_s: 2.5
+    search_turn_s: 5.0
+    search_idle_s: 2.0
