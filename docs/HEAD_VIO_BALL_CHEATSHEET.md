@@ -10,7 +10,8 @@ Quick-reference startup, calibration, visualization, and troubleshooting command
 
 - **USB-CDC**: `/dev/ttyACM0` (115200 bps, owned exclusively by `pico_head_bridge` or calibration scripts)
 - **STS3215 Servo Bus (`UART1 @ 1 Mbps`)**: `TX = GP20`, `RX = GP21` (half-duplex bus, `ID 1 = yaw`, `ID 2 = pitch`)
-- **LSM6DSO IMU (`I2C0 @ 400 kHz`)**: `SDA = GP4`, `SCL = GP5`, address `0x6B` (`WHO_AM_I = 0x6C`, `+Z` up)
+- **LSM6DSO Head IMU (`I2C0 @ 400 kHz`)**: `SDA = GP4`, `SCL = GP5`, address `0x6B` (`WHO_AM_I = 0x6C`, `+Z` up) → `/head/imu` (fed to cuVSLAM)
+- **Optional MPU9250 Body/Ground IMU (daisy-chained on `I2C0`)**: address `0x68`/`0x69` (magnetometer OFF), auto-detected by Pico firmware → 1 s stationary ground calibration + 100 Hz 6-DOF gravity attitude on `/imu/data_raw` (used when `ATTITUDE_SOURCE=imu`)
 - **D435 Camera**: USB 3.2, mounted upside-down (`180°` roll around optical X → `camera_upside_down:=true`)
 - **Servo Power**: nominal `7.4 V` (or `12 V`, ≥ `3 A`). Avoid running below `6.5 V` to prevent stall brownouts.
 
@@ -71,15 +72,18 @@ python3 scripts/sts3215_bench/calibrate_sts3215.py --port /dev/ttyUSB0 --check -
 
 Useful environment overrides:
 ```bash
+# Use body/ground IMU (daisy-chained MPU9250 or torso BNO085 on /imu/data_raw) to lock Roll/Pitch and eliminate Z drift
+ATTITUDE_SOURCE=imu ./scripts/run_head_vio_ball.sh
+
 # Conservative 30/30 FPS mode (lowest CPU / brightest indoor exposure)
 COLOR_PROFILE=640,480,30 ./scripts/run_head_vio_ball.sh
 
 # Disable YOLO or Depth (pure VIO + Web Slider bench test)
 ENABLE_YOLO=false ENABLE_DEPTH=false ./scripts/run_head_vio_ball.sh
 
-# Custom ROS domain, port, or TensorRT engine path
-ROS_DOMAIN_ID=20 PICO_PORT=/dev/ttyACM0 \
-  MODEL_PATH="$PWD/.deps/tensorrt/td-perception-u8-fp16.engine" \
+# Custom ROS domain, port, confidence threshold, or TensorRT engine path
+ROS_DOMAIN_ID=20 PICO_PORT=/dev/ttyACM0 CONFIDENCE_THRESHOLD=0.45 \
+  MODEL_PATH="$PWD/.deps/tensorrt/td-perception-vio-u8-rot180-fp16.engine" \
   ./scripts/run_head_vio_ball.sh
 ```
 
@@ -128,8 +132,9 @@ ROS_DOMAIN_ID=20 ./scripts/run_cuvslam.sh imu_fusion:=true
 ### Launch `ball_detection_node` (TensorRT FP16 + GPU 180° Flip + ROI Crop-Zoom + Scene Objects)
 ```bash
 ros2 run humanoid_vision ball_detection_node --ros-args \
-  -p model_path:="$PWD/.deps/tensorrt/td-perception-u8-rot180-fp16.engine" \
+  -p model_path:="$PWD/.deps/tensorrt/td-perception-vio-u8-rot180-fp16.engine" \
   -p target_class_id:=0 \
+  -p confidence_threshold:=0.45 \
   -p track_target:=true \
   -p rotate_180:=true \
   -p engine_rotates_180:=true \
@@ -142,12 +147,12 @@ ros2 run humanoid_vision ball_detection_node --ros-args \
 ```bash
 # Optional: fuse 180-deg flip into ONNX GPU preprocessing (zero CPU cv::rotate!)
 python3 scripts/make_u8_input_onnx.py \
-  .deps/tensorrt/td-perception-u8.onnx \
-  .deps/tensorrt/td-perception-u8-rot180.onnx --rotate-180
+  perception/humanoid_ball_chase/assets/td-perception-vio.onnx \
+  .deps/tensorrt/td-perception-vio-u8-rot180.onnx --rotate-180
 
 cd .deps/tensorrt
-trtexec --onnx=td-perception-u8-rot180.onnx \
-  --saveEngine=td-perception-u8-rot180-fp16.engine \
+trtexec --onnx=td-perception-vio-u8-rot180.onnx \
+  --saveEngine=td-perception-vio-u8-rot180-fp16.engine \
   --fp16 --memPoolSize=workspace:512 --builderOptimizationLevel=3 \
   --timingCacheFile=timing.cache
 ```
@@ -172,7 +177,8 @@ python3 scripts/sts3215_bench/sts3215_web/server.py --mock --http-port 8765
 
 | Topic | Rate | Meaning |
 |---|---:|---|
-| `/head/imu` | 100 Hz | LSM6DSO raw gyro & accel (`head_imu_link`, monotonic clock-synced) |
+| `/head/imu` | 100 Hz | LSM6DSO head raw gyro & accel (`head_imu_link`, monotonic clock-synced) |
+| `/imu/data_raw` | 100 Hz | Optional daisy-chained MPU9250 calibrated 6-DOF body/ground attitude (`imu_link`) |
 | `/joint_states` | 50 Hz | `neck_yaw_joint`, `neck_pitch_joint` (rad) |
 | `/tf` (`base_link -> camera_link`) | 50 Hz | Dynamic head forward kinematics from STS3215 encoders |
 | `/visual_slam/tracking/odometry` | 30 Hz | cuVSLAM camera pose (`camera_link`) |
@@ -209,7 +215,7 @@ pkill -INT -f "[r]ealsense2_camera_node|[p]ico_head_bridge|[v]io_localizer|[v]io
 ```
 
 ### Safety Checklist
-- `pico_head_bridge` always starts **Torque OFF + Auto-Track OFF**; Pico firmware caps SRAM `Torque_Limit = 550` (55%) to prevent stall brownouts.
+- `pico_head_bridge` always starts **Torque OFF + Auto-Track OFF**; Pico firmware applies voltage-aware SRAM torque/speed/acc derating (`260..480` limit) and auto-disarms tracking on consecutive move failures or rail brownouts while `vio_localizer` guards `/joint_states` gaps to prevent VIO jumps.
 - Pressing **`Space`** in the Web UI (or clicking **急停卸力**) latches E-STOP, broadcasts `0xFE` torque-off, and disarms tracking immediately.
 - Dragging any manual slider, clicking step buttons, or clicking **一键回中位** immediately disarms auto-track and hands control back to the operator.
 - Never run `realsense2_camera` with `depth_module.emitter_enabled:=1` alongside cuVSLAM — projected IR dots corrupt stereo VIO.

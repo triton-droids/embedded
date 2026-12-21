@@ -7,10 +7,12 @@ import numpy as np
 import pytest
 
 from humanoid_localization.head_bridge import (
+    BodyImuAttitudeFilter,
     ClockSync,
     TICKS_US_MOD,
     camera_to_imu_extrinsic,
     decode_lsm6dso,
+    decode_mpu9250,
     head_fk_camera_in_base,
     compute_follow_through_target,
     compute_gyro_compensated_ball_vel,
@@ -183,3 +185,36 @@ def test_follow_through_and_scan_bounds():
     # Scan bounds strictly respect soft_min / soft_max with safety margin
     lo, hi = compute_scan_bounds(1323, 3229)
     assert 1323 < lo < 2048 < hi < 3229
+
+
+def test_decode_mpu9250_and_ground_attitude_calibration():
+    # +1g on Z (+-4g -> 8192 LSB) and +50 deg/s on X (+-500 dps -> 3275 LSB)
+    gyro, accel = decode_mpu9250(3275, 0, -3275, 0, 0, 8192)
+    assert math.isclose(gyro[0], math.radians(50.0), rel_tol=1e-3)
+    assert math.isclose(accel[2], 9.80665, rel_tol=1e-3)
+
+    # Mounted upside-down & slightly tilted with constant gyro bias: stationary calibration zeroes R/P/Y.
+    filt = BodyImuAttitudeFilter(cal_samples=20, kp=1.5)
+    bias = (0.04, -0.03, 0.02)
+    g_tilted = (1.5, -0.8, -9.65)  # upside-down & tilted board
+    for k in range(20):
+        out = filt.update(k * 0.01, bias, g_tilted)
+        assert out is None
+    assert filt.calibrated
+
+    # Stationary after calibration -> stays level (R=0, P=0, Y=0) despite constant gyro bias.
+    for k in range(20, 120):
+        out = filt.update(k * 0.01, bias, g_tilted)
+        assert out is not None
+    r, p, y = filt.rpy_deg()
+    assert abs(r) < 0.2 and abs(p) < 0.2 and abs(y) < 0.2
+
+    # Pitch body nose-down by +15 deg -> gravity in calibrated body frame is (-sin 15, 0, cos 15)*g.
+    theta = math.radians(15.0)
+    a_pitched_cal = np.array([-math.sin(theta), 0.0, math.cos(theta)]) * 9.80665
+    a_pitched_raw = tuple(filt.R_mount.T @ a_pitched_cal)
+    for k in range(120, 420):
+        filt.update(k * 0.01, bias, a_pitched_raw)
+    r2, p2, _ = filt.rpy_deg()
+    assert abs(r2) < 0.5
+    assert abs(p2 - 15.0) < 0.8

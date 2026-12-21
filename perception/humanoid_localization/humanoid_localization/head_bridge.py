@@ -65,13 +65,15 @@ def _stamp_to_sec(stamp) -> float:
 G_TO_M_S2 = 9.80665
 LSM6DSO_ACCEL_SCALE = 0.000122 * G_TO_M_S2
 LSM6DSO_GYRO_SCALE = 0.0175 * math.pi / 180.0
+MPU9250_ACCEL_SCALE = G_TO_M_S2 / 8192.0
+MPU9250_GYRO_SCALE = (math.pi / 180.0) / 65.5
 
 STS_TICKS_PER_REV = 4096
 STS_CENTER_TICK = 2048
 SPEED_DEFAULT = 380
 SPEED_MIN = 30
 SPEED_MAX = 650
-ACC_DEFAULT = 15
+ACC_DEFAULT = 8
 ESTOP_MSG = 'E-STOP is latched; release E-STOP first.'
 
 TICKS_US_MOD = 1 << 30
@@ -121,6 +123,133 @@ def decode_lsm6dso(
     gyro = (gx * LSM6DSO_GYRO_SCALE, gy * LSM6DSO_GYRO_SCALE, gz * LSM6DSO_GYRO_SCALE)
     accel = (ax * LSM6DSO_ACCEL_SCALE, ay * LSM6DSO_ACCEL_SCALE, az * LSM6DSO_ACCEL_SCALE)
     return gyro, accel
+
+
+def decode_mpu9250(
+    gx: int, gy: int, gz: int, ax: int, ay: int, az: int
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Convert raw signed 16-bit MPU9250/6500 readings (+-500 dps, +-4g) into SI units."""
+    gyro = (gx * MPU9250_GYRO_SCALE, gy * MPU9250_GYRO_SCALE, gz * MPU9250_GYRO_SCALE)
+    accel = (ax * MPU9250_ACCEL_SCALE, ay * MPU9250_ACCEL_SCALE, az * MPU9250_ACCEL_SCALE)
+    return gyro, accel
+
+
+def _align_vector_to_z(v: np.ndarray) -> np.ndarray:
+    """Minimum-angle 3x3 rotation R such that R @ (v / |v|) = [0, 0, 1]."""
+    norm = float(np.linalg.norm(v))
+    if norm < 1e-6:
+        return np.eye(3, dtype=float)
+    u = v / norm
+    z = np.array([0.0, 0.0, 1.0], dtype=float)
+    dot = float(np.clip(np.dot(u, z), -1.0, 1.0))
+    if dot > 1.0 - 1e-9:
+        return np.eye(3, dtype=float)
+    if dot < -1.0 + 1e-9:
+        return np.diag([1.0, -1.0, -1.0])
+    axis = np.cross(u, z)
+    s = float(np.linalg.norm(axis))
+    K = np.array([
+        [0.0, -axis[2], axis[1]],
+        [axis[2], 0.0, -axis[0]],
+        [-axis[1], axis[0], 0.0],
+    ], dtype=float)
+    return np.eye(3, dtype=float) + K + (K @ K) * ((1.0 - dot) / (s * s))
+
+
+class BodyImuAttitudeFilter:
+    """6-DOF gravity-referenced attitude filter (no magnetometer) with stationary ground calibration.
+
+    During the initial ``cal_samples`` stationary samples (default 100 = 1.0 s @ 100 Hz),
+    estimates 3-axis gyro bias and a mounting-tilt alignment ``R_mount`` mapping the
+    stationary gravity vector to ``+Z`` so the calibrated body frame starts level (R=0, P=0, Y=0).
+    After calibration, runs Mahony proportional gravity feedback on Roll/Pitch + ZUPT bias tracking.
+    """
+
+    def __init__(self, cal_samples: int = 100, kp: float = 1.5):
+        self.cal_samples = max(10, int(cal_samples))
+        self.kp = float(kp)
+        self._cal_gyros: list[np.ndarray] = []
+        self._cal_accels: list[np.ndarray] = []
+        self.calibrated = False
+        self.gyro_bias = np.zeros(3, dtype=float)
+        self.R_mount = np.eye(3, dtype=float)
+        self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=float)  # (w, x, y, z)
+        self._last_t: Optional[float] = None
+
+    def update(
+        self,
+        stamp_s: float,
+        gyro_rad_s: tuple[float, float, float],
+        accel_m_s2: tuple[float, float, float],
+    ) -> Optional[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """Feed one raw sample; returns (q_wxyz, gyro_cal, accel_cal) once calibrated."""
+        g_raw = np.asarray(gyro_rad_s, dtype=float)
+        a_raw = np.asarray(accel_m_s2, dtype=float)
+        if not self.calibrated:
+            self._cal_gyros.append(g_raw)
+            self._cal_accels.append(a_raw)
+            self._last_t = stamp_s
+            if len(self._cal_gyros) >= self.cal_samples:
+                self.gyro_bias = np.mean(self._cal_gyros, axis=0)
+                g_mean = np.mean(self._cal_accels, axis=0)
+                self.R_mount = _align_vector_to_z(g_mean)
+                self.q = np.array([1.0, 0.0, 0.0, 0.0], dtype=float)
+                self.calibrated = True
+                self._cal_gyros.clear()
+                self._cal_accels.clear()
+            return None
+
+        dt = 0.01 if self._last_t is None else float(stamp_s - self._last_t)
+        self._last_t = stamp_s
+        if dt <= 0.0 or dt > 0.2:
+            dt = 0.01
+
+        g_corr = g_raw - self.gyro_bias
+        gyro_cal = self.R_mount @ g_corr
+        accel_cal = self.R_mount @ a_raw
+        a_norm = float(np.linalg.norm(accel_cal))
+
+        # Stationary ZUPT: adapt gyro bias slowly & suppress noise-induced yaw creep.
+        if float(np.linalg.norm(gyro_cal)) < 0.025 and abs(a_norm - G_TO_M_S2) < 0.35:
+            self.gyro_bias = self.gyro_bias + 0.005 * g_corr
+            gyro_eff = np.zeros(3, dtype=float)
+        else:
+            gyro_eff = gyro_cal.copy()
+
+        # Mahony gravity-referenced Roll/Pitch feedback (no magnetometer).
+        w, x, y, z = self.q
+        if 0.85 * G_TO_M_S2 < a_norm < 1.15 * G_TO_M_S2:
+            a_hat = accel_cal / a_norm
+            # Predicted +Z_world gravity vector expressed in current body frame:
+            v = np.array([
+                2.0 * (x * z - w * y),
+                2.0 * (w * x + y * z),
+                w * w - x * x - y * y + z * z,
+            ], dtype=float)
+            err = np.cross(a_hat, v)
+            gyro_eff = gyro_eff + self.kp * err
+
+        wx, wy, wz = gyro_eff
+        q_dot = 0.5 * np.array([
+            -x * wx - y * wy - z * wz,
+            w * wx + y * wz - z * wy,
+            w * wy - x * wz + z * wx,
+            w * wz + x * wy - y * wx,
+        ], dtype=float)
+        q_next = self.q + q_dot * dt
+        qn = float(np.linalg.norm(q_next))
+        if qn > 1e-9:
+            self.q = q_next / qn
+            if self.q[0] < 0.0:
+                self.q = -self.q
+        return self.q.copy(), gyro_cal, accel_cal
+
+    def rpy_deg(self) -> tuple[float, float, float]:
+        w, x, y, z = self.q
+        roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+        pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x))))
+        yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        return math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
 
 
 def ticks_to_rad(ticks: int, sign: float = 1.0, offset_rad: float = 0.0) -> float:
@@ -505,6 +634,8 @@ class PicoHeadBridge(Node):
             'camera_frame': 'camera_link',
             'imu_frame': 'head_imu_link',
             'imu_topic': '/head/imu',
+            'body_imu_frame': 'imu_link',
+            'body_imu_topic': '/imu/data_raw',
             'joint_states_topic': '/joint_states',
             'publish_tf': True,
             'enable_web_ui': False,
@@ -557,6 +688,7 @@ class PicoHeadBridge(Node):
         self.p = {name: self.get_parameter(name).value for name in defaults}
 
         self.imu_pub = self.create_publisher(Imu, str(self.p['imu_topic']), qos_profile_sensor_data)
+        self.body_imu_pub = self.create_publisher(Imu, str(self.p['body_imu_topic']), qos_profile_sensor_data)
         self.joint_pub = self.create_publisher(JointState, str(self.p['joint_states_topic']), 10)
         self.status_pub = self.create_publisher(String, '/head/bridge_status', 2)
         self.roi_hint_pub = self.create_publisher(
@@ -572,6 +704,9 @@ class PicoHeadBridge(Node):
         self._connected = False
         self._imu_ok = False
         self._imu_count = 0
+        self._body_imu_addr = 0
+        self._body_imu_count = 0
+        self._body_imu_filter = BodyImuAttitudeFilter(cal_samples=100, kp=1.5)
         self._servo_count = 0
         self._servo_errors = 0
         self._last_imu_t: Optional[float] = None
@@ -592,6 +727,10 @@ class PicoHeadBridge(Node):
         self._speed = SPEED_DEFAULT
         self._pending_moves: dict[str, tuple[int, int]] = {}
         self._cmd_queue: queue.Queue[str] = queue.Queue()
+        self._consec_move_fails = 0
+        self._move_cooldown_until = 0.0
+        self._low_volt_derate = False
+        self._last_servo_ok_mono = 0.0
 
         # Opt-in 2-axis visual ball tracking (always starts OFF).
         self._auto_track = False
@@ -765,14 +904,19 @@ class PicoHeadBridge(Node):
         if now - last_move_t < 0.04:
             return last_move_t
         with self._lock:
-            if self._estop or not self._pending_moves:
+            if self._estop or now < self._move_cooldown_until or not self._pending_moves:
                 self._pending_moves.clear()
                 return last_move_t
+            low_volt = self._low_volt_derate
             batch = list(self._pending_moves.items())
             self._pending_moves.clear()
-        for name, (goal, speed) in batch:
+        for idx, (name, (goal, speed)) in enumerate(batch):
+            if idx > 0:
+                # Stagger multi-axis starts by 15 ms so yaw & pitch inrush spikes do not stack.
+                time.sleep(0.015)
             m = self._by_name[name]
-            ser.write(f'M,{m.id},{goal},{speed},{ACC_DEFAULT}\n'.encode('ascii'))
+            eff_speed = min(int(speed), 300) if low_volt else int(speed)
+            ser.write(f'M,{m.id},{goal},{eff_speed},{ACC_DEFAULT}\n'.encode('ascii'))
             ser.flush()
         return now
 
@@ -810,24 +954,46 @@ class PicoHeadBridge(Node):
                         if raw_line.startswith('@R,'):
                             parts = raw_line.split(',')
                             got_ready = True
+                            body_addr = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
                             with self._lock:
                                 self._connected = True
                                 self._imu_ok = (len(parts) > 1 and parts[1] == '1')
+                                self._body_imu_addr = body_addr
+                                self._body_imu_filter = BodyImuAttitudeFilter(cal_samples=100, kp=1.5)
                                 self._last_error = None
                             self.get_logger().info(
-                                f"Pico head bridge ready on {self.p['port']} (imu_ok={self._imu_ok})"
+                                f"Pico head bridge ready on {self.p['port']} "
+                                f"(imu_ok={self._imu_ok}, body_imu=0x{body_addr:02X})"
                             )
                         elif raw_line.startswith('@W,'):
+                            pause_reason = None
                             with self._lock:
                                 self._last_error = f'Pico warning: {raw_line}'
                                 if 'brownout' in raw_line:
                                     self._auto_track = False
                                     self._pending_moves.clear()
-                            self.get_logger().warn(f'Pico warning: {raw_line}')
+                                    self._consec_move_fails = 0
+                                    self._move_cooldown_until = time.monotonic() + 1.5
+                                    pause_reason = 'brownout'
+                                elif 'move_fail' in raw_line:
+                                    self._consec_move_fails += 1
+                                    if self._consec_move_fails >= 3:
+                                        self._auto_track = False
+                                        self._pending_moves.clear()
+                                        self._move_cooldown_until = time.monotonic() + 1.5
+                                        pause_reason = f'move_fail x{self._consec_move_fails}'
+                            if pause_reason is not None:
+                                self.get_logger().warn(
+                                    f'Pausing head moves ({pause_reason}) to preserve IMU/TF stream: {raw_line}'
+                                )
+                            else:
+                                self.get_logger().warn(f'Pico warning: {raw_line}')
                         elif raw_line.startswith('@L,'):
                             self._handle_meta_line(raw_line)
                         elif raw_line.startswith('@I,'):
                             self._handle_imu_line(raw_line, clock_sync, host_now)
+                        elif raw_line.startswith('@B,'):
+                            self._handle_body_imu_line(raw_line, clock_sync, host_now)
                         elif raw_line.startswith('@S,'):
                             self._handle_servo_line(raw_line, clock_sync, host_now)
             except Exception as exc:
@@ -875,6 +1041,9 @@ class PicoHeadBridge(Node):
             m.load = load
             m.torque = trq
             m.online = True
+            self._low_volt_derate = any(
+                (mo.volt is not None and mo.volt < 7.0) for mo in self._motors
+            )
 
     def _handle_imu_line(self, line: str, clock_sync: ClockSync, host_now: float):
         parts = line.split(',')
@@ -913,6 +1082,49 @@ class PicoHeadBridge(Node):
                     self._imu_dt_max_ms = dt_ms
             self._last_imu_t = stamp_s
 
+    def _handle_body_imu_line(self, line: str, clock_sync: ClockSync, host_now: float):
+        parts = line.split(',')
+        if len(parts) != 8:
+            return
+        try:
+            t_us = int(parts[1])
+            gx, gy, gz, ax, ay, az = (int(v) for v in parts[2:8])
+        except ValueError:
+            return
+        stamp_s = clock_sync.map_stamp(t_us, host_now)
+        gyro, accel = decode_mpu9250(gx, gy, gz, ax, ay, az)
+        with self._lock:
+            self._body_imu_count += 1
+            was_cal = self._body_imu_filter.calibrated
+            res = self._body_imu_filter.update(stamp_s, gyro, accel)
+            now_cal = self._body_imu_filter.calibrated
+        if not was_cal and now_cal:
+            self.get_logger().info(
+                f"Body MPU9250 (0x{self._body_imu_addr:02X}) stationary ground calibration complete; "
+                f"publishing gravity-referenced /imu/data_raw"
+            )
+        if res is None:
+            return
+        q, gyro_cal, accel_cal = res
+        msg = Imu()
+        sec, nsec = _sec_to_stamp(stamp_s)
+        msg.header.stamp.sec = sec
+        msg.header.stamp.nanosec = nsec
+        msg.header.frame_id = str(self.p['body_imu_frame'])
+        msg.orientation.w, msg.orientation.x, msg.orientation.y, msg.orientation.z = (
+            float(q[0]), float(q[1]), float(q[2]), float(q[3])
+        )
+        msg.orientation_covariance[0] = 0.001
+        msg.orientation_covariance[4] = 0.001
+        msg.orientation_covariance[8] = 1e6
+        msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z = (
+            float(gyro_cal[0]), float(gyro_cal[1]), float(gyro_cal[2])
+        )
+        msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z = (
+            float(accel_cal[0]), float(accel_cal[1]), float(accel_cal[2])
+        )
+        self.body_imu_pub.publish(msg)
+
     def _handle_servo_line(self, line: str, clock_sync: ClockSync, host_now: float):
         parts = line.split(',')
         if len(parts) not in (4, 6):
@@ -928,6 +1140,10 @@ class PicoHeadBridge(Node):
         if yp < 0 or pp < 0:
             with self._lock:
                 self._servo_errors += 1
+                if self._last_servo_ok_mono > 0.0 and (time.monotonic() - self._last_servo_ok_mono) > 0.5:
+                    for m in self._motors:
+                        m.online = False
+                        m.moving = 0
             return
 
         stamp_s = clock_sync.map_stamp(t_us, host_now)
@@ -958,6 +1174,8 @@ class PicoHeadBridge(Node):
 
         with self._lock:
             self._servo_count += 1
+            self._consec_move_fails = 0
+            self._last_servo_ok_mono = time.monotonic()
             self._last_yaw_rad = yaw_rad
             self._last_pitch_rad = pitch_rad
             ym, pm = self._by_name['yaw'], self._by_name['pitch']
@@ -2003,6 +2221,11 @@ class PicoHeadBridge(Node):
                 'connected': self._connected,
                 'imu_ok': self._imu_ok,
                 'imu_hz': round(self._imu_count / dt, 1),
+                'body_imu_ok': self._body_imu_addr != 0,
+                'body_imu_addr': f'0x{self._body_imu_addr:02X}' if self._body_imu_addr else None,
+                'body_imu_hz': round(self._body_imu_count / dt, 1),
+                'body_imu_cal_done': self._body_imu_filter.calibrated,
+                'body_imu_rpy_deg': [round(v, 2) for v in self._body_imu_filter.rpy_deg()] if self._body_imu_filter.calibrated else None,
                 'servo_hz': round(self._servo_count / dt, 1),
                 'imu_dt_max_ms': round(self._imu_dt_max_ms, 2),
                 'servo_errors': self._servo_errors,
@@ -2021,6 +2244,7 @@ class PicoHeadBridge(Node):
                 'error': self._last_error,
             }
             self._imu_count = 0
+            self._body_imu_count = 0
             self._servo_count = 0
             self._imu_dt_max_ms = 0.0
             self._stat_t0 = now

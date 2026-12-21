@@ -170,7 +170,27 @@ def _init_lsm6dso(i2c, addr):
         return False
 
 
-def _query_full_meta(sts, mid, limits_map, off_map, torque_map):
+def _init_mpu9250(i2c):
+    """Auto-detect optional 6-axis MPU9250/6500/6050 on I2C0 (0x68/0x69); magnetometer stays OFF."""
+    for addr in (0x68, 0x69):
+        try:
+            who = i2c.readfrom_mem(addr, 0x75, 1)[0]
+            if who not in (0x71, 0x70, 0x73, 0x68):
+                continue
+            i2c.writeto_mem(addr, 0x6B, b"\x01")  # PWR_MGMT_1: wake, PLL clock
+            time.sleep_ms(15)
+            i2c.writeto_mem(addr, 0x1A, b"\x03")  # CONFIG: gyro DLPF 41 Hz
+            i2c.writeto_mem(addr, 0x1B, b"\x08")  # GYRO_CONFIG: +-500 dps
+            i2c.writeto_mem(addr, 0x1C, b"\x08")  # ACCEL_CONFIG: +-4g
+            i2c.writeto_mem(addr, 0x1D, b"\x03")  # ACCEL_CONFIG2: accel DLPF 41 Hz
+            time.sleep_ms(10)
+            return addr
+        except OSError:
+            continue
+    return 0
+
+
+def _query_full_meta(sts, mid, limits_map, off_map, torque_map, volt_map):
     lim = sts.read(mid, _ADDR_MIN_POS, 4, retries=3)
     hoff = sts.read(mid, _ADDR_HOMING_OFFSET, 2, retries=3)
     blk = sts.read(mid, _ADDR_PRESENT_POS, 11, retries=3)
@@ -186,15 +206,16 @@ def _query_full_meta(sts, mid, limits_map, off_map, torque_map):
     limits_map[mid] = (lo, hi)
     off_map[mid] = off
     torque_map[mid] = en
+    volt_map[mid] = volt10
     sys.stdout.write("@L,{},{},{},{},{},{},{},{}\n".format(
         mid, lo, hi, off, volt10, temp, load, en
     ))
 
 
-def _query_fast_telemetry(sts, mid, limits_map, off_map, torque_map):
+def _query_fast_telemetry(sts, mid, limits_map, off_map, torque_map, volt_map):
     lim = limits_map.get(mid)
     if lim is None:
-        _query_full_meta(sts, mid, limits_map, off_map, torque_map)
+        _query_full_meta(sts, mid, limits_map, off_map, torque_map, volt_map)
         return
     blk = sts.read(mid, _ADDR_PRESENT_POS, 11, retries=2)
     trq = sts.read(mid, _ADDR_TORQUE_ENABLE, 1, retries=2)
@@ -204,6 +225,7 @@ def _query_fast_telemetry(sts, mid, limits_map, off_map, torque_map):
     volt10 = blk[6]
     temp = blk[7]
     real_en = trq[0]
+    volt_map[mid] = volt10
     if torque_map.get(mid, 0) == 1 and real_en == 0:
         sys.stdout.write("@W,brownout,{},{}\n".format(mid, volt10))
     torque_map[mid] = real_en
@@ -219,7 +241,7 @@ def _all_off(sts, ids, torque_map):
     sts.broadcast_torque_off()
 
 
-def _handle_cmd(line, sts, ids, limits_map, off_map, torque_map):
+def _handle_cmd(line, sts, ids, limits_map, off_map, torque_map, volt_map):
     parts = line.strip().split(",")
     if not parts or not parts[0]:
         return
@@ -227,10 +249,10 @@ def _handle_cmd(line, sts, ids, limits_map, off_map, torque_map):
     if op == "X":
         _all_off(sts, ids, torque_map)
         for mid in ids:
-            _query_fast_telemetry(sts, mid, limits_map, off_map, torque_map)
+            _query_fast_telemetry(sts, mid, limits_map, off_map, torque_map, volt_map)
     elif op == "L":
         for mid in ids:
-            _query_full_meta(sts, mid, limits_map, off_map, torque_map)
+            _query_full_meta(sts, mid, limits_map, off_map, torque_map, volt_map)
     elif op == "T" and len(parts) >= 3:
         target_id = int(parts[1])
         en = 1 if int(parts[2]) else 0
@@ -243,7 +265,7 @@ def _handle_cmd(line, sts, ids, limits_map, off_map, torque_map):
             if sts.write(mid, _ADDR_TORQUE_ENABLE, bytes([en]), retries=4):
                 torque_map[mid] = en
         for mid in mids:
-            _query_fast_telemetry(sts, mid, limits_map, off_map, torque_map)
+            _query_fast_telemetry(sts, mid, limits_map, off_map, torque_map, volt_map)
     elif op == "M" and len(parts) >= 5:
         mid = int(parts[1])
         goal = int(parts[2])
@@ -251,14 +273,29 @@ def _handle_cmd(line, sts, ids, limits_map, off_map, torque_map):
         acc = _clamp(int(parts[4]), 1, _ACC_MAX)
         lim = limits_map.get(mid)
         if lim is None:
-            _query_full_meta(sts, mid, limits_map, off_map, torque_map)
+            _query_full_meta(sts, mid, limits_map, off_map, torque_map, volt_map)
             lim = limits_map.get(mid)
         if lim is None or lim[0] >= lim[1]:
             return
         goal = _clamp(goal, lim[0], lim[1])
-        # Write regs 41..49 in one packet: Acc, Goal_Pos, Goal_Time=0, Goal_Speed, Torque_Limit=550 (55%)
-        # Capping Torque_Limit prevents mechanical/cable end-stop stalls from browning out the 7.3V rail.
-        _trq_lim = 550
+        # Dynamically cap Torque_Limit, speed & acc by rail voltage to prevent inrush brownouts.
+        min_v10 = min(volt_map.values()) if volt_map else 74
+        if min_v10 < 67:
+            _trq_lim = 260
+            speed = min(speed, 240)
+            acc = min(acc, 8)
+        elif min_v10 < 70:
+            _trq_lim = 320
+            speed = min(speed, 280)
+            acc = min(acc, 8)
+        elif min_v10 < 85:
+            _trq_lim = 360
+            speed = min(speed, 380)
+            acc = min(acc, 10)
+        else:
+            _trq_lim = 480
+        # Keep UART retries short and skip torque-enable write if goal write already failed,
+        # so an offline/browned-out servo cannot starve the 100 Hz IMU & encoder loop.
         ok1 = sts.write(
             mid,
             _ADDR_ACC,
@@ -269,9 +306,9 @@ def _handle_cmd(line, sts, ids, limits_map, off_map, torque_map):
                 speed & 0xFF, (speed >> 8) & 0xFF,
                 _trq_lim & 0xFF, (_trq_lim >> 8) & 0xFF,
             ]),
-            retries=4,
+            retries=2,
         )
-        ok2 = sts.write(mid, _ADDR_TORQUE_ENABLE, b"\x01", retries=4)
+        ok2 = sts.write(mid, _ADDR_TORQUE_ENABLE, b"\x01", retries=2) if ok1 else False
         if ok1 and ok2:
             torque_map[mid] = 1
         else:
@@ -287,21 +324,25 @@ def main():
     limits_map = {}
     off_map = {}
     torque_map = {YAW_ID: 0, PITCH_ID: 0}
+    volt_map = {}
     _all_off(sts, ids, torque_map)
 
     imu_ok = False
+    body_addr = 0
     i2c = None
     imu_buf = bytearray(12)
+    body_buf = bytearray(14)
     if ENABLE_IMU:
         i2c = I2C(I2C_ID, sda=Pin(SDA_PIN), scl=Pin(SCL_PIN), freq=I2C_FREQ)
         imu_ok = _init_lsm6dso(i2c, IMU_ADDR)
+        body_addr = _init_mpu9250(i2c)
 
     period_us = max(4000, int(1000000 // max(1, int(IMU_RATE_HZ))))
     servo_div = max(1, int(SERVO_DIV))
 
-    sys.stdout.write("@R,{},{},{}\n".format(1 if imu_ok else 0, YAW_ID, PITCH_ID))
+    sys.stdout.write("@R,{},{},{},{}\n".format(1 if imu_ok else 0, YAW_ID, PITCH_ID, body_addr))
     for mid in ids:
-        _query_full_meta(sts, mid, limits_map, off_map, torque_map)
+        _query_full_meta(sts, mid, limits_map, off_map, torque_map, volt_map)
 
     poll = select.poll()
     poll.register(sys.stdin, select.POLLIN)
@@ -316,7 +357,7 @@ def main():
                 if not cmd_line:
                     return
                 try:
-                    _handle_cmd(cmd_line, sts, ids, limits_map, off_map, torque_map)
+                    _handle_cmd(cmd_line, sts, ids, limits_map, off_map, torque_map, volt_map)
                 except Exception as e:
                     sys.stdout.write("@W,cmd_err,{}\n".format(e))
 
@@ -344,6 +385,16 @@ def main():
                 except OSError:
                     pass
 
+            if body_addr:
+                try:
+                    i2c.readfrom_mem_into(body_addr, 0x3B, body_buf)
+                    bax, bay, baz, _bt, bgx, bgy, bgz = struct.unpack(">hhhhhhh", body_buf)
+                    sys.stdout.write("@B,{},{},{},{},{},{},{}\n".format(
+                        t_sample, bgx, bgy, bgz, bax, bay, baz
+                    ))
+                except OSError:
+                    pass
+
             if (step % servo_div) == 0:
                 t_servo = time.ticks_us()
                 yp = sts.read_pos_fast(YAW_ID, yaw_pkt)
@@ -352,7 +403,7 @@ def main():
                     t_servo, yp, pp, torque_map.get(YAW_ID, 0), torque_map.get(PITCH_ID, 0)
                 ))
             elif (step % 50) == 25:
-                _query_fast_telemetry(sts, ids[meta_idx % len(ids)], limits_map, off_map, torque_map)
+                _query_fast_telemetry(sts, ids[meta_idx % len(ids)], limits_map, off_map, torque_map, volt_map)
                 meta_idx += 1
             step += 1
     finally:

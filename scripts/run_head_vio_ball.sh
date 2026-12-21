@@ -29,6 +29,7 @@ COLOR_PROFILE="${COLOR_PROFILE:-640,480,60}"
 INFRA_PROFILE="${INFRA_PROFILE:-640,480,30}"
 ENABLE_DEPTH="${ENABLE_DEPTH:-true}"
 IMU_FUSION="${IMU_FUSION:-true}"
+ATTITUDE_SOURCE="${ATTITUDE_SOURCE:-vo}"
 ENABLE_WEB_UI="${ENABLE_WEB_UI:-true}"
 WEB_HOST="${WEB_HOST:-127.0.0.1}"
 WEB_PORT="${WEB_PORT:-8765}"
@@ -36,12 +37,21 @@ ENABLE_STREAM="${ENABLE_STREAM:-true}"
 STREAM_PORT="${STREAM_PORT:-8766}"
 ENABLE_YOLO="${ENABLE_YOLO:-true}"
 if [[ -z "${MODEL_PATH:-}" ]]; then
-  if [[ "$CAMERA_UPSIDE_DOWN" == "true" && -f "$REPO_ROOT/.deps/tensorrt/td-perception-u8-rot180-fp16.engine" ]]; then
-    MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-u8-rot180-fp16.engine"
+  if [[ "$CAMERA_UPSIDE_DOWN" == "true" ]]; then
+    if [[ -f "$REPO_ROOT/.deps/tensorrt/td-perception-vio-u8-rot180-fp16.engine" ]]; then
+      MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-vio-u8-rot180-fp16.engine"
+    elif [[ -f "$REPO_ROOT/.deps/tensorrt/td-perception-u8-rot180-fp16.engine" ]]; then
+      MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-u8-rot180-fp16.engine"
+    else
+      MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-u8-fp16.engine"
+    fi
+  elif [[ -f "$REPO_ROOT/.deps/tensorrt/td-perception-vio-u8-fp16.engine" ]]; then
+    MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-vio-u8-fp16.engine"
   else
     MODEL_PATH="$REPO_ROOT/.deps/tensorrt/td-perception-u8-fp16.engine"
   fi
 fi
+CONFIDENCE_THRESHOLD="${CONFIDENCE_THRESHOLD:-0.45}"
 if [[ -z "${ENGINE_ROTATES_180:-}" ]]; then
   if [[ "$MODEL_PATH" == *"rot180"* ]]; then
     ENGINE_ROTATES_180="true"
@@ -63,8 +73,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "[run_head_vio_ball] Starting D435 + pico_head_bridge + vio_localizer (ROS_DOMAIN_ID=$ROS_DOMAIN_ID)"
-ros2 launch humanoid_localization vio_d435.launch.py   head_source:=pico pico_port:="$PICO_PORT"   camera_upside_down:="$CAMERA_UPSIDE_DOWN"   camera_yaw:="$CAMERA_YAW" head_imu_yaw:="$HEAD_IMU_YAW"   enable_color:=true enable_depth:="$ENABLE_DEPTH"   color_profile:="$COLOR_PROFILE" infra_profile:="$INFRA_PROFILE"   enable_web_ui:="$ENABLE_WEB_UI" web_host:="$WEB_HOST" web_port:="$WEB_PORT"   > "$LOG_DIR/vio_live_host.log" 2>&1 &
+echo "[run_head_vio_ball] Starting D435 + pico_head_bridge + vio_localizer (ROS_DOMAIN_ID=$ROS_DOMAIN_ID, attitude_source=$ATTITUDE_SOURCE)"
+ros2 launch humanoid_localization vio_d435.launch.py   head_source:=pico pico_port:="$PICO_PORT"   attitude_source:="$ATTITUDE_SOURCE"   camera_upside_down:="$CAMERA_UPSIDE_DOWN"   camera_yaw:="$CAMERA_YAW" head_imu_yaw:="$HEAD_IMU_YAW"   enable_color:=true enable_depth:="$ENABLE_DEPTH"   color_profile:="$COLOR_PROFILE" infra_profile:="$INFRA_PROFILE"   enable_web_ui:="$ENABLE_WEB_UI" web_host:="$WEB_HOST" web_port:="$WEB_PORT"   > "$LOG_DIR/vio_live_host.log" 2>&1 &
 P1=$!
 
 sleep 4
@@ -74,10 +84,11 @@ echo "[run_head_vio_ball] Starting Docker cuVSLAM (imu_fusion:=$IMU_FUSION, cont
 P2=$!
 
 if [[ "$ENABLE_YOLO" == "true" ]]; then
-  echo "[run_head_vio_ball] Starting ball_detection_node (model=$MODEL_PATH, rotate_180=$CAMERA_UPSIDE_DOWN, gpu_rot180=$ENGINE_ROTATES_180, roi_zoom=$ROI_ZOOM_ENABLE)"
+  echo "[run_head_vio_ball] Starting ball_detection_node (model=$MODEL_PATH, conf=$CONFIDENCE_THRESHOLD, rotate_180=$CAMERA_UPSIDE_DOWN, gpu_rot180=$ENGINE_ROTATES_180, roi_zoom=$ROI_ZOOM_ENABLE)"
   ros2 run humanoid_vision ball_detection_node --ros-args \
     -p model_path:="$MODEL_PATH" \
     -p target_class_id:=0 \
+    -p confidence_threshold:="$CONFIDENCE_THRESHOLD" \
     -p track_target:=true \
     -p rotate_180:="$CAMERA_UPSIDE_DOWN" \
     -p engine_rotates_180:="$ENGINE_ROTATES_180" \

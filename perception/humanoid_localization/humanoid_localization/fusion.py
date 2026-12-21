@@ -81,11 +81,19 @@ def rot_z(angle: float) -> np.ndarray:
     return np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
 
 
+def rot_angle(r: np.ndarray) -> float:
+    """Geodesic rotation angle in radians [0, pi] of a 3x3 rotation matrix."""
+    cos_a = max(-1.0, min(1.0, 0.5 * (float(np.trace(r)) - 1.0)))
+    return math.acos(cos_a)
+
+
 @dataclass
 class FusionConfig:
     initial_position: tuple = (0.0, 0.0, 0.0)  # Base position in world at the first VO sample.
     initial_yaw: float = 0.0                    # Base heading in world at the first VO sample.
     max_speed_m_s: float = 2.0                  # Reject VO steps implying a faster base.
+    max_angular_speed_rad_s: float = 4.0        # Reject VO steps implying faster base rotation.
+    max_rig_jump_rad: float = 0.25              # Re-anchor if base->rig TF jumps discontinuously.
     max_step_gap_s: float = 0.5                 # Longer VO gaps restart from the new sample.
     imu_history_s: float = 2.0
 
@@ -128,7 +136,8 @@ class VioFusion:
         r = self._imu[-1][1] if stamp_s is None else self._imu_at(stamp_s)
         return None if r is None else rot_z(self._yaw_offset) @ r
 
-    def add_vo(self, stamp_s: float, odom_from_rig: np.ndarray, base_from_rig: np.ndarray) -> str:
+    def add_vo(self, stamp_s: float, odom_from_rig: np.ndarray, base_from_rig: np.ndarray,
+               *, force_restart: bool = False) -> str:
         """One VO pose with the base->rig transform at its stamp. Returns the outcome."""
         attitude = self._imu_at(stamp_s)
         if attitude is None:
@@ -142,21 +151,30 @@ class VioFusion:
         dt = stamp_s - previous_stamp
         if dt <= 0.0:
             return 'stale'
-        self._previous = (stamp_s, odom_from_rig, base_from_rig)
-        if dt > self.config.max_step_gap_s:
+        if force_restart or dt > self.config.max_step_gap_s:
+            self._previous = (stamp_s, odom_from_rig, base_from_rig)
             self.restarts += 1
             return 'restarted'
         # Base motion expressed in the previous base frame.
         rig_motion = invert(previous_odom_rig) @ odom_from_rig
         base_motion = previous_base_rig @ rig_motion @ invert(base_from_rig)
         step = base_motion[:3, 3]
-        if not np.isfinite(step).all() or np.linalg.norm(step) > self.config.max_speed_m_s * dt:
+        base_rot = rot_angle(base_motion[:3, :3])
+        if (not np.isfinite(step).all()
+                or np.linalg.norm(step) > self.config.max_speed_m_s * dt
+                or base_rot > self.config.max_angular_speed_rad_s * dt):
             self.rejected += 1
             return 'rejected'
+        rig_jump = rot_angle(previous_base_rig[:3, :3].T @ base_from_rig[:3, :3])
+        if rig_jump > self.config.max_rig_jump_rad and rig_jump > 6.0 * dt:
+            self._previous = (stamp_s, odom_from_rig, base_from_rig)
+            self.restarts += 1
+            return 'restarted'
         world_from_previous_base = self.orientation(previous_stamp)
         if world_from_previous_base is None:
             self.rejected += 1
             return 'no_imu'
+        self._previous = (stamp_s, odom_from_rig, base_from_rig)
         self.position = self.position + world_from_previous_base @ step
         self.accepted += 1
         return 'accepted'
@@ -192,7 +210,8 @@ class VoAttitudeFusion:
     def orientation(self, stamp_s: float | None = None) -> np.ndarray | None:
         return self._attitude
 
-    def add_vo(self, stamp_s: float, odom_from_rig: np.ndarray, base_from_rig: np.ndarray) -> str:
+    def add_vo(self, stamp_s: float, odom_from_rig: np.ndarray, base_from_rig: np.ndarray,
+               *, force_restart: bool = False) -> str:
         odom_from_base = odom_from_rig @ invert(base_from_rig)
         if self._world_from_odom is None:
             self._world_from_odom = rot_z(self.config.initial_yaw) @ odom_from_base[:3, :3].T
@@ -204,15 +223,27 @@ class VoAttitudeFusion:
         dt = stamp_s - previous_stamp
         if dt <= 0.0:
             return 'stale'
-        self._previous = (stamp_s, odom_from_rig, base_from_rig)
-        if dt > self.config.max_step_gap_s:
+        if force_restart or dt > self.config.max_step_gap_s:
+            # Re-anchor world<-odom so attitude stays continuous across VO resets or servo TF gaps.
+            self._world_from_odom = self._attitude @ odom_from_base[:3, :3].T
+            self._previous = (stamp_s, odom_from_rig, base_from_rig)
             self.restarts += 1
             return 'restarted'
         previous_odom_base = previous_odom_rig @ invert(previous_base_rig)
         step = previous_odom_base[:3, :3].T @ (odom_from_base[:3, 3] - previous_odom_base[:3, 3])
-        if not np.isfinite(step).all() or np.linalg.norm(step) > self.config.max_speed_m_s * dt:
+        base_rot = rot_angle(previous_odom_base[:3, :3].T @ odom_from_base[:3, :3])
+        if (not np.isfinite(step).all()
+                or np.linalg.norm(step) > self.config.max_speed_m_s * dt
+                or base_rot > self.config.max_angular_speed_rad_s * dt):
             self.rejected += 1
             return 'rejected'
+        rig_jump = rot_angle(previous_base_rig[:3, :3].T @ base_from_rig[:3, :3])
+        if rig_jump > self.config.max_rig_jump_rad and rig_jump > 6.0 * dt:
+            self._world_from_odom = self._attitude @ odom_from_base[:3, :3].T
+            self._previous = (stamp_s, odom_from_rig, base_from_rig)
+            self.restarts += 1
+            return 'restarted'
+        self._previous = (stamp_s, odom_from_rig, base_from_rig)
         world_from_previous_base = self._world_from_odom @ previous_odom_base[:3, :3]
         self.position = self.position + world_from_previous_base @ step
         self._attitude = self._world_from_odom @ odom_from_base[:3, :3]

@@ -34,7 +34,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import Imu, JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
@@ -82,6 +82,7 @@ class VioLocalizer(Node):
             'imu_topic': '/imu/data_raw',
             'attitude_source': 'imu',
             'vo_topic': '/visual_slam/tracking/odometry',
+            'joint_states_topic': '/joint_states',
             'odom_topic': '/localization/odom',
             'world_frame': 'world',
             'odom_frame': 'odom',
@@ -90,6 +91,8 @@ class VioLocalizer(Node):
             'publish_tf': True,
             'initial_x': 0.0, 'initial_y': 0.0, 'initial_z': 0.0, 'initial_yaw': 0.0,
             'max_speed_m_s': 2.0,
+            'max_angular_speed_rad_s': 4.0,
+            'joint_gap_threshold_s': 0.15,
             'publish_rate_hz': 50.0,
             'tf_timeout_s': 0.05,
         }
@@ -110,12 +113,19 @@ class VioLocalizer(Node):
         if not self.vo_attitude:
             self.create_subscription(Imu, p['imu_topic'], self._on_imu, qos_profile_sensor_data)
         self.create_subscription(Odometry, p['vo_topic'], self._on_vo, qos_profile_sensor_data)
+        js_topic = str(p.get('joint_states_topic', '')).strip()
+        if js_topic:
+            self.create_subscription(JointState, js_topic, self._on_joint_states, 10)
         self.create_timer(1.0 / float(p['publish_rate_hz']), self._publish)
         self.create_timer(1.0, self._publish_status)
         self.outcomes = {}
         self.tf_failures = 0
+        self.joint_gap_restarts = 0
         self.last_vo_stamp = None
         self.last_imu_stamp = None
+        self._last_vo_stamp_s = None
+        self._last_joint_stamp_s = None
+        self._last_joint_gap_stamp_s = None
         self.velocity = np.zeros(3)
         self._velocity_sample = None
 
@@ -123,21 +133,37 @@ class VioLocalizer(Node):
         p = self.p
         config = FusionConfig(
             initial_position=(float(p['initial_x']), float(p['initial_y']), float(p['initial_z'])),
-            initial_yaw=float(p['initial_yaw']), max_speed_m_s=float(p['max_speed_m_s']))
+            initial_yaw=float(p['initial_yaw']),
+            max_speed_m_s=float(p['max_speed_m_s']),
+            max_angular_speed_rad_s=float(p.get('max_angular_speed_rad_s', 4.0)))
         return VoAttitudeFusion(config) if self.vo_attitude else VioFusion(config)
 
     def _reset(self, _request, response):
         self.fusion = self._new_fusion()
         self.outcomes = {}
         self.tf_failures = 0
+        self.joint_gap_restarts = 0
         self.last_vo_stamp = None
         self.last_imu_stamp = None
+        self._last_vo_stamp_s = None
+        self._last_joint_gap_stamp_s = None
         self.velocity = np.zeros(3)
         self._velocity_sample = None
         self._publish_status()
         response.success = True
         response.message = 'Localization reset'
         return response
+
+    def _on_joint_states(self, msg: JointState):
+        js_s = _stamp_s(msg.header.stamp)
+        if js_s <= 0.0:
+            return
+        if self._last_joint_stamp_s is not None:
+            gap = js_s - self._last_joint_stamp_s
+            if gap > float(self.p['joint_gap_threshold_s']):
+                self._last_joint_gap_stamp_s = js_s
+        if self._last_joint_stamp_s is None or js_s > self._last_joint_stamp_s:
+            self._last_joint_stamp_s = js_s
 
     def _on_imu(self, msg: Imu):
         q = msg.orientation
@@ -151,6 +177,22 @@ class VioLocalizer(Node):
 
     def _on_vo(self, msg: Odometry):
         stamp = Time.from_msg(msg.header.stamp)
+        stamp_s = _stamp_s(msg.header.stamp)
+        gap_thr = float(self.p['joint_gap_threshold_s'])
+        force_restart = False
+        if self._last_joint_stamp_s is not None:
+            if stamp_s - self._last_joint_stamp_s > gap_thr:
+                # Head servo encoders are offline (e.g. brownout): refuse stale/extrapolated TF.
+                self.tf_failures += 1
+                self.get_logger().warn(
+                    f'Skipping VO while head /joint_states stale ({stamp_s - self._last_joint_stamp_s:.2f}s)',
+                    throttle_duration_sec=2.0)
+                return
+            if (self._last_joint_gap_stamp_s is not None
+                    and self._last_vo_stamp_s is not None
+                    and self._last_vo_stamp_s <= self._last_joint_gap_stamp_s <= stamp_s):
+                force_restart = True
+                self.joint_gap_restarts += 1
         try:
             tf = self.tf_buffer.lookup_transform(
                 self.p['base_frame'], self.p['rig_frame'], stamp,
@@ -163,10 +205,11 @@ class VioLocalizer(Node):
             return
         r, t = tf.transform.rotation, tf.transform.translation
         base_from_rig = transform(quat_to_matrix((r.w, r.x, r.y, r.z)), (t.x, t.y, t.z))
-        stamp_s = _stamp_s(msg.header.stamp)
-        outcome = self.fusion.add_vo(stamp_s, _pose_matrix(msg.pose.pose), base_from_rig)
+        outcome = self.fusion.add_vo(
+            stamp_s, _pose_matrix(msg.pose.pose), base_from_rig, force_restart=force_restart)
         self.outcomes[outcome] = self.outcomes.get(outcome, 0) + 1
         self.last_vo_stamp = msg.header.stamp
+        self._last_vo_stamp_s = stamp_s
         if outcome == 'accepted':
             if self._velocity_sample is not None and stamp_s > self._velocity_sample[0]:
                 self.velocity = ((self.fusion.position - self._velocity_sample[1])
@@ -227,6 +270,7 @@ class VioLocalizer(Node):
             'initialized': self.fusion.initialized,
             'vo_outcomes': self.outcomes,
             'tf_failures': self.tf_failures,
+            'joint_gap_restarts': self.joint_gap_restarts,
             'vo_age_s': age(self.last_vo_stamp),
             'imu_age_s': age(self.last_imu_stamp),
             'attitude_source': self.p['attitude_source'],
