@@ -1,0 +1,12 @@
+# Universal cross-platform ROS 2 packages (shared by all robot platforms).
+# Kept in dependency order for colcon --packages-select.
+platform_interfaces
+humanoid_task_bt
+humanoid_obstacle_cpp
+humanoid_vision
+humanoid_localization
+humanoid_localization_cpp
+humanoid_ball_chase
+humanoid_mode_manager
+humanoid_safety
+humanoid_bringup

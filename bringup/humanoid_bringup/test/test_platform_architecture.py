@@ -232,3 +232,74 @@ def test_ball_chase_launch_platform_dispatch():
     assert 'platform' in mod.ROBOT_FORWARD
     assert 'booster_dry_run' in mod.ROBOT_FORWARD
 
+
+# ------------------------------------------------------------------ 5. Package partition & build_platform.sh
+def _read_manifest(path: Path) -> list[str]:
+    return [
+        line.strip()
+        for line in path.read_text(encoding='utf-8').splitlines()
+        if line.strip() and not line.strip().startswith('#')
+    ]
+
+
+def _discover_workspace_packages(repo_root: Path) -> set[str]:
+    import xml.etree.ElementTree as ET
+
+    ignored_roots = {'build', 'install', 'log', 'hardware', '.git'}
+    names: set[str] = set()
+    for pkg_xml in repo_root.rglob('package.xml'):
+        rel = pkg_xml.relative_to(repo_root)
+        if any(part in ignored_roots for part in rel.parts):
+            continue
+        root = ET.fromstring(pkg_xml.read_text(encoding='utf-8'))
+        name_el = root.find('name')
+        if name_el is not None and name_el.text:
+            names.add(name_el.text.strip())
+    # Pure-CMake non-ament library (libraries/control_core) is also built by colcon.
+    if (repo_root / 'libraries' / 'control_core' / 'CMakeLists.txt').is_file():
+        names.add('control_core')
+    return names
+
+
+def test_universal_and_platform_package_manifests_partition_workspace():
+    universal = _read_manifest(REPO_ROOT / 'platforms' / 'universal_packages.txt')
+    triton = _read_manifest(REPO_ROOT / 'platforms' / 'triton' / 'packages.txt')
+    booster = _read_manifest(REPO_ROOT / 'platforms' / 'booster' / 'packages.txt')
+
+    # No duplicates within or across manifests.
+    all_listed = universal + triton + booster
+    assert len(all_listed) == len(set(all_listed)), f'Duplicate package in manifests: {all_listed}'
+
+    # Exact 1:1 coverage of every colcon-discoverable package in the workspace.
+    discovered = _discover_workspace_packages(REPO_ROOT)
+    assert set(all_listed) == discovered, (
+        f'Manifest mismatch. Missing: {discovered - set(all_listed)}; Extra: {set(all_listed) - discovered}'
+    )
+
+    # Hard separation checks.
+    assert 'motor_control_hybrid' in triton and 'motor_control_hybrid' not in universal
+    assert 'booster_platform_adapter' in booster and 'booster_platform_adapter' not in universal
+    assert 'platform_interfaces' in universal
+
+
+def test_build_platform_script_dry_run_selection():
+    import subprocess
+
+    script = REPO_ROOT / 'scripts' / 'build_platform.sh'
+    booster_cmd = subprocess.check_output([str(script), 'booster', '--dry-run'], text=True).strip()
+    assert 'platform_interfaces' in booster_cmd
+    assert 'booster_platform_adapter' in booster_cmd
+    assert 'motor_control_hybrid' not in booster_cmd
+    assert 'motor_control_interfaces' not in booster_cmd
+    assert 'humanoid_leg_description' not in booster_cmd
+
+    triton_cmd = subprocess.check_output([str(script), 'triton', '--dry-run'], text=True).strip()
+    assert 'motor_control_hybrid' in triton_cmd
+    assert 'booster_platform_adapter' not in triton_cmd
+
+    univ_cmd = subprocess.check_output([str(script), 'universal', '--dry-run'], text=True).strip()
+    assert 'platform_interfaces' in univ_cmd
+    assert 'motor_control_hybrid' not in univ_cmd
+    assert 'booster_platform_adapter' not in univ_cmd
+
+

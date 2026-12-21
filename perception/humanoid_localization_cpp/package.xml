@@ -22,7 +22,7 @@
   <depend>yaml-cpp</depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
-  <test_depend>humanoid_leg_description</test_depend>
+  <!-- Optional Triton URDF fixture is read from source tree during unit tests -->
 
   <export>
     <build_type>ament_cmake</build_type>

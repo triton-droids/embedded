@@ -1,0 +1,2 @@
+# Booster K1 / T1 platform adapter ROS 2 packages.
+booster_platform_adapter

@@ -9,11 +9,10 @@
 
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
-  <exec_depend>motor_control_interfaces</exec_depend>
+  <!-- Optional Triton hardware checks/UI (motor_control_interfaces, humanoid_leg_description) installed by platform=triton -->
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
-  <exec_depend>humanoid_leg_description</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend>

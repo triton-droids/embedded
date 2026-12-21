@@ -1,0 +1,6 @@
+# Triton-specific ROS 2 / CMake packages (RobStride CAN, control_core, Triton URDFs).
+control_core
+motor_control_interfaces
+motor_control_hybrid
+humanoid_leg_description
+humanoid_full_body_description

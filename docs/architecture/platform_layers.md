@@ -55,6 +55,23 @@
    - `/safety/estop` 保持 `RELIABLE + TRANSIENT_LOCAL` 锁存语义，任何学习模型或平台适配器不得绕过急停。
 3. **默认行为零回归**：默认启动参数为 `platform:=triton`，现有 `robot:=legs|full_body_arms` 作为 Triton 内部选项保留，默认启动方式与运行行为与整理前完全一致。
 
+### 1.2 `universal` + 按平台独立构建（无需拆分长期分支）
+
+全仓 ROS 2 / CMake 包按归属登记在以下声明式清单中（覆盖全部 16 个工作空间包，由 `test_platform_architecture.py` 强制校验无遗漏、无重复）：
+
+- `platforms/universal_packages.txt`：跨平台通用包（`platform_interfaces`、`humanoid_task_bt`、`humanoid_obstacle_cpp`、`humanoid_vision`、`humanoid_localization[_cpp]`、`humanoid_ball_chase`、`humanoid_mode_manager`、`humanoid_safety`、`humanoid_bringup`）
+- `platforms/triton/packages.txt`：Triton 专用包（`control_core`、`motor_control_interfaces`、`motor_control_hybrid`、`humanoid_leg_description`、`humanoid_full_body_description`）
+- `platforms/booster/packages.txt`：Booster K1/T1 专用包（`booster_platform_adapter`）
+
+通过 `scripts/build_platform.sh` 可在不拆分 git 分支的情况下按平台选择性编译：
+
+```bash
+scripts/build_platform.sh universal   # 仅编通用层
+scripts/build_platform.sh booster     # 仅编通用层 + Booster（完全跳过 Triton CAN/URDF）
+scripts/build_platform.sh triton      # 仅编通用层 + Triton（跳过 Booster）
+scripts/build_platform.sh all         # 全量构建
+```
+
 ---
 
 ## 2. 仓库现状盘点表

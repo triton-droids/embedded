@@ -67,12 +67,18 @@ GENERIC_SOURCE_PATHS: tuple[str, ...] = (
     'evaluation/bt_jetson/tools',
 )
 
-# Pure-generic packages whose package.xml must also remain free of platform deps.
+# Universal packages whose package.xml must remain free of platform-specific deps.
 GENERIC_PACKAGE_XMLS: tuple[str, ...] = (
     'control/platform_interfaces/package.xml',
     'control/humanoid_task_bt/package.xml',
+    'control/humanoid_mode_manager/package.xml',
+    'perception/humanoid_ball_chase/package.xml',
+    'perception/humanoid_localization/package.xml',
+    'perception/humanoid_localization_cpp/package.xml',
     'perception/humanoid_obstacle_cpp/package.xml',
     'perception/humanoid_vision/package.xml',
+    'safety/humanoid_safety/package.xml',
+    'bringup/humanoid_bringup/package.xml',
 )
 
 # Explicit platform-specific bench helper scripts living inside generic tool trees

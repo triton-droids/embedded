@@ -50,8 +50,11 @@ from sensor_msgs.msg import Imu, JointState
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
-from motor_control_interfaces.msg import AbstractCommand, AbstractCommandStatus
-from motor_control_interfaces.srv import SubmitAbstractCommand
+try:  # Triton control_core interfaces; optional on non-Triton builds (e.g. Booster dry-run).
+    from motor_control_interfaces.msg import AbstractCommand, AbstractCommandStatus
+    from motor_control_interfaces.srv import SubmitAbstractCommand
+except ImportError:  # pragma: no cover - absent on non-Triton platform builds
+    AbstractCommand = AbstractCommandStatus = SubmitAbstractCommand = None
 
 try:  # SwitchPolicyModel; absent where motor_control_interfaces predates the model switch.
     from motor_control_interfaces.srv import SwitchPolicyModel
@@ -69,14 +72,15 @@ from ..core.machine import MachineParams, ModeMachine
 from ..core.observation import (Observation, parse_controller_status,
                           parse_localization_status, tilt_from_quaternion)
 
-OPERATIONS = {'enable': AbstractCommand.ENABLE, 'disable': AbstractCommand.DISABLE,
-              'home': AbstractCommand.HOME, 'cancel': AbstractCommand.CANCEL,
-              'reset': AbstractCommand.RESET}
-STAGES = {AbstractCommandStatus.IDLE: 'idle', AbstractCommandStatus.DECELERATING: 'decelerating',
-          AbstractCommandStatus.SETTLING: 'settling', AbstractCommandStatus.WAITING_BACKEND: 'waiting_backend',
-          AbstractCommandStatus.WAITING_REBIND: 'waiting_rebind', AbstractCommandStatus.RESUMING: 'resuming',
-          AbstractCommandStatus.COMPLETED: 'completed', AbstractCommandStatus.FAILED: 'failed',
-          AbstractCommandStatus.CANCELLED: 'cancelled', AbstractCommandStatus.REJECTED: 'rejected'}
+OPERATIONS = ({'enable': AbstractCommand.ENABLE, 'disable': AbstractCommand.DISABLE,
+               'home': AbstractCommand.HOME, 'cancel': AbstractCommand.CANCEL,
+               'reset': AbstractCommand.RESET} if AbstractCommand is not None else {})
+STAGES = ({AbstractCommandStatus.IDLE: 'idle', AbstractCommandStatus.DECELERATING: 'decelerating',
+           AbstractCommandStatus.SETTLING: 'settling', AbstractCommandStatus.WAITING_BACKEND: 'waiting_backend',
+           AbstractCommandStatus.WAITING_REBIND: 'waiting_rebind', AbstractCommandStatus.RESUMING: 'resuming',
+           AbstractCommandStatus.COMPLETED: 'completed', AbstractCommandStatus.FAILED: 'failed',
+           AbstractCommandStatus.CANCELLED: 'cancelled', AbstractCommandStatus.REJECTED: 'rejected'}
+          if AbstractCommandStatus is not None else {})
 SUPERVISOR = 'humanoid_safety/supervisor'
 ENABLE_PRECONDITION_REFUSAL = 'Enable requires fresh complete feedback, healthy released safety and no active operation'
 ENABLE_RETRY_PERIOD_S = 0.2
@@ -146,8 +150,9 @@ class ModeManagerNode(Node):
         self.create_subscription(String, status_topic, self._on_controller, BEST_EFFORT)
         self.create_subscription(Bool, '/safety/fall_warning', self._on_fall_warning, LATCHED)
         self.create_subscription(TwistStamped, self.cfg['cmd_vel_in_topic'], self._on_cmd_vel, BEST_EFFORT)
-        self.create_subscription(AbstractCommandStatus, '/control_core/abstract_command_status',
-                                 self._on_command_status, LATCHED)
+        if AbstractCommandStatus is not None:
+            self.create_subscription(AbstractCommandStatus, '/control_core/abstract_command_status',
+                                     self._on_command_status, LATCHED)
         self.create_subscription(String, '/localization/status', self._on_localization, 10)
         self.create_subscription(String, '/mode_manager/request', self._on_request, 10)
         for name in ('enable', 'disable', 'reset', 'release'):
@@ -158,7 +163,8 @@ class ModeManagerNode(Node):
         self.kick_pub = self.create_publisher(String, '/walk/kick', 10)
         self.cmd_vel_pub = (self.create_publisher(TwistStamped, self.cfg['cmd_vel_out_topic'], 2)
                             if self.cfg['gate_cmd_vel'] else None)
-        self.command_client = self.create_client(SubmitAbstractCommand, '/control_core/submit_abstract_command')
+        self.command_client = (self.create_client(SubmitAbstractCommand, '/control_core/submit_abstract_command')
+                               if SubmitAbstractCommand is not None else None)
         self.safety_reset_client = self.create_client(Trigger, '/safety/reset')
         self.walk_reset_client = self.create_client(Trigger, self.cfg['walk_reset_service'])
         self.localization_reset_client = self.create_client(Trigger, self.cfg['localization_reset_service'])
@@ -239,7 +245,8 @@ class ModeManagerNode(Node):
                   'controller_status': fresh(self.status_at, self.cfg['status_timeout_s'])}
         if not self.dry_run and self.machine.mode.value == 'boot':
             checks['control_core'] = (
-                self.command_client.service_is_ready()
+                self.command_client is not None
+                and self.command_client.service_is_ready()
                 and (self.select_source_client is None or self.select_source_client.service_is_ready())
                 and (self.damp_client is None or self.damp_client.service_is_ready())
             )
@@ -288,7 +295,8 @@ class ModeManagerNode(Node):
         if self.dry_run:
             self._log_action('dry run', action)
             return
-        if ((isinstance(action, SelectSource) and self.select_source_client is None) or
+        if ((isinstance(action, SubmitCommand) and self.command_client is None) or
+                (isinstance(action, SelectSource) and self.select_source_client is None) or
                 (isinstance(action, Damp) and self.damp_client is None) or
                 (isinstance(action, SwitchModel) and self.switch_client is None)):
             self._log_action('interface unavailable', action)

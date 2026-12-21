@@ -11,7 +11,7 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
-  <exec_depend>motor_control_interfaces</exec_depend>
+  <!-- Optional Triton control_core backend (motor_control_interfaces) installed by platform=triton -->
   <exec_depend>diagnostic_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>

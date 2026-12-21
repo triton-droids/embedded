@@ -7,12 +7,10 @@
   <exec_depend>humanoid_vision</exec_depend>
   <exec_depend>humanoid_localization</exec_depend>
   <exec_depend>humanoid_localization_cpp</exec_depend>
-  <exec_depend>motor_control_hybrid</exec_depend>
   <exec_depend>humanoid_safety</exec_depend>
   <exec_depend>humanoid_mode_manager</exec_depend>
   <exec_depend>humanoid_task_bt</exec_depend>
   <exec_depend>humanoid_bringup</exec_depend>
-  <exec_depend>humanoid_leg_description</exec_depend>
   <exec_depend>rclpy</exec_depend><exec_depend>sensor_msgs</exec_depend>
   <exec_depend>humanoid_obstacle_cpp</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>
