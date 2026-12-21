@@ -104,6 +104,7 @@ def detect_ball(
     rgb: np.ndarray,
     depth_m: np.ndarray,
     k: np.ndarray,
+    depth_cal=None,
 ) -> Optional[Tuple[float, float, float, float, float]]:
     """Detect the largest orange, circular ball and return its 3D position.
 
@@ -136,7 +137,7 @@ def detect_ball(
     height, width = rgb.shape[:2]
     if not isinstance(depth_m, np.ndarray) or depth_m.ndim != 2:
         return None
-    if depth_m.shape != (height, width):
+    if depth_cal is None and depth_m.shape != (height, width):
         return None
     if not np.issubdtype(depth_m.dtype, np.floating):
         return None
@@ -204,22 +205,34 @@ def detect_ball(
     if not (0.0 <= u < width and 0.0 <= v < height):
         return None
 
-    # Limit the depth region to the selected ball and erode its border.  Pixel
-    # edges mix ball and background/background depth and are therefore unsafe.
-    ball_mask = np.zeros_like(mask)
-    cv2.drawContours(ball_mask, [ball_contour], -1, 255, thickness=cv2.FILLED)
-    kernel = np.ones((EROSION_KERNEL_SIZE, EROSION_KERNEL_SIZE), np.uint8)
-    eroded = cv2.erode(ball_mask, kernel, iterations=1)
+    if depth_cal is not None and not depth_cal.is_aligned:
+        from .depth_projection import sample_depth_in_color_roi
+        _, _, bw_c, bh_c = cv2.boundingRect(ball_contour)
+        r = max(2.0, 0.25 * min(float(bw_c), float(bh_c)))
+        z_val = sample_depth_in_color_roi(
+            depth_m, u - r, v - r, u + r, v + r, depth_cal,
+            z_min=MIN_DEPTH_M, z_max=MAX_DEPTH_M, min_samples=MIN_VALID_DEPTH_PIXELS,
+        )
+        if z_val is None:
+            return None
+        z = float(z_val)
+    else:
+        # Limit the depth region to the selected ball and erode its border.  Pixel
+        # edges mix ball and background/background depth and are therefore unsafe.
+        ball_mask = np.zeros_like(mask)
+        cv2.drawContours(ball_mask, [ball_contour], -1, 255, thickness=cv2.FILLED)
+        kernel = np.ones((EROSION_KERNEL_SIZE, EROSION_KERNEL_SIZE), np.uint8)
+        eroded = cv2.erode(ball_mask, kernel, iterations=1)
 
-    samples = depth_m[eroded > 0]
-    if samples.size < MIN_VALID_DEPTH_PIXELS:
-        return None
-    valid = np.isfinite(samples) & (samples > 0.0)
-    if int(np.count_nonzero(valid)) < MIN_VALID_DEPTH_PIXELS:
-        return None
+        samples = depth_m[eroded > 0]
+        if samples.size < MIN_VALID_DEPTH_PIXELS:
+            return None
+        valid = np.isfinite(samples) & (samples > 0.0)
+        if int(np.count_nonzero(valid)) < MIN_VALID_DEPTH_PIXELS:
+            return None
 
-    # Median is insensitive to invalid holes, edges, and isolated depth spikes.
-    z = float(np.median(samples[valid]))
+        # Median is insensitive to invalid holes, edges, and isolated depth spikes.
+        z = float(np.median(samples[valid]))
     if not math.isfinite(z) or z < MIN_DEPTH_M or z > MAX_DEPTH_M:
         return None
 

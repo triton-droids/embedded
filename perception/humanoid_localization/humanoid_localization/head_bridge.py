@@ -40,7 +40,8 @@ except ImportError:  # pragma: no cover - optional when vision_msgs is absent
     RosDetection2D = None
     RosDetection2DArray = None
 from std_msgs.msg import String
-from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
+from rclpy.time import Time
+from tf2_ros import Buffer, StaticTransformBroadcaster, TransformBroadcaster, TransformException, TransformListener
 
 from .ball_ekf import (
     BallCandidate,
@@ -53,6 +54,13 @@ from .ball_ekf import (
     solve_head_look_at_ik,
 )
 from .causal_tracker import CausalBallReasoner, SceneObjectDetection, analyze_depth_occluder
+from .depth_projection import (
+    DepthColorCalibration,
+    parse_extrinsics_msg,
+    project_color_pixel_to_depth,
+    sample_depth_in_color_roi,
+    try_import_extrinsics_msg,
+)
 from .fusion import matrix_to_quat, transform
 
 
@@ -652,7 +660,10 @@ class PicoHeadBridge(Node):
             'track_max_speed': 520,
             'track_velocity_topic': '/vision/target_velocity',
             'track_ball_3d_topic': '/vision/ball_3d_position',
-            'track_depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
+            'align_depth': False,
+            'track_depth_topic': '',
+            'track_depth_camera_info_topic': '/camera/camera/depth/camera_info',
+            'track_extrinsics_topic': '/camera/camera/extrinsics/depth_to_color',
             'track_scene_topic': '/vision/scene_objects',
             'track_raw_detections_topic': '/vision/ball_detections',
             'track_roi_hint_topic': '/vision/ball_roi_hint',
@@ -686,6 +697,11 @@ class PicoHeadBridge(Node):
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         self.p = {name: self.get_parameter(name).value for name in defaults}
+        if not str(self.p['track_depth_topic']).strip():
+            self.p['track_depth_topic'] = (
+                '/camera/camera/aligned_depth_to_color/image_raw'
+                if bool(self.p['align_depth']) else '/camera/camera/depth/image_rect_raw'
+            )
 
         self.imu_pub = self.create_publisher(Imu, str(self.p['imu_topic']), qos_profile_sensor_data)
         self.body_imu_pub = self.create_publisher(Imu, str(self.p['body_imu_topic']), qos_profile_sensor_data)
@@ -696,6 +712,8 @@ class PicoHeadBridge(Node):
         )
         self.tf_broadcaster = TransformBroadcaster(self)
         self.static_tf_broadcaster = StaticTransformBroadcaster(self)
+        self._tf_buffer = Buffer()
+        self._tf_listener = TransformListener(self._tf_buffer, self)
 
         self._publish_static_camera_imu_tf()
 
@@ -778,8 +796,15 @@ class PicoHeadBridge(Node):
         self._latest_depth_mono = 0.0
         self._latest_depth_stamp_s = 0.0
         self._latest_depth_img: Optional[np.ndarray] = None
+        self._latest_depth_img_frame: str = ''
         self._latest_depth_img_mono = 0.0
         self._latest_depth_img_stamp_s = 0.0
+        self._track_color_frame: str = 'camera_color_optical_frame'
+        self._depth_img_w = 0
+        self._depth_img_h = 0
+        self._depth_k: Optional[np.ndarray] = None
+        self._depth_info_frame: str = ''
+        self._extrinsics_cd: Optional[tuple[np.ndarray, np.ndarray]] = None
         self._last_ball_raw_box = (320.0, 240.0, 60.0, 60.0)
         self._causal = CausalBallReasoner()
         self._last_causal_eval_mono = 0.0
@@ -814,6 +839,20 @@ class PicoHeadBridge(Node):
             self._on_aligned_depth,
             qos_profile_sensor_data,
         )
+        self.create_subscription(
+            CameraInfo,
+            str(self.p['track_depth_camera_info_topic']),
+            self._on_track_depth_camera_info,
+            qos_profile_sensor_data,
+        )
+        extrinsics_cls = try_import_extrinsics_msg() if str(self.p['track_extrinsics_topic']).strip() else None
+        if extrinsics_cls is not None:
+            self.create_subscription(
+                extrinsics_cls,
+                str(self.p['track_extrinsics_topic']),
+                self._on_track_extrinsics,
+                2,
+            )
         if RosDetection2DArray is not None:
             self.create_subscription(
                 RosDetection2DArray,
@@ -1194,6 +1233,8 @@ class PicoHeadBridge(Node):
 
     def _on_track_camera_info(self, msg: CameraInfo):
         with self._lock:
+            if msg.header.frame_id:
+                self._track_color_frame = msg.header.frame_id
             if msg.width > 0 and msg.height > 0:
                 self._track_img_w = float(msg.width)
                 self._track_img_h = float(msg.height)
@@ -1202,6 +1243,55 @@ class PicoHeadBridge(Node):
                 self._track_fy = float(msg.k[4])
                 self._track_cx0 = float(msg.k[2])
                 self._track_cy0 = float(msg.k[5])
+
+    def _on_track_depth_camera_info(self, msg: CameraInfo):
+        if msg.width > 0 and msg.height > 0 and len(msg.k) >= 9 and msg.k[0] > 1.0 and msg.k[4] > 1.0:
+            with self._lock:
+                self._depth_img_w = int(msg.width)
+                self._depth_img_h = int(msg.height)
+                self._depth_k = np.asarray(msg.k, dtype=float).reshape(3, 3)
+                if msg.header.frame_id:
+                    self._depth_info_frame = msg.header.frame_id
+
+    def _on_track_extrinsics(self, msg):
+        parsed = parse_extrinsics_msg(msg)
+        if parsed is not None:
+            with self._lock:
+                self._extrinsics_cd = parsed
+
+    def _depth_cal_locked(self, dimg: np.ndarray) -> Optional[DepthColorCalibration]:
+        dh, dw = dimg.shape[:2]
+        cw, ch = int(round(self._track_img_w)), int(round(self._track_img_h))
+        k_color = np.array(
+            [[self._track_fx, 0.0, self._track_cx0],
+             [0.0, self._track_fy, self._track_cy0],
+             [0.0, 0.0, 1.0]],
+            dtype=float,
+        )
+        d_frame = self._latest_depth_img_frame or self._depth_info_frame
+        c_frame = self._track_color_frame
+        if (not d_frame or d_frame == c_frame) and (dw, dh) == (cw, ch):
+            return DepthColorCalibration.aligned(k_color, cw, ch)
+        if self._depth_k is None or (dw, dh) != (self._depth_img_w, self._depth_img_h):
+            return None
+        r_cd = t_cd = None
+        if c_frame and d_frame:
+            try:
+                tf = self._tf_buffer.lookup_transform(c_frame, d_frame, Time())
+                rq, tt = tf.transform.rotation, tf.transform.translation
+                r_cd = quat_to_matrix(rq.x, rq.y, rq.z, rq.w)
+                t_cd = np.array([tt.x, tt.y, tt.z], dtype=float)
+            except (TransformException, ValueError):
+                pass
+        if r_cd is None:
+            if self._extrinsics_cd is None:
+                return None
+            r_cd, t_cd = self._extrinsics_cd
+        return DepthColorCalibration(
+            k_color=k_color, color_width=cw, color_height=ch,
+            k_depth=self._depth_k, depth_width=dw, depth_height=dh,
+            r_color_from_depth=r_cd, t_color_from_depth=t_cd,
+        )
 
     def _head_fk_mat(self, yaw_rad: float, pitch_rad: float) -> np.ndarray:
         return head_fk_camera_in_base(
@@ -1260,6 +1350,7 @@ class PicoHeadBridge(Node):
                 return
             arr = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width).copy()
             self._latest_depth_img = arr
+            self._latest_depth_img_frame = msg.header.frame_id
             self._latest_depth_img_mono = now
             self._latest_depth_img_stamp_s = _stamp_to_sec(msg.header.stamp)
 
@@ -1291,16 +1382,25 @@ class PicoHeadBridge(Node):
 
                 z_m = None
                 if dimg is not None:
-                    dh, dw = dimg.shape
-                    r = max(4, min(20, int(round(min(bw, bh) * 0.20))))
-                    x0, x1 = max(0, int(round(cu)) - r), min(dw, int(round(cu)) + r + 1)
-                    y0, y1 = max(0, int(round(cv)) - r), min(dh, int(round(cv)) + r + 1)
-                    if x1 > x0 and y1 > y0:
-                        patch = dimg[y0:y1, x0:x1]
-                        nz = patch[(patch >= 250) & (patch <= 6500)]
-                        if nz.size >= 5:
-                            # 30th percentile foreground depth locks onto the robot/post instead of background
-                            z_m = float(np.percentile(nz, 30)) * 0.001
+                    dcal = self._depth_cal_locked(dimg)
+                    if dcal is not None and not dcal.is_aligned:
+                        r_c = max(4.0, min(40.0, min(bw, bh) * 0.20))
+                        z_m = sample_depth_in_color_roi(
+                            dimg.astype(np.float64) * 0.001,
+                            cu - r_c, cv - r_c, cu + r_c, cv + r_c,
+                            dcal, z_min=0.25, z_max=6.5, min_samples=5, percentile=30.0,
+                        )
+                    elif dcal is not None:
+                        dh, dw = dimg.shape
+                        r = max(4, min(20, int(round(min(bw, bh) * 0.20))))
+                        x0, x1 = max(0, int(round(cu)) - r), min(dw, int(round(cu)) + r + 1)
+                        y0, y1 = max(0, int(round(cv)) - r), min(dh, int(round(cv)) + r + 1)
+                        if x1 > x0 and y1 > y0:
+                            patch = dimg[y0:y1, x0:x1]
+                            nz = patch[(patch >= 250) & (patch <= 6500)]
+                            if nz.size >= 5:
+                                # 30th percentile foreground depth locks onto the robot/post instead of background
+                                z_m = float(np.percentile(nz, 30)) * 0.001
                 if z_m is None:
                     # Monocular size fallback when D435 passive depth has holes at 3-6 m
                     if kind == 'robot' and bh >= 35.0 and self._track_fy > 1.0:
@@ -1352,23 +1452,47 @@ class PicoHeadBridge(Node):
         occ_r = 0.0
         cnt_r = 0.0
         if self._latest_depth_img is not None and (now - self._latest_depth_img_mono) <= 0.35:
-            obs = analyze_depth_occluder(
-                self._latest_depth_img,
-                u_raw=u_q, v_raw=v_q, box_w_px=bw_q, box_h_px=bh_q,
-                z_ball_m=z_q, upside_down=self._track_upside_down,
-            )
-            agent_present = obs.agent_present
-            agent_occluding = obs.agent_occluding
-            occ_r = obs.occ_ratio
-            cnt_r = obs.contact_ratio
-            if obs.agent_present and obs.agent_u is not None and obs.agent_v is not None and obs.agent_z_m is not None:
-                p_opt = np.array(
-                    [(obs.agent_u - self._track_cx0) * obs.agent_z_m / self._track_fx,
-                     (obs.agent_v - self._track_cy0) * obs.agent_z_m / self._track_fy,
-                     obs.agent_z_m],
-                    dtype=float,
-                )
-                agent_w = t_w_opt[:3, :3] @ p_opt + t_w_opt[:3, 3]
+            dimg = self._latest_depth_img
+            dcal = self._depth_cal_locked(dimg)
+            if dcal is not None:
+                if dcal.is_aligned:
+                    u_d, v_d, bw_d, bh_d, z_d = u_q, v_q, bw_q, bh_q, z_q
+                else:
+                    mapped = project_color_pixel_to_depth(u_q, v_q, z_q, dcal)
+                    if mapped is None:
+                        u_d = None
+                    else:
+                        u_d, v_d, z_d = mapped
+                        bw_d = bw_q * float(dcal.k_depth[0, 0]) / float(dcal.k_color[0, 0])
+                        bh_d = bh_q * float(dcal.k_depth[1, 1]) / float(dcal.k_color[1, 1])
+                if u_d is not None:
+                    obs = analyze_depth_occluder(
+                        dimg,
+                        u_raw=u_d, v_raw=v_d, box_w_px=bw_d, box_h_px=bh_d,
+                        z_ball_m=z_d, upside_down=self._track_upside_down,
+                    )
+                    agent_present = obs.agent_present
+                    agent_occluding = obs.agent_occluding
+                    occ_r = obs.occ_ratio
+                    cnt_r = obs.contact_ratio
+                    if obs.agent_present and obs.agent_u is not None and obs.agent_v is not None and obs.agent_z_m is not None:
+                        if dcal.is_aligned:
+                            p_opt = np.array(
+                                [(obs.agent_u - self._track_cx0) * obs.agent_z_m / self._track_fx,
+                                 (obs.agent_v - self._track_cy0) * obs.agent_z_m / self._track_fy,
+                                 obs.agent_z_m],
+                                dtype=float,
+                            )
+                        else:
+                            kd = dcal.k_depth
+                            p_d = np.array(
+                                [(obs.agent_u - float(kd[0, 2])) * obs.agent_z_m / float(kd[0, 0]),
+                                 (obs.agent_v - float(kd[1, 2])) * obs.agent_z_m / float(kd[1, 1]),
+                                 obs.agent_z_m],
+                                dtype=float,
+                            )
+                            p_opt = dcal.r_color_from_depth @ p_d + dcal.t_color_from_depth
+                        agent_w = t_w_opt[:3, :3] @ p_opt + t_w_opt[:3, 3]
 
         self._causal.update_agent_obs(
             t_s=now, agent_pos_world=agent_w, ball_pos_world=b_pos,
@@ -1400,19 +1524,31 @@ class PicoHeadBridge(Node):
         """P1-4: Foreground-biased (30th percentile) depth + exact RGB-to-Depth timestamp skew."""
         if self._latest_depth_img is not None and (now - self._latest_depth_img_mono) <= 0.20:
             dimg = self._latest_depth_img
-            dh, dw = dimg.shape
-            r = max(3, min(24, int(round(min(bw, bh) * 0.22))))
-            x0, x1 = max(0, int(round(u)) - r), min(dw, int(round(u)) + r + 1)
-            y0, y1 = max(0, int(round(v)) - r), min(dh, int(round(v)) + r + 1)
-            if x1 > x0 and y1 > y0:
-                patch = dimg[y0:y1, x0:x1]
-                nz = patch[(patch >= 250) & (patch <= 6500)]
-                if nz.size >= 5:
-                    if img_stamp_s > 0.0 and self._latest_depth_img_stamp_s > 0.0:
-                        dt_s = abs(img_stamp_s - self._latest_depth_img_stamp_s)
-                    else:
-                        dt_s = max(0.0, now - self._latest_depth_img_mono)
-                    return float(np.percentile(nz, 30)) * 0.001, dt_s
+            dcal = self._depth_cal_locked(dimg)
+            z_sample = None
+            if dcal is not None and not dcal.is_aligned:
+                r_c = max(3.0, min(48.0, min(bw, bh) * 0.22))
+                z_sample = sample_depth_in_color_roi(
+                    dimg.astype(np.float64) * 0.001,
+                    u - r_c, v - r_c, u + r_c, v + r_c,
+                    dcal, z_min=0.25, z_max=6.5, min_samples=5, percentile=30.0,
+                )
+            elif dcal is not None:
+                dh, dw = dimg.shape
+                r = max(3, min(24, int(round(min(bw, bh) * 0.22))))
+                x0, x1 = max(0, int(round(u)) - r), min(dw, int(round(u)) + r + 1)
+                y0, y1 = max(0, int(round(v)) - r), min(dh, int(round(v)) + r + 1)
+                if x1 > x0 and y1 > y0:
+                    patch = dimg[y0:y1, x0:x1]
+                    nz = patch[(patch >= 250) & (patch <= 6500)]
+                    if nz.size >= 5:
+                        z_sample = float(np.percentile(nz, 30)) * 0.001
+            if z_sample is not None:
+                if img_stamp_s > 0.0 and self._latest_depth_img_stamp_s > 0.0:
+                    dt_s = abs(img_stamp_s - self._latest_depth_img_stamp_s)
+                else:
+                    dt_s = max(0.0, now - self._latest_depth_img_mono)
+                return z_sample, dt_s
         if self._latest_depth_m is not None and (now - self._latest_depth_mono) <= 0.18:
             if img_stamp_s > 0.0 and self._latest_depth_stamp_s > 0.0:
                 dt_s = abs(img_stamp_s - self._latest_depth_stamp_s)
@@ -1458,6 +1594,7 @@ class PicoHeadBridge(Node):
                 cands, t_s=now,
                 fx=self._track_fx, fy=self._track_fy, cx0=self._track_cx0, cy0=self._track_cy0,
                 t_world_opt=t_w_opt, head_omega_rad_s=head_omega,
+                img_w=self._track_img_w, img_h=self._track_img_h,
             )
 
             if matched is not None:
@@ -1691,6 +1828,8 @@ class PicoHeadBridge(Node):
                     depth_m=depth_m,
                     depth_dt_s=depth_dt_s,
                     head_omega_rad_s=head_omega,
+                    img_w=self._track_img_w,
+                    img_h=self._track_img_h,
                 )
             elif self._ball_ekf.initialized:
                 self._ball_ekf.predict(now)

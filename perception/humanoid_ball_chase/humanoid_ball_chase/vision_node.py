@@ -29,7 +29,7 @@ import rclpy
 from rclpy._rclpy_pybind11 import RCLError
 from cv_bridge import CvBridge
 from geometry_msgs.msg import PointStamped, TwistStamped
-from message_filters import Subscriber, TimeSynchronizer
+from message_filters import ApproximateTimeSynchronizer, Subscriber, TimeSynchronizer
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
@@ -41,6 +41,11 @@ from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformListener
 
 from humanoid_ball_chase import core, kick, world_model
+from humanoid_ball_chase.depth_projection import (
+    DepthColorCalibration,
+    parse_extrinsics_msg,
+    try_import_extrinsics_msg,
+)
 from humanoid_ball_chase.tracking.tracker import BallTracker, COASTING, LOST, NO_TRACK, TRACKING
 
 
@@ -85,10 +90,14 @@ class BallChaseVision(Node):
     TF_TIMEOUT_S = 0.10
 
     RGB_TOPIC = "/camera/camera/color/image_raw"
-    DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
+    DEPTH_TOPIC = "/camera/camera/depth/image_rect_raw"
+    ALIGNED_DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
     CAMERA_INFO_TOPIC = "/camera/camera/color/camera_info"
+    DEPTH_CAMERA_INFO_TOPIC = "/camera/camera/depth/camera_info"
+    EXTRINSICS_TOPIC = "/camera/camera/extrinsics/depth_to_color"
     TARGET_CENTER_TOPIC = "/vision/target_center"
     BALL_3D_TOPIC = "/vision/ball_3d_position"
+    ROI_HINT_TOPIC = "/vision/ball_roi_hint"
     CMD_VEL_TOPIC = "/ball_chase/cmd_vel"
     HEAD_TARGET_TOPIC = "/ball_chase/head_target"
     # Test hook: treat frames as "no ball" for the given seconds (emulates an occlusion).
@@ -118,6 +127,16 @@ class BallChaseVision(Node):
         self.declare_parameter("detections_topic", "/isaac_yolo/detections")
         self.declare_parameter("target_class_id", 0)
         self.declare_parameter("detection_wait_s", 0.3)
+        self.declare_parameter("align_depth", False)
+        self.declare_parameter("rgb_topic", self.RGB_TOPIC)
+        self.declare_parameter("depth_topic", "")
+        self.declare_parameter("camera_info_topic", self.CAMERA_INFO_TOPIC)
+        self.declare_parameter("depth_camera_info_topic", self.DEPTH_CAMERA_INFO_TOPIC)
+        self.declare_parameter("extrinsics_topic", self.EXTRINSICS_TOPIC)
+        self.declare_parameter("depth_sync_slop_s", 0.05)
+        self.declare_parameter("roi_hint_topic", self.ROI_HINT_TOPIC)
+        self.declare_parameter("roi_zoom_enable", False)
+        self.declare_parameter("roi_zoom_scale", 2.0)
         # isaac: keep the instance nearest the previous target; re-pick the nearest one after this gap.
         self.declare_parameter("target_reacquire_s", 1.0)
         self.declare_parameter("model_path", "")
@@ -130,6 +149,15 @@ class BallChaseVision(Node):
         self.declare_parameter('odom_frame', 'odom')
         # Depth hits the ball's front surface; the center is one radius further (0 = off).
         self.declare_parameter('ball_radius', 0.10)
+        # Monocular apparent-size ranging + stereo fusion (for >5 m far-field balls and depth dropouts).
+        self.declare_parameter('mono_size_fallback', True)
+        self.declare_parameter('ball_diameter_m', 0.19)
+        self.declare_parameter('mono_min_box_px', 6.0)
+        self.declare_parameter('mono_max_depth_m', 16.0)
+        self.declare_parameter('stereo_fuse_min_m', 3.5)
+        self.declare_parameter('stereo_max_depth_m', 6.0)
+        self.declare_parameter('mono_box_scale', 1.0)
+        self.declare_parameter('mono_auto_calibrate', True)
         self.declare_parameter('measurement_sigma_m', 0.03)
         self.declare_parameter('measurement_sigma_per_m', 0.01)
         self.declare_parameter('measurement_sigma_per_m2', 0.008)
@@ -200,10 +228,23 @@ class BallChaseVision(Node):
             raise ValueError('target_timeout_s must be in (0, 2] seconds')
         self._detector = None
         detector = self.get_parameter('detector').value
+        from .depth_projection import MonocularDepthConfig
+        mono_cfg = MonocularDepthConfig(
+            enabled=bool(self.get_parameter('mono_size_fallback').value),
+            ball_diameter_m=float(self.get_parameter('ball_diameter_m').value),
+            box_scale=float(self.get_parameter('mono_box_scale').value),
+            min_box_px=float(self.get_parameter('mono_min_box_px').value),
+            z_max_m=float(self.get_parameter('mono_max_depth_m').value),
+            stereo_fuse_min_m=float(self.get_parameter('stereo_fuse_min_m').value),
+            stereo_max_m=float(self.get_parameter('stereo_max_depth_m').value),
+            auto_calibrate_scale=bool(self.get_parameter('mono_auto_calibrate').value),
+        )
         if detector == 'football_yolo':
             from .football_detector import FootballDetector
             self._detector = FootballDetector(self.get_parameter('model_path').value or None,
-                                              device=str(self.get_parameter('device').value))
+                                              device=str(self.get_parameter('device').value),
+                                              mono_size_cfg=mono_cfg,
+                                              ball_radius_m=self.ball_radius)
             self.get_logger().info(
                 f'Football detector on {self._detector.device}'
                 + (f' ({self._detector.engine_path.name})' if self._detector.engine_path else ''))
@@ -213,7 +254,9 @@ class BallChaseVision(Node):
                 self, str(self.get_parameter('detections_topic').value),
                 int(self.get_parameter('target_class_id').value),
                 float(self.get_parameter('detection_wait_s').value),
-                reacquire_s=float(self.get_parameter('target_reacquire_s').value))
+                reacquire_s=float(self.get_parameter('target_reacquire_s').value),
+                mono_size_cfg=mono_cfg,
+                ball_radius_m=self.ball_radius)
             self.get_logger().info(
                 f"Isaac ROS detections from {self.get_parameter('detections_topic').value}, "
                 f"class {self._detector.class_id}")
@@ -243,6 +286,26 @@ class BallChaseVision(Node):
             raise ValueError("base_frame must be a non-empty TF frame")
         if self.yaw_deadband_hold < self.yaw_deadband or self.yaw_deadband_hold >= core.HEADING_GATE_RAD:
             raise ValueError("need yaw_deadband_rad <= yaw_deadband_hold_rad < HEADING_GATE_RAD")
+
+        self._align_depth = bool(self.get_parameter("align_depth").value)
+        self._depth_sync_slop_s = max(0.0, float(self.get_parameter("depth_sync_slop_s").value))
+        self._roi_zoom_enable = bool(self.get_parameter("roi_zoom_enable").value)
+        self._roi_zoom_scale = float(self.get_parameter("roi_zoom_scale").value)
+        self._rgb_topic = str(self.get_parameter("rgb_topic").value).strip() or self.RGB_TOPIC
+        explicit_depth = str(self.get_parameter("depth_topic").value).strip()
+        self._depth_topic = explicit_depth or (
+            self.ALIGNED_DEPTH_TOPIC if self._align_depth else self.DEPTH_TOPIC
+        )
+        self._camera_info_topic = str(self.get_parameter("camera_info_topic").value).strip() or self.CAMERA_INFO_TOPIC
+        self._depth_camera_info_topic = (
+            str(self.get_parameter("depth_camera_info_topic").value).strip()
+            or self.DEPTH_CAMERA_INFO_TOPIC
+        )
+        self._extrinsics_topic = str(self.get_parameter("extrinsics_topic").value).strip()
+        self._roi_hint_topic = str(self.get_parameter("roi_hint_topic").value).strip() or self.ROI_HINT_TOPIC
+        self._depth_camera_info: Optional[CameraInfo] = None
+        self._extrinsics_cd: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        self._last_roi_hint_uv: Optional[Tuple[float, float]] = None
 
         self._bridge = CvBridge()
         self._lock = threading.Lock()
@@ -276,6 +339,8 @@ class BallChaseVision(Node):
         # Pixel for the head trackers: the detection when seen, the prediction while coasting.
         self._head_publisher = self.create_publisher(
             PointStamped, self.HEAD_TARGET_TOPIC, point_qos)
+        self._roi_hint_publisher = self.create_publisher(
+            PointStamped, self._roi_hint_topic, point_qos)
         self._blind_until = 0.0
         self.create_subscription(Float32, self.BLIND_TOPIC, self._on_blind, 2)
         self._imu_angular_speed = 0.0
@@ -290,18 +355,32 @@ class BallChaseVision(Node):
             self._kick_publisher = self.create_publisher(String, '/walk/kick', 2)
             self.create_subscription(String, '/walk/status', self._on_walk_status, 2)
 
-        # Sensor-data QoS (best effort, depth 5) matches the camera streams.
+        # Sensor-data QoS (best effort, depth 2) matches the camera streams.
+        sensor_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
         self._color_subscriber = Subscriber(
-            self, Image, self.RGB_TOPIC, qos_profile=QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
+            self, Image, self._rgb_topic, qos_profile=sensor_qos)
         self._depth_subscriber = Subscriber(
-            self, Image, self.DEPTH_TOPIC, qos_profile=QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
+            self, Image, self._depth_topic, qos_profile=sensor_qos)
         self._info_subscriber = Subscriber(
-            self, CameraInfo, self.CAMERA_INFO_TOPIC,
-            qos_profile=QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
-        self._synchronizer = TimeSynchronizer(
-            [self._color_subscriber, self._depth_subscriber,
-             self._info_subscriber],
-            queue_size=10)
+            self, CameraInfo, self._camera_info_topic, qos_profile=sensor_qos)
+        self.create_subscription(
+            CameraInfo, self._depth_camera_info_topic, self._on_depth_camera_info, sensor_qos)
+        extrinsics_cls = try_import_extrinsics_msg() if self._extrinsics_topic else None
+        if extrinsics_cls is not None:
+            self.create_subscription(
+                extrinsics_cls, self._extrinsics_topic, self._on_extrinsics,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE))
+        if not self._align_depth and self._depth_sync_slop_s > 0.0:
+            self._synchronizer = ApproximateTimeSynchronizer(
+                [self._color_subscriber, self._depth_subscriber,
+                 self._info_subscriber],
+                queue_size=10,
+                slop=self._depth_sync_slop_s)
+        else:
+            self._synchronizer = TimeSynchronizer(
+                [self._color_subscriber, self._depth_subscriber,
+                 self._info_subscriber],
+                queue_size=10)
         self._synchronizer.registerCallback(self._on_frame)
 
         self._foot_geometry = None
@@ -371,18 +450,22 @@ class BallChaseVision(Node):
             self._check_timing(stamp_sec, receipt)
 
             rgb = self._decode_rgb(color_msg)
-            depth_m = self._decode_depth(depth_msg, color_msg, rgb)
             k = self._camera_matrix(info_msg, color_msg, rgb)
+            depth_cal = self._resolve_depth_calibration(color_msg, depth_msg, k)
+            depth_m = self._decode_depth(depth_msg, color_msg, rgb, depth_cal)
 
             try:
                 if self._clock_s() < self._blind_until:
                     raise _FrameRejected("debug_blind", True)
-                u, v, x, y, z = self._detect(rgb, depth_m, k, color_msg)
+                u, v, x, y, z = self._detect(rgb, depth_m, k, color_msg, depth_cal)
             except _FrameRejected as miss:
                 if self.world_model and miss.perception_ok:
                     self._world_miss(stamp_sec, frame_id, color_msg.header.stamp, k)
                 raise
-            x, y, z = (float(c) for c in world_model.ball_center((x, y, z), self.ball_radius))
+            # Stereo depth hits the front surface (+ball_radius -> center); monocular
+            # size and fused estimates already represent the sphere center directly.
+            if not getattr(self._detector, 'last_depth_is_center', False):
+                x, y, z = (float(c) for c in world_model.ball_center((x, y, z), self.ball_radius))
             self._check_timing(stamp_sec, receipt)
 
             self._publish_vision(color_msg, u, v, x, y, z)
@@ -413,6 +496,32 @@ class BallChaseVision(Node):
                 self._invalidate_locked(reason, perception_ok)
         else:
             self._invalidate(reason, perception_ok)
+
+    def _on_depth_camera_info(self, msg: CameraInfo) -> None:
+        if msg.width > 0 and msg.height > 0 and len(msg.k) == 9:
+            k = np.asarray(msg.k, dtype=np.float64).reshape(3, 3)
+            if np.isfinite(k).all() and k[0, 0] > 0.0 and k[1, 1] > 0.0:
+                with self._lock:
+                    self._depth_camera_info = msg
+
+    def _on_extrinsics(self, msg) -> None:
+        parsed = parse_extrinsics_msg(msg)
+        if parsed is not None:
+            with self._lock:
+                self._extrinsics_cd = parsed
+
+    def _publish_roi_hint(self, stamp, frame_id: str, u: float, v: float) -> None:
+        if not (math.isfinite(u) and math.isfinite(v)):
+            return
+        self._last_roi_hint_uv = (float(u), float(v))
+        msg = PointStamped()
+        msg.header.stamp = stamp
+        msg.header.frame_id = frame_id
+        msg.point.x, msg.point.y, msg.point.z = float(u), float(v), 0.0
+        try:
+            self._roi_hint_publisher.publish(msg)
+        except RCLError:
+            pass
 
     def _on_blind(self, msg: Float32) -> None:
         seconds = float(msg.data)
@@ -450,6 +559,7 @@ class BallChaseVision(Node):
         partial = bool(getattr(self._detector, 'last_partial', False)) if self._detector is not None else False
         omega = self._current_angular_speed()
         bearing_odom = point_odom[:2] - position[:2]
+        radial_sigma = getattr(self._detector, 'last_depth_sigma_m', None) if self._detector is not None else None
         meas = world_model.measurement(
             point_odom, float(np.linalg.norm(center)), score or 1.0,
             self._sigma0, self._sigma_per_m,
@@ -459,6 +569,7 @@ class BallChaseVision(Node):
             sigma_per_rad_s=self._sigma_per_rad_s,
             partial=partial,
             partial_sigma_scale=self._partial_sigma_scale,
+            radial_sigma_override_m=radial_sigma,
         )
         with self._lock:
             self._tracker.step(stamp_sec, [meas])
@@ -467,6 +578,7 @@ class BallChaseVision(Node):
                 self._last_ball.observe(stamp_sec, point_odom[:2], sigma,
                                         1.0 if score is None else float(score))
         self._publish_head_target(stamp, frame_id, u, v)
+        self._publish_roi_hint(stamp, frame_id, u, v)
 
     def _world_miss(self, stamp_sec: float, frame_id: str, stamp, k: np.ndarray) -> None:
         """A good frame without the ball: let the tracker coast and aim the head at the prediction."""
@@ -485,6 +597,7 @@ class BallChaseVision(Node):
         ball = rotation @ np.array([xy[0], xy[1], self.ball_radius]) + position
         u, v = world_model.look_pixel(ball, k)
         self._publish_head_target(stamp, frame_id, u, v)
+        self._publish_roi_hint(stamp, frame_id, u, v)
 
     def _publish_head_target(self, stamp, frame_id: str, u: float, v: float) -> None:
         msg = PointStamped()
@@ -627,24 +740,66 @@ class BallChaseVision(Node):
 
     def _validate_headers(self, color_msg: Image, depth_msg: Image,
                           info_msg: CameraInfo) -> Tuple[int, str]:
-        """Require identical nonzero stamps and exactly equal frame IDs."""
-        stamps = [
-            self._stamp_ns(color_msg.header.stamp),
-            self._stamp_ns(depth_msg.header.stamp),
-            self._stamp_ns(info_msg.header.stamp),
-        ]
-        if any(stamp is None or stamp <= 0 for stamp in stamps):
+        """Validate stamps and frame IDs for aligned or native RGB-D streams."""
+        color_stamp = self._stamp_ns(color_msg.header.stamp)
+        depth_stamp = self._stamp_ns(depth_msg.header.stamp)
+        info_stamp = self._stamp_ns(info_msg.header.stamp)
+        if any(stamp is None or stamp <= 0 for stamp in (color_stamp, depth_stamp, info_stamp)):
             raise _FrameRejected("invalid_image_stamp", False)
-        if len(set(stamps)) != 1:
+        if color_stamp != info_stamp:
             raise _FrameRejected("timestamp_mismatch", False)
+        if self._align_depth or self._depth_sync_slop_s <= 0.0:
+            if depth_stamp != color_stamp:
+                raise _FrameRejected("timestamp_mismatch", False)
+        else:
+            max_skew_ns = int(round(self._depth_sync_slop_s * 1e9))
+            if abs(depth_stamp - color_stamp) > max_skew_ns:
+                raise _FrameRejected("timestamp_mismatch", False)
 
         frame_id = color_msg.header.frame_id
-        if not frame_id or not frame_id.strip():
+        depth_frame = depth_msg.header.frame_id
+        if not frame_id or not frame_id.strip() or not depth_frame or not depth_frame.strip():
             raise _FrameRejected("empty_frame_id", False)
-        if (depth_msg.header.frame_id != frame_id
-                or info_msg.header.frame_id != frame_id):
+        if info_msg.header.frame_id != frame_id:
             raise _FrameRejected("frame_mismatch", False)
-        return stamps[0], frame_id
+        if depth_frame != frame_id and self._align_depth:
+            raise _FrameRejected("frame_mismatch", False)
+        return color_stamp, frame_id
+
+    def _resolve_depth_calibration(
+        self, color_msg: Image, depth_msg: Image, k_color: np.ndarray
+    ) -> DepthColorCalibration:
+        """Build aligned or native ``DepthColorCalibration`` using TF2 or extrinsics."""
+        color_frame = color_msg.header.frame_id
+        depth_frame = depth_msg.header.frame_id
+        if depth_frame == color_frame:
+            return DepthColorCalibration.aligned(k_color, color_msg.width, color_msg.height)
+        with self._lock:
+            d_info = self._depth_camera_info
+            ext = self._extrinsics_cd
+        if (d_info is None or d_info.width != depth_msg.width
+                or d_info.height != depth_msg.height
+                or (d_info.header.frame_id and d_info.header.frame_id != depth_frame)):
+            raise _FrameRejected("frame_mismatch", False)
+        k_depth = np.asarray(d_info.k, dtype=np.float64).reshape(3, 3)
+        if not np.isfinite(k_depth).all() or k_depth[0, 0] <= 0.0 or k_depth[1, 1] <= 0.0:
+            raise _FrameRejected("invalid_depth_camera_info", False)
+        try:
+            r_cd, t_cd = self._lookup_transform(color_frame, depth_frame, None, "depth_color_tf")
+        except _FrameRejected:
+            if ext is None:
+                raise _FrameRejected("frame_mismatch", False)
+            r_cd, t_cd = ext
+        return DepthColorCalibration(
+            k_color=k_color,
+            color_width=int(color_msg.width),
+            color_height=int(color_msg.height),
+            k_depth=k_depth,
+            depth_width=int(depth_msg.width),
+            depth_height=int(depth_msg.height),
+            r_color_from_depth=r_cd,
+            t_color_from_depth=t_cd,
+        )
 
     @staticmethod
     def _stamp_ns(stamp) -> Optional[int]:
@@ -680,11 +835,14 @@ class BallChaseVision(Node):
         return rgb
 
     def _decode_depth(self, msg: Image, color_msg: Image,
-                      rgb: np.ndarray) -> np.ndarray:
-        """Decode aligned depth and normalize it to metres as float32."""
+                      rgb: np.ndarray, depth_cal: Optional[DepthColorCalibration] = None) -> np.ndarray:
+        """Decode aligned or native depth and normalize it to metres as float32."""
         if msg.encoding not in ("16UC1", "32FC1"):
             raise _FrameRejected("unsupported_depth_encoding", False)
-        if msg.width != color_msg.width or msg.height != color_msg.height:
+        aligned = depth_cal is None or depth_cal.is_aligned
+        expected_w = color_msg.width if aligned else depth_cal.depth_width
+        expected_h = color_msg.height if aligned else depth_cal.depth_height
+        if msg.width != expected_w or msg.height != expected_h:
             raise _FrameRejected("depth_size_mismatch", False)
         try:
             raw = np.asarray(
@@ -692,7 +850,7 @@ class BallChaseVision(Node):
         except Exception as exc:
             raise _FrameRejected(
                 f"depth_decode_failed:{type(exc).__name__}", False) from exc
-        if raw.shape != rgb.shape[:2]:
+        if raw.shape != (expected_h, expected_w):
             raise _FrameRejected("depth_size_mismatch", False)
         if msg.encoding == "16UC1":
             if raw.dtype != np.uint16:
@@ -726,15 +884,25 @@ class BallChaseVision(Node):
 
     # -------------------------------------------------------------- perception
     def _detect(self, rgb: np.ndarray, depth_m: np.ndarray, k: np.ndarray,
-                color_msg: Image) -> Tuple[float, float, float, float, float]:
+                color_msg: Image, depth_cal: Optional[DepthColorCalibration] = None
+                ) -> Tuple[float, float, float, float, float]:
         """Run the shared detector and validate its five-tuple result."""
+        use_cal = None if (depth_cal is None or depth_cal.is_aligned) else depth_cal
         try:
             if self._detector is None:
-                detected = core.detect_ball(rgb, depth_m, k)
+                detected = core.detect_ball(rgb, depth_m, k, depth_cal=use_cal)
             elif getattr(self._detector, 'needs_stamp', False):
-                detected = self._detector.detect(rgb, depth_m, k, color_msg.header.stamp)
+                detected = self._detector.detect(
+                    rgb, depth_m, k, color_msg.header.stamp, depth_cal=use_cal)
             else:
-                detected = self._detector.detect(rgb, depth_m, k)
+                if use_cal is None and not self._roi_zoom_enable:
+                    detected = self._detector.detect(rgb, depth_m, k)
+                else:
+                    detected = self._detector.detect(
+                        rgb, depth_m, k, depth_cal=use_cal,
+                        roi_hint_uv=self._last_roi_hint_uv,
+                        roi_zoom_enable=self._roi_zoom_enable,
+                        roi_zoom_scale=self._roi_zoom_scale)
         except Exception as exc:
             raise _FrameRejected(
                 f"detection_error:{type(exc).__name__}", True) from exc

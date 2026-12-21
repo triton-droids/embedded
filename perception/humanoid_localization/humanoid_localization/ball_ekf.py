@@ -74,10 +74,18 @@ class BallEKFConfig:
     pixel_sigma: float = 3.5           # YOLO bbox center noise [px]
     depth_sigma_base: float = 0.025    # D435 base depth sigma [m]
     depth_sigma_quad: float = 0.025    # D435 quadratic range sigma [1/m]
-    mono_rel_sigma: float = 0.35       # Relative sigma for monocular size depth fallback
-    ball_diameter_m: float = 0.21      # Size-4/5 soccer ball diameter [m]
+    mono_px_sigma: float = 1.5         # YOLO bbox width/height noise [px]
+    mono_rel_sigma: float = 0.12       # Irreducible relative sigma for monocular size depth
+    ball_diameter_m: float = 0.19      # FIFA size-3 soccer ball diameter [m]
     min_depth_m: float = 0.25
-    max_depth_m: float = 6.0
+    max_depth_m: float = 6.0           # Max passive D435 stereo depth [m]
+    stereo_fuse_min_m: float = 3.5     # Below this range stereo dominates; [3.5, 6.0] fuses with size
+    mono_min_box_px: float = 6.0       # Minimum effective box diameter [px] (covers 12-14 m at 720p)
+    mono_max_depth_m: float = 16.0     # Maximum monocular apparent-size range [m]
+    mono_box_scale: float = 1.0        # Initial YOLO bbox tightness factor
+    mono_auto_calibrate: bool = True   # Online near-field (1.0-3.5 m) box tightness self-calibration
+    mono_margin_px: float = 4.0        # Border margin [px] for clip detection
+    mono_aspect_tol: float = 0.28      # Max perspective-corrected aspect distortion before rejecting size
     gate_chi2_uv: float = 36.0         # 6-sigma reprojection gate in R^2
     reinit_reject_count: int = 2       # Consecutive gated frames before re-init
     confirm_frames: int = 2            # Consecutive hits to confirm a brand-new raw track
@@ -116,6 +124,13 @@ class BallEKF3D:
         self._tentative_t: float = 0.0
         self._tentative_hits: int = 0
         self.track_id: int = 0
+        self._box_scale_samples: list[float] = []
+
+    @property
+    def box_scale(self) -> float:
+        if len(self._box_scale_samples) < 5:
+            return float(self.cfg.mono_box_scale)
+        return _clamp(float(np.median(self._box_scale_samples)), 0.75, 1.35)
 
     def reset(self):
         self.x = None
@@ -188,6 +203,89 @@ class BallEKF3D:
         F, _ = self._transition_and_q(max(0.0, lead_s))
         return (F @ self.x)[:3].copy()
 
+    def _estimate_mono_depth(
+        self,
+        *,
+        box_w_px: float,
+        box_h_px: float,
+        fx: float,
+        u: Optional[float] = None,
+        v: Optional[float] = None,
+        fy: Optional[float] = None,
+        cx0: Optional[float] = None,
+        cy0: Optional[float] = None,
+        img_w: Optional[float] = None,
+        img_h: Optional[float] = None,
+        scale_override: Optional[float] = None,
+    ) -> tuple[Optional[float], float, bool]:
+        """Perspective-corrected, clip-aware apparent-size depth ``(z_mono, sigma_mono, is_partial)``."""
+        if fx <= 1.0 or not (math.isfinite(box_w_px) and math.isfinite(box_h_px)) or box_w_px <= 0.0 or box_h_px <= 0.0:
+            return None, 1.0, False
+        fy_eff = float(fx if (fy is None or fy <= 1.0) else fy)
+        scale = float(self.box_scale if scale_override is None else scale_override)
+
+        corr_x = 1.0
+        corr_y = 1.0
+        if u is not None and cx0 is not None and math.isfinite(u) and math.isfinite(cx0):
+            a = (float(u) - float(cx0)) / float(fx)
+            corr_x = math.sqrt(1.0 + a * a)
+        if v is not None and cy0 is not None and math.isfinite(v) and math.isfinite(cy0):
+            b = (float(v) - float(cy0)) / fy_eff
+            corr_y = math.sqrt(1.0 + b * b)
+
+        n_edges = 0
+        touch_tb = False
+        touch_lr = False
+        if (
+            u is not None and v is not None
+            and img_w is not None and img_h is not None
+            and img_w > 0.0 and img_h > 0.0
+        ):
+            m = float(self.cfg.mono_margin_px)
+            tl = (u - 0.5 * box_w_px) <= m
+            tr = (u + 0.5 * box_w_px) >= (img_w - m)
+            tt = (v - 0.5 * box_h_px) <= m
+            tb = (v + 0.5 * box_h_px) >= (img_h - m)
+            n_edges = int(tl) + int(tr) + int(tt) + int(tb)
+            touch_tb = tt or tb
+            touch_lr = tl or tr
+            if n_edges >= 2:
+                return None, 1.0, True
+
+        wn = (float(box_w_px) * scale) / (float(fx) * corr_x)
+        hn = (float(box_h_px) * scale) / (fy_eff * corr_y)
+
+        if n_edges == 1:
+            if touch_tb and box_w_px >= box_h_px * 0.9:
+                s_n = wn
+                d_eff = float(box_w_px) * scale / corr_x
+            elif touch_lr and box_h_px >= box_w_px * 0.9:
+                s_n = hn
+                d_eff = float(box_h_px) * scale / corr_y
+            else:
+                return None, 1.0, True
+            is_partial = True
+        else:
+            ratio = min(wn, hn) / max(wn, hn)
+            if ratio < (1.0 - float(self.cfg.mono_aspect_tol)):
+                return None, 1.0, True
+            s_n = math.sqrt(wn * hn)
+            d_eff = math.sqrt((float(box_w_px) / corr_x) * (float(box_h_px) / corr_y)) * scale
+            is_partial = False
+
+        if s_n <= 1e-6 or d_eff < float(self.cfg.mono_min_box_px):
+            return None, 1.0, is_partial
+
+        z_mono = float(self.cfg.ball_diameter_m) / s_n
+        if not (self.cfg.min_depth_m <= z_mono <= self.cfg.mono_max_depth_m):
+            return None, 1.0, is_partial
+
+        sigma_rel = math.hypot(float(self.cfg.mono_px_sigma) / d_eff, float(self.cfg.mono_rel_sigma))
+        sigma_mono = max(0.15, z_mono * sigma_rel)
+        if is_partial:
+            sigma_mono *= 1.5
+        return float(z_mono), float(sigma_mono), is_partial
+
     def _choose_depth(
         self,
         *,
@@ -197,12 +295,19 @@ class BallEKF3D:
         fx: float,
         depth_dt_s: float = 0.0,
         head_omega_rad_s: float = 0.0,
+        u: Optional[float] = None,
+        v: Optional[float] = None,
+        fy: Optional[float] = None,
+        cx0: Optional[float] = None,
+        cy0: Optional[float] = None,
+        img_w: Optional[float] = None,
+        img_h: Optional[float] = None,
     ) -> tuple[Optional[float], float, str]:
-        """Fuse D435 depth with RGB-depth timestamp skew inflation & monocular fallback."""
-        box_px = max(box_w_px, box_h_px)
-        z_mono = (fx * self.cfg.ball_diameter_m / box_px) if (box_px >= 14.0 and fx > 1.0) else None
-        if z_mono is not None and not (self.cfg.min_depth_m <= z_mono <= self.cfg.max_depth_m * 1.5):
-            z_mono = None
+        """Fuse D435 depth with RGB-depth timestamp skew inflation & apparent-size ranging."""
+        z_mono, sigma_mono, is_partial = self._estimate_mono_depth(
+            box_w_px=box_w_px, box_h_px=box_h_px, fx=fx,
+            u=u, v=v, fy=fy, cx0=cx0, cy0=cy0, img_w=img_w, img_h=img_h,
+        )
 
         dt_abs = abs(float(depth_dt_s)) if math.isfinite(depth_dt_s) else 0.0
         omega = abs(float(head_omega_rad_s)) if math.isfinite(head_omega_rad_s) else 0.0
@@ -216,7 +321,7 @@ class BallEKF3D:
         if depth_ok and z_mono is not None:
             # Reject obvious background-wall depth spikes that disagree wildly with apparent ball size.
             ratio = float(depth_m) / z_mono
-            if not (0.30 <= ratio <= 2.6):
+            if not (0.45 <= ratio <= 2.0):
                 depth_ok = False
 
         if depth_ok:
@@ -225,10 +330,31 @@ class BallEKF3D:
             dt_excess = max(0.0, dt_abs - self.cfg.depth_dt_grace_s)
             sigma_skew = self.cfg.depth_dt_sigma_mps * dt_excess + 0.35 * z * omega * dt_abs
             sigma = math.hypot(sigma_base, sigma_skew)
+
+            # Online near-field calibration of YOLO bbox tightness against high-accuracy stereo.
+            if self.cfg.mono_auto_calibrate and not is_partial and (1.0 <= z <= self.cfg.stereo_fuse_min_m):
+                z_raw, _, raw_partial = self._estimate_mono_depth(
+                    box_w_px=box_w_px, box_h_px=box_h_px, fx=fx,
+                    u=u, v=v, fy=fy, cx0=cx0, cy0=cy0, img_w=img_w, img_h=img_h,
+                    scale_override=1.0,
+                )
+                if z_raw is not None and not raw_partial:
+                    alpha = z_raw / z
+                    if 0.75 <= alpha <= 1.35:
+                        self._box_scale_samples.append(alpha)
+                        if len(self._box_scale_samples) > 25:
+                            self._box_scale_samples.pop(0)
+
+            if z_mono is not None and z >= self.cfg.stereo_fuse_min_m:
+                inv_v_d = 1.0 / max(sigma * sigma, 1e-6)
+                inv_v_m = 1.0 / max(sigma_mono * sigma_mono, 1e-6)
+                z_fused = (z * inv_v_d + z_mono * inv_v_m) / (inv_v_d + inv_v_m)
+                sigma_fused = math.sqrt(1.0 / (inv_v_d + inv_v_m))
+                return float(z_fused), float(sigma_fused), 'fused'
+
             return z, sigma, 'd435'
         if z_mono is not None:
-            sigma = max(0.15, self.cfg.mono_rel_sigma * z_mono)
-            return z_mono, sigma, 'mono'
+            return z_mono, sigma_mono, 'mono'
         return None, 1.0, 'bearing_only'
 
     def _init_from_measurement(
@@ -287,6 +413,8 @@ class BallEKF3D:
         depth_m: Optional[float] = None,
         depth_dt_s: float = 0.0,
         head_omega_rad_s: float = 0.0,
+        img_w: Optional[float] = None,
+        img_h: Optional[float] = None,
     ) -> bool:
         """Fuse one raw optical-frame 2D detection (+ optional D435 depth) via R^3 -> R^2 EKF."""
         if fx <= 1.0 or fy <= 1.0:
@@ -299,6 +427,13 @@ class BallEKF3D:
             fx=fx,
             depth_dt_s=depth_dt_s,
             head_omega_rad_s=head_omega_rad_s,
+            u=u,
+            v=v,
+            fy=fy,
+            cx0=cx0,
+            cy0=cy0,
+            img_w=img_w,
+            img_h=img_h,
         )
 
         if not self.initialized:
@@ -437,6 +572,8 @@ class BallEKF3D:
         t_world_opt: np.ndarray,
         confirm_frames: Optional[int] = None,
         head_omega_rad_s: float = 0.0,
+        img_w: Optional[float] = None,
+        img_h: Optional[float] = None,
     ) -> Optional[BallCandidate]:
         """Single-stage 3D Mahalanobis multi-candidate association + EKF update (zero 2D filter lag).
 
@@ -498,6 +635,7 @@ class BallEKF3D:
                         t_world_opt=t_world_opt, depth_m=best_cand.depth_m,
                         depth_dt_s=best_cand.depth_dt_s,
                         head_omega_rad_s=head_omega_rad_s,
+                        img_w=img_w, img_h=img_h,
                     )
                     return best_cand if ok else None
 
@@ -526,6 +664,13 @@ class BallEKF3D:
             fx=fx,
             depth_dt_s=best_raw.depth_dt_s,
             head_omega_rad_s=head_omega_rad_s,
+            u=best_raw.u,
+            v=best_raw.v,
+            fy=fy,
+            cx0=cx0,
+            cy0=cy0,
+            img_w=img_w,
+            img_h=img_h,
         )
         z_init = z_meas if z_meas is not None else 1.5
         s_init = z_sigma if z_meas is not None else 0.8

@@ -143,10 +143,11 @@ def _compute_astar_2d(occ_grid: np.ndarray, ox: float, oy: float, res: float,
 class TelemetryStore:
     """Thread-safe bounded state store decoupling ROS callbacks from HTTP clients."""
 
-    def __init__(self, source: str = 'ros2', jpeg_quality: int = 75):
+    def __init__(self, source: str = 'ros2', jpeg_quality: int = 75, max_rgb_width: int = 640):
         self.lock = threading.Lock()
         self.source = source
         self.jpeg_quality = int(max(30, min(95, jpeg_quality)))
+        self.max_rgb_width = max(0, int(max_rgb_width))
         self.t_start = time.monotonic()
 
         self.sim_t: float | None = None
@@ -200,6 +201,7 @@ class TelemetryStore:
         self._rgb_jpeg: bytes | None = None
         self._rgb_jpeg_seq = -1
         self._rgb_wh = (0, 0)
+        self._rgb_stream_wh = (0, 0)
 
         self._depth_raw = None  # tuple(np.ndarray)
         self._depth_seq = 0
@@ -438,6 +440,7 @@ class TelemetryStore:
                 return seq, self._rgb_jpeg
             raw = self._rgb_raw
             q = self.jpeg_quality
+            max_w = self.max_rgb_width
         if raw is None:
             return seq, None
         data, w, h, enc = raw
@@ -448,6 +451,11 @@ class TelemetryStore:
             img = arr.reshape(h, w, 3)
         else:
             return seq, None
+        stream_w, stream_h = w, h
+        if max_w > 0 and w > max_w:
+            stream_w = max_w
+            stream_h = max(1, int(round(h * (max_w / float(w)))))
+            img = cv2.resize(img, (stream_w, stream_h), interpolation=cv2.INTER_AREA)
         ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, q])
         if not ok:
             return seq, None
@@ -456,6 +464,7 @@ class TelemetryStore:
             if self._rgb_seq == seq:
                 self._rgb_jpeg = jb
                 self._rgb_jpeg_seq = seq
+                self._rgb_stream_wh = (stream_w, stream_h)
         return seq, jb
 
     def get_depth_jpeg(self) -> tuple[int, bytes | None]:
@@ -570,7 +579,12 @@ class TelemetryStore:
                 'joints': dict(self.joints),
                 'head_js': dict(self.head_js),
                 'head_yaw_cmd': self.head_yaw_cmd,
-                'rgb_meta': {'w': self._rgb_wh[0], 'h': self._rgb_wh[1], 'seq': self._rgb_seq},
+                'rgb_meta': {
+                    'w': self._rgb_wh[0], 'h': self._rgb_wh[1],
+                    'stream_w': self._rgb_stream_wh[0] or self._rgb_wh[0],
+                    'stream_h': self._rgb_stream_wh[1] or self._rgb_wh[1],
+                    'seq': self._rgb_seq,
+                },
                 'depth_meta': {'seq': self._depth_seq},
             }
 
@@ -614,7 +628,11 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
                                      self._on_rgb_comp, qos_profile_sensor_data)
             self.create_subscription(Image, '/camera/camera/color/image_raw', self._on_rgb, qos_profile_sensor_data)
             self.create_subscription(Image, '/camera/color/image_raw', self._on_rgb, qos_profile_sensor_data)
-            # Depth
+            # Depth (native unaligned + aligned fallback)
+            self.create_subscription(Image, '/camera/camera/depth/image_rect_raw',
+                                     self._on_depth, qos_profile_sensor_data)
+            self.create_subscription(Image, '/camera/depth/image_rect_raw',
+                                     self._on_depth, qos_profile_sensor_data)
             self.create_subscription(Image, '/camera/camera/aligned_depth_to_color/image_raw',
                                      self._on_depth, qos_profile_sensor_data)
             self.create_subscription(Image, '/camera/aligned_depth_to_color/image_raw',
@@ -684,18 +702,31 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
             store.update_depth_raw(dm)
 
         def _on_yolo(self, msg):
+            iw, ih = store._rgb_wh
+            scale = min(640.0 / iw, 640.0 / ih) if (iw > 0 and ih > 0) else 1.0
+            pad_x = (640.0 - iw * scale) * 0.5 if (iw > 0 and ih > 0) else 0.0
+            pad_y = (640.0 - ih * scale) * 0.5 if (iw > 0 and ih > 0) else 0.0
             dets = []
             for det in msg.detections:
                 if not det.results:
                     continue
                 hyp = det.results[0].hypothesis
+                cx = float(det.bbox.center.position.x)
+                cy = float(det.bbox.center.position.y)
+                bw = float(det.bbox.size_x)
+                bh = float(det.bbox.size_y)
+                if iw > 0 and ih > 0:
+                    cx = (cx - pad_x) / scale
+                    cy = (cy - pad_y) / scale
+                    bw = bw / scale
+                    bh = bh / scale
                 dets.append({
                     'c': str(hyp.class_id),
                     's': round(float(hyp.score), 3),
-                    'cx': round(float(det.bbox.center.position.x), 1),
-                    'cy': round(float(det.bbox.center.position.y), 1),
-                    'w': round(float(det.bbox.size_x), 1),
-                    'h': round(float(det.bbox.size_y), 1),
+                    'cx': round(cx, 1),
+                    'cy': round(cy, 1),
+                    'w': round(bw, 1),
+                    'h': round(bh, 1),
                 })
             store.update_yolo(dets)
 
@@ -1269,6 +1300,8 @@ def main():
     ap.add_argument('--port', type=int, default=8090, help='HTTP port (default 8090)')
     ap.add_argument('--hz', type=float, default=15.0, help='SSE telemetry push rate Hz (default 15)')
     ap.add_argument('--jpeg-quality', type=int, default=75, help='Camera JPEG quality 30..95')
+    ap.add_argument('--rgb-max-width', type=int, default=640,
+                    help='Downscale RGB MJPEG stream to at most this width before JPEG encoding (0=no resize)')
     ap.add_argument('--sim-time', action='store_true', help='Use /clock sim time in ROS 2 node')
     ap.add_argument('--motor-url', default='auto', help='Local motor_web_node URL or "auto" (probes 8081/8091/8080)')
     ap.add_argument('--enable-motor-actions', action='store_true',
@@ -1280,7 +1313,7 @@ def main():
 
     stop_ev = threading.Event()
     source = 'replay' if args.replay else 'ros2'
-    store = TelemetryStore(source=source, jpeg_quality=args.jpeg_quality)
+    store = TelemetryStore(source=source, jpeg_quality=args.jpeg_quality, max_rgb_width=args.rgb_max_width)
     motor_proxy = MotorProxy(store, motor_url=args.motor_url, enable_actions=args.enable_motor_actions)
 
     if args.replay:

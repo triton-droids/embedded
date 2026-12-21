@@ -24,7 +24,10 @@ find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(vision_msgs REQUIRED)
 
-add_library(humanoid_obstacle_core src/obstacle_avoidance.cpp src/ground_plane.cpp)
+add_library(humanoid_obstacle_core
+  src/depth_projection.cpp
+  src/obstacle_avoidance.cpp
+  src/ground_plane.cpp)
 target_compile_features(humanoid_obstacle_core PUBLIC cxx_std_17)
 target_include_directories(humanoid_obstacle_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -54,6 +57,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_obstacle_avoidance humanoid_obstacle_core)
   ament_add_gtest(test_ground_plane test/test_ground_plane.cpp)
   target_link_libraries(test_ground_plane humanoid_obstacle_core)
+  ament_add_gtest(test_depth_projection test/test_depth_projection.cpp)
+  target_link_libraries(test_depth_projection humanoid_obstacle_core)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

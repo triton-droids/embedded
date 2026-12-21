@@ -87,6 +87,7 @@ struct Grid
 using Path = std::vector<Vec2>;
 
 struct Plane;
+struct DepthColorCalibration;
 
 Box network_to_image(
   double cx, double cy, double box_width, double box_height,
@@ -107,11 +108,13 @@ public:
   std::optional<Vec3> observe(
     double stamp_s, const std::vector<Box> & ball_boxes, int width, int height,
     const CameraIntrinsics & intrinsics, const Transform3 & odom_from_camera,
-    const DepthImage * depth_mm = nullptr);
+    const DepthImage * depth_mm = nullptr,
+    const DepthColorCalibration * depth_cal = nullptr);
   void mask_depth(
     double stamp_s, DepthImage & depth_mm, const CameraIntrinsics & intrinsics,
     const Transform3 * camera_from_odom = nullptr,
-    const std::vector<Box> & direct_boxes = {}) const;
+    const std::vector<Box> & direct_boxes = {},
+    const DepthColorCalibration * depth_cal = nullptr) const;
 
 private:
   std::optional<Vec3> update_point(double stamp_s, Vec3 point_odom);

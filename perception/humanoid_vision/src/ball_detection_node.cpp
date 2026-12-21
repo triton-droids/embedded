@@ -36,8 +36,13 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <tf2/exceptions.hpp>
+#include <tf2/time.hpp>
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
 
 #include "humanoid_vision/detection_postprocess.hpp"
+#include "humanoid_vision/roi_zoom.hpp"
 #include "humanoid_vision/target_3d_estimator.hpp"
 #include "humanoid_vision/target_tracker.hpp"
 #include "humanoid_vision/types.hpp"
@@ -58,16 +63,26 @@ public:
    * TensorRT builds default to a serialized engine; CPU builds use ONNX.
    * Exceptions from model loading propagate to fail startup visibly.
    */
-  BallDetectionNode() : Node("ball_detection_node") {
+  BallDetectionNode()
+      : Node("ball_detection_node"),
+        tf_buffer_(get_clock()),
+        tf_listener_(tf_buffer_) {
     const std::string package_share =
         ament_index_cpp::get_package_share_directory("humanoid_vision");
 
     const std::string color_topic = declare_parameter<std::string>(
         "color_topic", "/camera/camera/color/image_raw");
-    const std::string depth_topic = declare_parameter<std::string>(
-        "depth_topic", "/camera/camera/aligned_depth_to_color/image_raw");
+    align_depth_ = declare_parameter<bool>("align_depth", false);
+    std::string depth_topic = declare_parameter<std::string>("depth_topic", "");
+    if (depth_topic.empty()) {
+      depth_topic = align_depth_
+          ? "/camera/camera/aligned_depth_to_color/image_raw"
+          : "/camera/camera/depth/image_rect_raw";
+    }
     const std::string camera_info_topic = declare_parameter<std::string>(
         "camera_info_topic", "/camera/camera/color/camera_info");
+    const std::string depth_camera_info_topic = declare_parameter<std::string>(
+        "depth_camera_info_topic", "/camera/camera/depth/camera_info");
 #ifdef HUMANOID_VISION_HAS_TENSORRT
     constexpr bool default_use_cuda = true;
 #else
@@ -83,7 +98,13 @@ public:
     rotate_180_ = declare_parameter<bool>("rotate_180", false);
     engine_rotates_180_ = declare_parameter<bool>("engine_rotates_180", false);
     roi_zoom_enable_ = declare_parameter<bool>("roi_zoom_enable", true);
+    roi_always_run_ = declare_parameter<bool>("roi_always_run", true);
     roi_zoom_scale_ = declare_parameter<double>("roi_zoom_scale", 1.6);
+    roi_crop_width_ = declare_parameter<int>("roi_crop_width", 0);
+    roi_crop_height_ = declare_parameter<int>("roi_crop_height", 0);
+    roi_horizon_u_ratio_ = static_cast<float>(declare_parameter<double>("roi_horizon_u_ratio", 0.50));
+    roi_horizon_v_ratio_ = static_cast<float>(declare_parameter<double>("roi_horizon_v_ratio", 0.42));
+    roi_nms_iou_ = static_cast<float>(declare_parameter<double>("roi_nms_iou", 0.45));
     roi_hint_timeout_s_ = declare_parameter<double>("roi_hint_timeout_s", 1.5);
     roi_probe_stride_ = std::max(1, static_cast<int>(declare_parameter<int>("roi_probe_stride", 2)));
     const std::string roi_hint_topic = declare_parameter<std::string>(
@@ -138,6 +159,13 @@ public:
             camera_info_topic, rclcpp::SensorDataQoS().keep_last(2),
             [this](const sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
               latest_camera_info_ = message;
+            });
+
+    depth_camera_info_subscription_ =
+        create_subscription<sensor_msgs::msg::CameraInfo>(
+            depth_camera_info_topic, rclcpp::SensorDataQoS().keep_last(2),
+            [this](const sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
+              latest_depth_camera_info_ = message;
             });
 
     // The 3D point is in the camera optical frame (meters), never body coordinates.
@@ -266,13 +294,12 @@ private:
     };
     filter_target(detections);
 
-    // P0-2: 3D-prior / last-target / floor-probe ROI crop-and-zoom secondary pass.
-    // Triggers ONLY on full-frame misses, turning ~45 px far balls (0.056) into ~0.82+ detections.
-    if (roi_zoom_enable_ && detections.empty() && img_w >= 160.0F && img_h >= 120.0F) {
-      bool run_roi = false;
-      float u_inf = img_w * 0.50F;
-      float v_inf = img_h * 0.58F;
-      double zoom = roi_zoom_scale_;
+    // P0-2 / Dual-pass far-ball ROI crop-and-zoom (reusing e7589c8a 3D-prior + horizon fallback).
+    const bool should_run_roi = roi_zoom_enable_ && img_w >= 160.0F && img_h >= 120.0F &&
+        (roi_always_run_ || detections.empty());
+    if (should_run_roi) {
+      std::optional<cv::Point2f> prior_raw;
+      std::optional<cv::Point2f> last_raw;
 
       const double hint_age_s = latest_roi_hint_
           ? std::chrono::duration<double>(started - latest_roi_hint_time_).count()
@@ -282,53 +309,29 @@ private:
           : 1e9;
 
       if (hint_age_s <= roi_hint_timeout_s_) {
-        const float ux = static_cast<float>(latest_roi_hint_->point.x);
-        const float vy = static_cast<float>(latest_roi_hint_->point.y);
-        if (std::isfinite(ux) && std::isfinite(vy) &&
-            ux >= -0.25F * img_w && ux <= 1.25F * img_w &&
-            vy >= -0.25F * img_h && vy <= 1.25F * img_h) {
-          u_inf = rotate_180_ ? (img_w - ux) : ux;
-          v_inf = rotate_180_ ? (img_h - vy) : vy;
-          run_roi = true;
-        }
+        prior_raw = cv::Point2f(
+            static_cast<float>(latest_roi_hint_->point.x),
+            static_cast<float>(latest_roi_hint_->point.y));
       }
-      if (!run_roi && last_age_s <= roi_hint_timeout_s_) {
-        u_inf = rotate_180_ ? (img_w - last_ball_raw_center_.x) : last_ball_raw_center_.x;
-        v_inf = rotate_180_ ? (img_h - last_ball_raw_center_.y) : last_ball_raw_center_.y;
-        run_roi = true;
-      } else if (!run_roi && (++missed_frames_ % static_cast<size_t>(roi_probe_stride_)) == 0) {
-        // Initial far-ball acquisition probe on the lower-center floor region (~1.5x zoom).
-        u_inf = img_w * 0.525F;
-        v_inf = img_h * 0.575F;
-        zoom = 1.5;
-        run_roi = true;
+      if (last_age_s <= roi_hint_timeout_s_) {
+        last_raw = last_ball_raw_center_;
       }
 
-      if (run_roi && zoom > 1.05) {
-        int rw = std::clamp(static_cast<int>(std::lround(img_w / zoom)), 160, raw_bgr.cols);
-        int rh = std::clamp(static_cast<int>(std::lround(img_h / zoom)), 120, raw_bgr.rows);
-        rw = std::max(160, rw & ~1);
-        rh = std::max(120, rh & ~1);
-        const int rx = std::clamp(static_cast<int>(std::lround(u_inf - rw * 0.5F)), 0, raw_bgr.cols - rw);
-        const int ry = std::clamp(static_cast<int>(std::lround(v_inf - rh * 0.5F)), 0, raw_bgr.rows - rh);
-        cv::Mat crop;
-        if (gpu_rot) {
-          // Zero CPU rotate: slice exact counterpart in raw image; GPU flips the crop 180 deg.
-          const int rx_raw = raw_bgr.cols - (rx + rw);
-          const int ry_raw = raw_bgr.rows - (ry + rh);
-          crop = raw_bgr(cv::Rect(rx_raw, ry_raw, rw, rh));
-        } else {
-          crop = infer_img(cv::Rect(rx, ry, rw, rh));
-        }
+      const bool has_prior = prior_raw.has_value() || last_raw.has_value();
+      const bool probe_now = has_prior || roi_always_run_ ||
+          ((++missed_frames_ % static_cast<size_t>(roi_probe_stride_)) == 0);
+
+      if (probe_now && (roi_crop_width_ > 0 || roi_zoom_scale_ > 1.05)) {
+        const RoiPlan plan = plan_roi_window(
+            raw_bgr.cols, raw_bgr.rows, prior_raw, last_raw,
+            roi_zoom_scale_, roi_crop_width_, roi_crop_height_,
+            roi_horizon_u_ratio_, roi_horizon_v_ratio_, rotate_180_);
+        cv::Mat crop = gpu_rot ? raw_bgr(plan.raw_rect) : infer_img(plan.infer_rect);
         std::vector<Detection2D> roi_dets = detector_->detect(crop);
         filter_target(roi_dets);
-        for (auto &d : roi_dets) {
-          d.box.x += static_cast<float>(rx);
-          d.box.y += static_cast<float>(ry);
-        }
-        to_raw_coords(roi_dets);
+        map_roi_detections_to_raw(roi_dets, plan, raw_bgr.cols, raw_bgr.rows, rotate_180_);
         if (!roi_dets.empty()) {
-          detections = std::move(roi_dets);
+          detections = merge_detections_nms(detections, roi_dets, roi_nms_iou_);
           ++roi_zoom_hits_;
         }
       }
@@ -411,16 +414,44 @@ private:
     velocity.vector.y = target->velocity.y;
     velocity_publisher_->publish(velocity);
 
-    // Cached depth must already be aligned to color pixels. This convenience
-    // path does not transform coordinates or enforce timestamp synchronization.
-    // A predicted (unmeasured) box is not sampled for depth.
+    // Support both aligned depth (same frame & size as color) and native depth
+    // projected locally into the color optical frame via TF2 depth->color extrinsics.
     if (target->measured && latest_depth_ && latest_camera_info_) {
-      const auto position =
-          project_2d_to_3d(target->box, latest_depth_, latest_camera_info_);
+      std::optional<Eigen::Vector3f> position;
+      const std::string color_frame = latest_camera_info_->header.frame_id.empty()
+          ? message->header.frame_id : latest_camera_info_->header.frame_id;
+      const std::string depth_frame = latest_depth_->header.frame_id;
+      const bool aligned_stream =
+          (depth_frame.empty() || depth_frame == color_frame) &&
+          latest_depth_->width == latest_camera_info_->width &&
+          latest_depth_->height == latest_camera_info_->height;
+      if (aligned_stream) {
+        position = project_2d_to_3d(target->box, latest_depth_, latest_camera_info_);
+      } else if (latest_depth_camera_info_ && !color_frame.empty() && !depth_frame.empty()) {
+        try {
+          const auto tf = tf_buffer_.lookupTransform(
+              color_frame, depth_frame, tf2::TimePointZero, tf2::durationFromSec(0.0));
+          const Eigen::Quaternionf q(
+              static_cast<float>(tf.transform.rotation.w),
+              static_cast<float>(tf.transform.rotation.x),
+              static_cast<float>(tf.transform.rotation.y),
+              static_cast<float>(tf.transform.rotation.z));
+          const Eigen::Vector3f t(
+              static_cast<float>(tf.transform.translation.x),
+              static_cast<float>(tf.transform.translation.y),
+              static_cast<float>(tf.transform.translation.z));
+          position = project_2d_to_3d(
+              target->box, latest_depth_, latest_camera_info_,
+              latest_depth_camera_info_, q.normalized().toRotationMatrix(), t);
+        } catch (const tf2::TransformException &) {
+          // Extrinsic TF not yet available; skip 3D point until TF arrives.
+        }
+      }
 
       if (position) {
         geometry_msgs::msg::PointStamped point_message;
-        point_message.header = latest_depth_->header;
+        point_message.header.stamp = latest_depth_->header.stamp;
+        point_message.header.frame_id = color_frame;
         point_message.point.x = position->x();
         point_message.point.y = position->y();
         point_message.point.z = position->z();
@@ -513,10 +544,17 @@ private:
   rclcpp::Time last_image_time_{0, 0, RCL_ROS_TIME};
   rclcpp::TimerBase::SharedPtr image_watchdog_;
   bool show_image_ = false;
+  bool align_depth_ = false;
   bool rotate_180_ = false;
   bool engine_rotates_180_ = false;
   bool roi_zoom_enable_ = true;
+  bool roi_always_run_ = true;
   double roi_zoom_scale_ = 1.6;
+  int roi_crop_width_ = 0;
+  int roi_crop_height_ = 0;
+  float roi_horizon_u_ratio_ = 0.50F;
+  float roi_horizon_v_ratio_ = 0.42F;
+  float roi_nms_iou_ = 0.45F;
   double roi_hint_timeout_s_ = 1.5;
   int roi_probe_stride_ = 2;
   size_t roi_zoom_hits_ = 0;
@@ -527,13 +565,18 @@ private:
   geometry_msgs::msg::PointStamped::ConstSharedPtr latest_roi_hint_;
   std::chrono::steady_clock::time_point latest_roi_hint_time_{};
   std::unique_ptr<YoloDetector> detector_;
+  tf2_ros::Buffer tf_buffer_;
+  tf2_ros::TransformListener tf_listener_;
   sensor_msgs::msg::Image::ConstSharedPtr latest_depth_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr latest_camera_info_;
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr latest_depth_camera_info_;
 
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr color_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr
       camera_info_subscription_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr
+      depth_camera_info_subscription_;
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr
       position_publisher_;
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr

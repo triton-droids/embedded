@@ -224,3 +224,65 @@ def test_depth_timestamp_skew_inflates_sigma_and_falls_back_when_stale():
     assert abs(z0 - 2.0) < 1e-6 and abs(z1 - 2.0) < 1e-6
     assert s1 > s0 * 2.0
     assert src2 == 'mono' and z2 is not None and s2 >= 0.15
+
+
+def test_ekf_far_field_12m_and_14m_mono_and_transition_band_fusion():
+    ekf = BallEKF3D()
+    fx = fy = 920.0
+    cx0, cy0 = 640.0, 360.0
+    d_ball = ekf.cfg.ball_diameter_m
+
+    # Near-field (2.0 m): D435 stereo dominates.
+    bw_2 = fx * d_ball / 2.0
+    z2, s2, src2 = ekf._choose_depth(
+        depth_m=2.0, box_w_px=bw_2, box_h_px=bw_2, fx=fx, fy=fy,
+        u=cx0, v=cy0, cx0=cx0, cy0=cy0, img_w=1280.0, img_h=720.0,
+    )
+    assert src2 == 'd435' and abs(z2 - 2.0) < 1e-6
+
+    # Transition band (4.8 m): inverse-variance fusion of D435 stereo + apparent size.
+    bw_48 = fx * d_ball / 4.8
+    z48, s48, src48 = ekf._choose_depth(
+        depth_m=5.0, box_w_px=bw_48, box_h_px=bw_48, fx=fx, fy=fy,
+        u=cx0, v=cy0, cx0=cx0, cy0=cy0, img_w=1280.0, img_h=720.0,
+    )
+    assert src48 == 'fused'
+    assert 4.8 < z48 < 5.0
+    assert s48 < 0.65
+
+    # Far-field 12 m and 14 m (no D435 depth): monocular apparent size recovers true distance.
+    for z_true in (12.0, 14.0):
+        bw = fx * d_ball / z_true
+        z_est, sig, src = ekf._choose_depth(
+            depth_m=None, box_w_px=bw, box_h_px=bw, fx=fx, fy=fy,
+            u=cx0, v=cy0, cx0=cx0, cy0=cy0, img_w=1280.0, img_h=720.0,
+        )
+        assert src == 'mono'
+        assert z_est is not None and abs(z_est - z_true) < 0.05
+        assert sig >= 0.5
+
+
+def test_ekf_off_axis_stretch_correction_and_corner_clip_rejection():
+    ekf = BallEKF3D()
+    fx = fy = 920.0
+    cx0, cy0 = 640.0, 360.0
+    z_true = 10.0
+    # Sphere at horizontal off-axis angle theta=30 deg: horizontal span stretches by sec(30 deg).
+    a = math.tan(math.radians(30.0))
+    u = cx0 + fx * a
+    v = cy0
+    bw = (fx * ekf.cfg.ball_diameter_m / z_true) * math.sqrt(1.0 + a * a)
+    bh = fy * ekf.cfg.ball_diameter_m / z_true
+    z_est, _, src = ekf._choose_depth(
+        depth_m=None, box_w_px=bw, box_h_px=bh, fx=fx, fy=fy,
+        u=u, v=v, cx0=cx0, cy0=cy0, img_w=1280.0, img_h=720.0,
+    )
+    assert src == 'mono'
+    assert z_est is not None and abs(z_est - z_true) < 0.05
+
+    # Two-edge corner clip must not produce bogus monocular depth.
+    z_bad, _, src_bad = ekf._choose_depth(
+        depth_m=None, box_w_px=20.0, box_h_px=20.0, fx=fx, fy=fy,
+        u=10.0, v=10.0, cx0=cx0, cy0=cy0, img_w=1280.0, img_h=720.0,
+    )
+    assert src_bad == 'bearing_only' and z_bad is None

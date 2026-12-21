@@ -1,4 +1,5 @@
 #include "humanoid_obstacle_cpp/obstacle_avoidance.hpp"
+#include "humanoid_obstacle_cpp/depth_projection.hpp"
 #include "humanoid_obstacle_cpp/ground_plane.hpp"
 
 #include <algorithm>
@@ -402,7 +403,7 @@ std::optional<Vec3> BallDepthMasker::observe_point(double stamp_s, Vec3 point_od
 std::optional<Vec3> BallDepthMasker::observe(
   double stamp_s, const std::vector<Box> & ball_boxes, int width, int height,
   const CameraIntrinsics & intrinsics, const Transform3 & odom_from_camera,
-  const DepthImage * depth_mm)
+  const DepthImage * depth_mm, const DepthColorCalibration * depth_cal)
 {
   if (ball_boxes.empty() || width <= 0 || height <= 0 || !intrinsics.valid() ||
     !valid_transform(odom_from_camera))
@@ -422,18 +423,26 @@ std::optional<Vec3> BallDepthMasker::observe(
       (box.v - intrinsics.cy) / intrinsics.fy, 1.0};
     const double ray_norm = norm(ray);
     std::optional<Vec3> depth_point;
-    if (depth_mm && depth_mm->valid() && depth_mm->width == static_cast<std::size_t>(width) &&
-      depth_mm->height == static_cast<std::size_t>(height))
-    {
-      const int x0 = std::max(0, static_cast<int>(std::floor(box.u - 0.25 * box.width)));
-      const int x1 = std::min(width, static_cast<int>(std::ceil(box.u + 0.25 * box.width)) + 1);
-      const int y0 = std::max(0, static_cast<int>(std::floor(box.v - 0.25 * box.height)));
-      const int y1 = std::min(height, static_cast<int>(std::ceil(box.v + 0.25 * box.height)) + 1);
+    if (depth_mm && depth_mm->valid()) {
       std::vector<float> samples;
-      samples.reserve(static_cast<std::size_t>(std::max(0, x1 - x0) * std::max(0, y1 - y0)));
-      for (int y = y0; y < y1; ++y) {
-        for (int x = x0; x < x1; ++x) {
-          samples.push_back(depth_mm->at(static_cast<std::size_t>(y), static_cast<std::size_t>(x)));
+      if (depth_cal && !depth_cal->is_aligned()) {
+        samples = sample_depth_mm_in_color_roi(
+          *depth_mm,
+          box.u - 0.25 * box.width, box.v - 0.25 * box.height,
+          box.u + 0.25 * box.width, box.v + 0.25 * box.height,
+          *depth_cal, 0.25, 6.0);
+      } else if (depth_mm->width == static_cast<std::size_t>(width) &&
+        depth_mm->height == static_cast<std::size_t>(height))
+      {
+        const int x0 = std::max(0, static_cast<int>(std::floor(box.u - 0.25 * box.width)));
+        const int x1 = std::min(width, static_cast<int>(std::ceil(box.u + 0.25 * box.width)) + 1);
+        const int y0 = std::max(0, static_cast<int>(std::floor(box.v - 0.25 * box.height)));
+        const int y1 = std::min(height, static_cast<int>(std::ceil(box.v + 0.25 * box.height)) + 1);
+        samples.reserve(static_cast<std::size_t>(std::max(0, x1 - x0) * std::max(0, y1 - y0)));
+        for (int y = y0; y < y1; ++y) {
+          for (int x = x0; x < x1; ++x) {
+            samples.push_back(depth_mm->at(static_cast<std::size_t>(y), static_cast<std::size_t>(x)));
+          }
         }
       }
       if (const auto z_mm = median(std::move(samples), 249.999, 6000.001, 3)) {
@@ -480,7 +489,8 @@ std::optional<Vec3> BallDepthMasker::observe(
 
 void BallDepthMasker::mask_depth(
   double stamp_s, DepthImage & depth_mm, const CameraIntrinsics & intrinsics,
-  const Transform3 * camera_from_odom, const std::vector<Box> & direct_boxes) const
+  const Transform3 * camera_from_odom, const std::vector<Box> & direct_boxes,
+  const DepthColorCalibration * depth_cal) const
 {
   if (!depth_mm.valid()) {
     return;
@@ -496,12 +506,18 @@ void BallDepthMasker::mask_depth(
           depth_mm.millimetres.begin() + static_cast<std::ptrdiff_t>(y * width + x1), 0.0F);
       }
     };
-  for (const Box & box : direct_boxes) {
-    clear_rectangle(
-      static_cast<int>(std::floor(box.u - 0.5 * box.width)) - direct_margin_px_,
-      static_cast<int>(std::floor(box.v - 0.5 * box.height)) - direct_margin_px_,
-      static_cast<int>(std::ceil(box.u + 0.5 * box.width)) + direct_margin_px_,
-      static_cast<int>(std::ceil(box.v + 0.5 * box.height)) + direct_margin_px_);
+  if (!direct_boxes.empty()) {
+    if (depth_cal && !depth_cal->is_aligned()) {
+      mask_color_boxes_in_native_depth(depth_mm, direct_boxes, *depth_cal, direct_margin_px_);
+    } else {
+      for (const Box & box : direct_boxes) {
+        clear_rectangle(
+          static_cast<int>(std::floor(box.u - 0.5 * box.width)) - direct_margin_px_,
+          static_cast<int>(std::floor(box.v - 0.5 * box.height)) - direct_margin_px_,
+          static_cast<int>(std::ceil(box.u + 0.5 * box.width)) + direct_margin_px_,
+          static_cast<int>(std::ceil(box.v + 0.5 * box.height)) + direct_margin_px_);
+      }
+    }
   }
   if (!position_odom_ || camera_from_odom == nullptr || !intrinsics.valid() ||
     !valid_transform(*camera_from_odom))

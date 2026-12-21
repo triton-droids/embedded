@@ -61,6 +61,8 @@ endif()
 find_package(ament_index_cpp REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
 find_package(vision_msgs REQUIRED)
 find_package(realsense2 QUIET)
 
@@ -68,6 +70,7 @@ find_package(realsense2 QUIET)
 add_library(${PROJECT_NAME}_algorithm SHARED
   algorithm/src/tensorrt_inference.cpp
   algorithm/src/detection_postprocess.cpp
+  algorithm/src/roi_zoom.cpp
   algorithm/src/target_3d_estimator.cpp
   algorithm/src/target_filter.cpp
   algorithm/src/target_tracker.cpp
@@ -136,6 +139,8 @@ ament_target_dependencies(ball_detection_node
   geometry_msgs
   rclcpp
   sensor_msgs
+  tf2
+  tf2_ros
   vision_msgs
 )
 
@@ -191,6 +196,10 @@ if(BUILD_TESTING)
   add_executable(test_target_tracker algorithm/test/test_target_tracker.cpp)
   target_link_libraries(test_target_tracker ${PROJECT_NAME}_algorithm)
   add_test(NAME target_tracker COMMAND test_target_tracker)
+  add_executable(test_depth_and_roi algorithm/test/test_depth_and_roi.cpp)
+  target_link_libraries(test_depth_and_roi ${PROJECT_NAME}_algorithm)
+  ament_target_dependencies(test_depth_and_roi sensor_msgs)
+  add_test(NAME depth_and_roi COMMAND test_depth_and_roi)
 endif()
 
 ament_package()

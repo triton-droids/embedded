@@ -229,7 +229,8 @@ class _TensorRTRunner:
 
 
 class FootballDetector:
-    def __init__(self, model_path=None, confidence=0.30, device='cpu'):
+    def __init__(self, model_path=None, confidence=0.30, device='cpu',
+                 mono_size_cfg=None, ball_radius_m=None):
         cv2.setNumThreads(1)
         from .assets import assets_directory
         path=Path(model_path) if model_path else assets_directory()/'td-perception.onnx'
@@ -253,6 +254,15 @@ class FootballDetector:
         self.confidence=float(confidence)
         self.last_confidence=0.0
         self.last_partial=False
+        self.last_depth_source='stereo'
+        self.last_depth_is_center=False
+        self.last_depth_sigma_m=None
+        self._mono_cfg=mono_size_cfg
+        self._ball_radius_m=ball_radius_m
+        self._scale_calibrator=None
+        if mono_size_cfg is not None and getattr(mono_size_cfg, 'auto_calibrate_scale', False):
+            from .depth_projection import OnlineBoxScaleCalibrator
+            self._scale_calibrator=OnlineBoxScaleCalibrator(initial_scale=mono_size_cfg.box_scale)
 
     def _infer(self, tensor):
         if self.device == 'gpu':
@@ -266,36 +276,93 @@ class FootballDetector:
         tensor=np.ascontiguousarray(image.transpose(2,0,1)[None],dtype=np.float32)/255
         return self._infer(tensor)
 
-    def detect(self, rgb, depth_m, k):
-        self.last_confidence=0.0
-        self.last_partial=False
-        h,w=rgb.shape[:2]
-        if depth_m.shape!=(h,w):return None
-        scale=min(640/w,640/h)
-        nw,nh=round(w*scale),round(h*scale)
-        left,top=(640-nw)//2,(640-nh)//2
-        image=np.full((640,640,3),114,np.uint8)
-        image[top:top+nh,left:left+nw]=cv2.resize(rgb,(nw,nh))
-        prediction=self._infer_image(image)[0].T
-        scores=prediction[:,4:]
-        keep=(scores.argmax(axis=1)==0)&(scores[:,0]>=self.confidence)
-        rows=prediction[keep];conf=scores[keep,0]
-        if not len(rows):return None
-        boxes=[]
-        for cx,cy,bw,bh in rows[:,:4]:
-            boxes.append([(float(cx-bw/2)-left)/scale,(float(cy-bh/2)-top)/scale,
-                          float(bw)/scale,float(bh)/scale])
-        selected=cv2.dnn.NMSBoxes(boxes,conf.tolist(),self.confidence,.45)
-        mat=np.asarray(k).reshape(3,3)
-        if not np.isfinite(mat).all() or min(mat[0,0],mat[1,1])<=0:return None
+    def _detect_boxes(self, image_bgr_or_rgb):
+        h, w = image_bgr_or_rgb.shape[:2]
+        scale = min(640 / w, 640 / h)
+        nw, nh = round(w * scale), round(h * scale)
+        left, top = (640 - nw) // 2, (640 - nh) // 2
+        image = np.full((640, 640, 3), 114, np.uint8)
+        image[top:top + nh, left:left + nw] = cv2.resize(image_bgr_or_rgb, (nw, nh))
+        prediction = self._infer_image(image)[0].T
+        scores = prediction[:, 4:]
+        keep = (scores.argmax(axis=1) == 0) & (scores[:, 0] >= self.confidence)
+        rows = prediction[keep]
+        conf = scores[keep, 0]
+        if not len(rows):
+            return []
+        boxes = []
+        for cx, cy, bw, bh in rows[:, :4]:
+            boxes.append([
+                (float(cx - bw / 2) - left) / scale,
+                (float(cy - bh / 2) - top) / scale,
+                float(bw) / scale,
+                float(bh) / scale,
+            ])
+        selected = cv2.dnn.NMSBoxes(boxes, conf.tolist(), self.confidence, .45)
+        out = []
         for idx in np.asarray(selected).reshape(-1):
-            x,y,bw,bh=boxes[int(idx)]
-            cu,cv=x+bw/2,y+bh/2
-            point=point_from_box(cu,cv,bw,bh,depth_m,mat)
-            if point is None:continue
-            partial,_,_=box_truncation_info(cu,cv,bw,bh,w,h)
-            self.last_confidence=float(conf[idx])
-            self.last_partial=bool(partial)
+            x, y, bw, bh = boxes[int(idx)]
+            out.append((float(conf[int(idx)]), x + bw / 2.0, y + bh / 2.0, bw, bh))
+        return out
+
+    def detect(self, rgb, depth_m, k, depth_cal=None, roi_hint_uv=None,
+               roi_zoom_enable=False, roi_zoom_scale=2.0, mono_size_cfg=None):
+        self.last_confidence = 0.0
+        self.last_partial = False
+        self.last_depth_source = 'stereo'
+        self.last_depth_is_center = False
+        self.last_depth_sigma_m = None
+        h, w = rgb.shape[:2]
+        active_mono = mono_size_cfg if mono_size_cfg is not None else self._mono_cfg
+        if depth_cal is None and depth_m.shape != (h, w) and not (active_mono is not None and active_mono.enabled):
+            return None
+        from .roi_zoom import DetectionBox, compute_roi_window, crop_box_to_image, merge_detections_nms
+        global_boxes = [
+            DetectionBox(class_id='0', score=sc, u=cu, v=cv, bw=bw, bh=bh)
+            for sc, cu, cv, bw, bh in self._detect_boxes(rgb)
+        ]
+        roi_boxes = []
+        if roi_zoom_enable and w >= 160 and h >= 120:
+            roi = compute_roi_window(w, h, prior_uv=roi_hint_uv, zoom_scale=roi_zoom_scale)
+            crop = rgb[roi.y:roi.y + roi.height, roi.x:roi.x + roi.width]
+            for sc, uc, vc, bwc, bhc in self._detect_boxes(crop):
+                u_f, v_f, bw_f, bh_f = crop_box_to_image(uc, vc, bwc, bhc, roi, w, h)
+                roi_boxes.append(DetectionBox(class_id='0', score=sc, u=u_f, v=v_f, bw=bw_f, bh=bh_f))
+        merged = merge_detections_nms(global_boxes, roi_boxes, iou_threshold=0.45) if roi_boxes else global_boxes
+        if not merged:
+            return None
+        mat = np.asarray(k).reshape(3, 3)
+        if not np.isfinite(mat).all() or min(mat[0, 0], mat[1, 1]) <= 0:
+            return None
+        for det in merged:
+            if active_mono is not None and active_mono.enabled:
+                from .depth_projection import point_from_color_box_fused
+                fused_out = point_from_color_box_fused(
+                    det.u, det.v, det.bw, det.bh, depth_m, mat, w, h,
+                    depth_cal=depth_cal,
+                    mono_cfg=active_mono,
+                    calibrator=self._scale_calibrator,
+                    ball_radius_m=self._ball_radius_m,
+                )
+                if fused_out is None:
+                    continue
+                point, fusion = fused_out
+                partial, _, _ = box_truncation_info(det.u, det.v, det.bw, det.bh, w, h)
+                self.last_confidence = float(det.score)
+                self.last_partial = bool(partial)
+                self.last_depth_source = fusion.source
+                self.last_depth_is_center = bool(fusion.is_center)
+                self.last_depth_sigma_m = float(fusion.sigma_m)
+                return point
+            point = point_from_box(det.u, det.v, det.bw, det.bh, depth_m, mat, depth_cal=depth_cal)
+            if point is None:
+                continue
+            partial, _, _ = box_truncation_info(det.u, det.v, det.bw, det.bh, w, h)
+            self.last_confidence = float(det.score)
+            self.last_partial = bool(partial)
+            self.last_depth_source = 'stereo'
+            self.last_depth_is_center = False
+            self.last_depth_sigma_m = None
             return point
         return None
 
@@ -332,13 +399,39 @@ def box_truncation_info(u, v, bw, bh, width, height, margin_px=4.0, aspect_tol=0
     return is_partial, float(u_ray), float(v_ray)
 
 
-def point_from_box(u, v, bw, bh, depth_m, k):
-    """(u, v, x, y, z) in camera optical axes from a box center and the aligned depth.
+def point_from_box(u, v, bw, bh, depth_m, k, depth_cal=None, mono_size_cfg=None,
+                   image_size=None, calibrator=None, ball_radius_m=None):
+    """(u, v, x, y, z) in camera optical axes from a box center and depth image.
 
-    Uses the median of valid depth (0.1-10 m) in a window of 20 % of the smaller
-    box side around the center; None if the center is outside the image, fewer
-    than five depth samples are valid, or the intrinsics are invalid.
+    When ``mono_size_cfg`` (a ``MonocularDepthConfig`` with ``enabled=True``) is
+    provided, fuses stereo depth with known-diameter apparent pixel size beyond
+    ``stereo_fuse_min_m`` and falls back to monocular size on stereo dropouts or
+    beyond ``stereo_max_m``.
+
+    When ``depth_cal`` (a ``DepthColorCalibration``) is provided and unaligned,
+    projects native depth pixels locally into the color box ROI instead of
+    assuming pixel-aligned depth. Otherwise uses the median of valid depth
+    (0.1-10 m) in a window of 20 % of the smaller box side around the center.
     """
+    if mono_size_cfg is not None and mono_size_cfg.enabled:
+        from .depth_projection import point_from_color_box_fused
+        if image_size is not None:
+            w, h = int(image_size[0]), int(image_size[1])
+        elif depth_cal is not None:
+            w, h = int(depth_cal.color_width), int(depth_cal.color_height)
+        else:
+            h, w = depth_m.shape[:2]
+        fused_out = point_from_color_box_fused(
+            u, v, bw, bh, depth_m, k, w, h,
+            depth_cal=depth_cal,
+            mono_cfg=mono_size_cfg,
+            calibrator=calibrator,
+            ball_radius_m=ball_radius_m,
+        )
+        return None if fused_out is None else fused_out[0]
+    if depth_cal is not None and not depth_cal.is_aligned:
+        from .depth_projection import point_from_color_box_native_depth
+        return point_from_color_box_native_depth(u, v, bw, bh, depth_m, depth_cal)
     h, w = depth_m.shape
     if not (0 <= u < w and 0 <= v < h):
         return None

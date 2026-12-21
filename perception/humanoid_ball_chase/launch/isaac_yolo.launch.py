@@ -22,13 +22,22 @@ import re
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument,
+    ExecuteProcess,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
 
 ASSETS = '/workspaces/humanoid/perception/humanoid_ball_chase/assets'
+_CONTAINER_ROI_SCRIPT = '/workspaces/humanoid/perception/humanoid_ball_chase/humanoid_ball_chase/isaac_roi_node.py'
+_REPO_ROI_SCRIPT = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.realpath(__file__)), '..',
+                 'humanoid_ball_chase', 'isaac_roi_node.py'))
 _CONTAINER_LOCALIZATION_CONFIG = '/workspaces/humanoid/perception/humanoid_localization/config'
 _REPO_LOCALIZATION_CONFIG = os.path.normpath(
     os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', '..',
@@ -96,22 +105,53 @@ def _resolve_dimensions(width_arg: str, height_arg: str,
     return w_str, h_str
 
 
+def _resolve_roi_script() -> str:
+    if os.path.exists(_CONTAINER_ROI_SCRIPT):
+        return _CONTAINER_ROI_SCRIPT
+    return _REPO_ROI_SCRIPT
+
+
+def _compute_horizon_roi(img_w: int, img_h: int, crop_w: int, crop_h: int,
+                         u_ratio: float, v_ratio: float) -> tuple[int, int, int, int]:
+    rw = max(min(160, img_w), min(img_w, int(crop_w)))
+    rh = max(min(120, img_h), min(img_h, int(crop_h)))
+    if rw > 2:
+        rw &= ~1
+    if rh > 2:
+        rh &= ~1
+    rx = max(0, min(img_w - rw, int(round(u_ratio * img_w - 0.5 * rw))))
+    ry = max(0, min(img_h - rh, int(round(v_ratio * img_h - 0.5 * rh))))
+    return rx, ry, rw, rh
+
+
 def _build_actions(context):
     """Construct the composable container and DnnImageEncoder actions."""
     def val(name: str) -> str:
         return LaunchConfiguration(name).perform(context)
 
     enable_realsense = _parse_bool(val('enable_realsense'), 'enable_realsense')
+    align_depth = _parse_bool(val('align_depth'), 'align_depth')
     with_cuvslam = _parse_bool(val('with_cuvslam'), 'with_cuvslam')
     with_stvl = _parse_bool(val('with_stvl'), 'with_stvl')
     imu_fusion = _parse_bool(val('imu_fusion'), 'imu_fusion')
+    enable_roi_yolo = _parse_bool(val('enable_roi_yolo'), 'enable_roi_yolo')
+    roi_mode = val('roi_mode').strip().lower()
+    if roi_mode not in ('nitros', 'dynamic'):
+        raise ValueError(f'roi_mode must be nitros or dynamic, got {roi_mode!r}')
+
     color_profile = val('realsense_color_profile')
     depth_profile = val('realsense_depth_profile')
     infra_profile = val('realsense_infra_profile')
-    _parse_profile(depth_profile, 'realsense_depth_profile')
-    _parse_profile(infra_profile, 'realsense_infra_profile')
+    depth_dims = _parse_profile(depth_profile, 'realsense_depth_profile')
+    infra_dims = _parse_profile(infra_profile, 'realsense_infra_profile')
+    if depth_dims != infra_dims:
+        raise ValueError(
+            f'realsense_depth_profile ({depth_profile}) and '
+            f'realsense_infra_profile ({infra_profile}) must match on D435'
+        )
     input_w, input_h = _resolve_dimensions(
         val('input_image_width'), val('input_image_height'), color_profile)
+    input_w_int, input_h_int = int(input_w), int(input_h)
     emitter_enabled = int(val('realsense_emitter_enabled'))
     if emitter_enabled not in (0, 1, 2):
         raise ValueError(f'realsense_emitter_enabled must be 0, 1, or 2, got {emitter_enabled}')
@@ -126,7 +166,7 @@ def _build_actions(context):
             parameters=[{
                 'enable_color': True,
                 'enable_depth': True,
-                'align_depth.enable': True,
+                'align_depth.enable': align_depth,
                 'enable_infra1': with_cuvslam,
                 'enable_infra2': with_cuvslam,
                 'enable_gyro': False,
@@ -142,6 +182,9 @@ def _build_actions(context):
             }],
         ))
 
+    global_detections_topic = (
+        '/isaac_yolo/global/detections' if enable_roi_yolo else '/isaac_yolo/detections'
+    )
     composable_nodes.extend([
         ComposableNode(
             name='tensor_rt',
@@ -171,9 +214,72 @@ def _build_actions(context):
                 'nms_threshold': float(val('nms_threshold')),
             }],
             remappings=[('tensor_sub', '/isaac_yolo/tensor'),
-                        ('detections_output', '/isaac_yolo/detections')],
+                        ('detections_output', global_detections_topic)],
         ),
     ])
+
+    roi_rx = roi_ry = roi_rw = roi_rh = 0
+    if enable_roi_yolo:
+        roi_rx, roi_ry, roi_rw, roi_rh = _compute_horizon_roi(
+            input_w_int,
+            input_h_int,
+            int(val('roi_crop_width')),
+            int(val('roi_crop_height')),
+            float(val('roi_horizon_u_ratio')),
+            float(val('roi_horizon_v_ratio')),
+        )
+        if roi_mode == 'nitros':
+            composable_nodes.append(ComposableNode(
+                name='roi_crop_node',
+                package='isaac_ros_image_proc',
+                plugin='nvidia::isaac_ros::image_proc::CropNode',
+                parameters=[{
+                    'input_width': input_w_int,
+                    'input_height': input_h_int,
+                    'crop_width': roi_rw,
+                    'crop_height': roi_rh,
+                    'crop_mode': 'BBOX',
+                    'roi_top_left_x': roi_rx,
+                    'roi_top_left_y': roi_ry,
+                }],
+                remappings=[
+                    ('image', val('image_topic')),
+                    ('camera_info', val('camera_info_topic')),
+                    ('crop/image', '/isaac_yolo/roi/image_raw'),
+                    ('crop/camera_info', '/isaac_yolo/roi/camera_info'),
+                ],
+            ))
+        composable_nodes.extend([
+            ComposableNode(
+                name='tensor_rt_roi',
+                package='isaac_ros_tensor_rt',
+                plugin='nvidia::isaac_ros::dnn_inference::TensorRTNode',
+                parameters=[{
+                    'engine_file_path': val('engine_file_path'),
+                    'model_file_path': val('model_file_path'),
+                    'input_tensor_names': ['input_tensor'],
+                    'input_binding_names': ['images'],
+                    'output_tensor_names': ['output_tensor'],
+                    'output_binding_names': ['output0'],
+                    'force_engine_update': False,
+                }],
+                remappings=[('tensor_pub', '/isaac_yolo/roi/input_tensor'),
+                            ('tensor_sub', '/isaac_yolo/roi/tensor')],
+            ),
+            ComposableNode(
+                name='yolov8_decoder_roi',
+                package='isaac_ros_yolov8',
+                plugin='nvidia::isaac_ros::yolov8::YoloV8DecoderNode',
+                parameters=[{
+                    'tensor_name': 'output_tensor',
+                    'num_classes': int(val('num_classes')),
+                    'confidence_threshold': float(val('confidence_threshold')),
+                    'nms_threshold': float(val('nms_threshold')),
+                }],
+                remappings=[('tensor_sub', '/isaac_yolo/roi/tensor'),
+                            ('detections_output', '/isaac_yolo/roi/detections')],
+            ),
+        ])
 
     if with_cuvslam:
         cuvslam_params = _resolve_cuvslam_params(val('cuvslam_params'))
@@ -228,6 +334,58 @@ def _build_actions(context):
         }.items(),
     )
     actions = [container, encoder]
+    if enable_roi_yolo:
+        roi_encoder = IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory('isaac_ros_dnn_image_encoder'),
+                'launch', 'dnn_image_encoder.launch.py')),
+            launch_arguments={
+                'input_image_width': str(roi_rw),
+                'input_image_height': str(roi_rh),
+                'network_image_width': '640',
+                'network_image_height': '640',
+                'image_mean': '[0.0, 0.0, 0.0]',
+                'image_stddev': '[1.0, 1.0, 1.0]',
+                'enable_padding': 'True',
+                'attach_to_shared_component_container': 'True',
+                'component_container_name': 'isaac_yolo_container',
+                'dnn_image_encoder_namespace': 'isaac_yolo_roi_encoder',
+                'image_input_topic': '/isaac_yolo/roi/image_raw',
+                'camera_info_input_topic': '/isaac_yolo/roi/camera_info',
+                'tensor_output_topic': '/isaac_yolo/roi/input_tensor',
+                'tensor_name': 'input_tensor',
+            }.items(),
+        )
+        actions.append(roi_encoder)
+        roi_script = _resolve_roi_script()
+        if roi_mode == 'dynamic':
+            actions.append(ExecuteProcess(
+                cmd=[
+                    'python3', roi_script, '--role', 'crop', '--ros-args',
+                    '-p', f"image_topic:={val('image_topic')}",
+                    '-p', f"camera_info_topic:={val('camera_info_topic')}",
+                    '-p', f"roi_hint_topic:={val('roi_hint_topic')}",
+                    '-p', f'crop_width:={roi_rw}',
+                    '-p', f'crop_height:={roi_rh}',
+                    '-p', f"horizon_u_ratio:={val('roi_horizon_u_ratio')}",
+                    '-p', f"horizon_v_ratio:={val('roi_horizon_v_ratio')}",
+                ],
+                output='screen',
+            ))
+        actions.append(ExecuteProcess(
+            cmd=[
+                'python3', roi_script, '--role', 'merger', '--ros-args',
+                '-p', f'image_width:={input_w_int}',
+                '-p', f'image_height:={input_h_int}',
+                '-p', f'roi_x:={roi_rx}',
+                '-p', f'roi_y:={roi_ry}',
+                '-p', f'roi_width:={roi_rw}',
+                '-p', f'roi_height:={roi_rh}',
+                '-p', f"camera_info_topic:={val('camera_info_topic')}",
+                '-p', f"nms_iou:={val('roi_nms_iou')}",
+            ],
+            output='screen',
+        ))
     if with_stvl:
         stvl_yaml = _resolve_stvl_params(val('stvl_params'))
         actions.extend([
@@ -278,9 +436,24 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'enable_realsense', default_value='false',
             description='Run physical RealSense D435 driver in this container (NITROS zero-copy)'),
-        DeclareLaunchArgument('realsense_color_profile', default_value='640x480x15'),
-        DeclareLaunchArgument('realsense_depth_profile', default_value='640x480x15'),
-        DeclareLaunchArgument('realsense_infra_profile', default_value='640x480x15'),
+        DeclareLaunchArgument(
+            'align_depth', default_value='false',
+            description='Enable realsense2_camera align_depth_to_color (legacy fallback; false uses native depth + extrinsic projection)'),
+        DeclareLaunchArgument('realsense_color_profile', default_value='1280x720x30'),
+        DeclareLaunchArgument('realsense_depth_profile', default_value='640x480x30'),
+        DeclareLaunchArgument('realsense_infra_profile', default_value='640x480x30'),
+        DeclareLaunchArgument(
+            'enable_roi_yolo', default_value='false',
+            description='Run a second high-res ROI crop YOLO pass and merge/NMS onto /isaac_yolo/detections'),
+        DeclareLaunchArgument(
+            'roi_mode', default_value='nitros',
+            description='ROI cropper backend when enable_roi_yolo:=true: nitros (zero-copy GPU CropNode) or dynamic (/vision/ball_roi_hint + horizon)'),
+        DeclareLaunchArgument('roi_crop_width', default_value='640'),
+        DeclareLaunchArgument('roi_crop_height', default_value='360'),
+        DeclareLaunchArgument('roi_horizon_u_ratio', default_value='0.50'),
+        DeclareLaunchArgument('roi_horizon_v_ratio', default_value='0.42'),
+        DeclareLaunchArgument('roi_hint_topic', default_value='/vision/ball_roi_hint'),
+        DeclareLaunchArgument('roi_nms_iou', default_value='0.45'),
         DeclareLaunchArgument(
             'realsense_emitter_enabled', default_value='0',
             description='D435 IR projector: 0=off (RoboCup / passive stereo), 1=on, 2=auto'),

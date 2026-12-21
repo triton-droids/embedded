@@ -25,9 +25,10 @@ PICO_PORT="${PICO_PORT:-/dev/ttyACM0}"
 CAMERA_UPSIDE_DOWN="${CAMERA_UPSIDE_DOWN:-true}"
 CAMERA_YAW="${CAMERA_YAW:--1.570796}"
 HEAD_IMU_YAW="${HEAD_IMU_YAW:-1.570796}"
-COLOR_PROFILE="${COLOR_PROFILE:-640,480,60}"
+COLOR_PROFILE="${COLOR_PROFILE:-1280,720,30}"
 INFRA_PROFILE="${INFRA_PROFILE:-640,480,30}"
 ENABLE_DEPTH="${ENABLE_DEPTH:-true}"
+ALIGN_DEPTH="${ALIGN_DEPTH:-false}"
 IMU_FUSION="${IMU_FUSION:-true}"
 ATTITUDE_SOURCE="${ATTITUDE_SOURCE:-vo}"
 ENABLE_WEB_UI="${ENABLE_WEB_UI:-true}"
@@ -74,7 +75,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "[run_head_vio_ball] Starting D435 + pico_head_bridge + vio_localizer (ROS_DOMAIN_ID=$ROS_DOMAIN_ID, attitude_source=$ATTITUDE_SOURCE)"
-ros2 launch humanoid_localization vio_d435.launch.py   head_source:=pico pico_port:="$PICO_PORT"   attitude_source:="$ATTITUDE_SOURCE"   camera_upside_down:="$CAMERA_UPSIDE_DOWN"   camera_yaw:="$CAMERA_YAW" head_imu_yaw:="$HEAD_IMU_YAW"   enable_color:=true enable_depth:="$ENABLE_DEPTH"   color_profile:="$COLOR_PROFILE" infra_profile:="$INFRA_PROFILE"   enable_web_ui:="$ENABLE_WEB_UI" web_host:="$WEB_HOST" web_port:="$WEB_PORT"   > "$LOG_DIR/vio_live_host.log" 2>&1 &
+ros2 launch humanoid_localization vio_d435.launch.py   head_source:=pico pico_port:="$PICO_PORT"   attitude_source:="$ATTITUDE_SOURCE"   camera_upside_down:="$CAMERA_UPSIDE_DOWN"   camera_yaw:="$CAMERA_YAW" head_imu_yaw:="$HEAD_IMU_YAW"   enable_color:=true enable_depth:="$ENABLE_DEPTH" align_depth:="$ALIGN_DEPTH"   color_profile:="$COLOR_PROFILE" infra_profile:="$INFRA_PROFILE"   enable_web_ui:="$ENABLE_WEB_UI" web_host:="$WEB_HOST" web_port:="$WEB_PORT"   > "$LOG_DIR/vio_live_host.log" 2>&1 &
 P1=$!
 
 sleep 4
@@ -93,6 +94,7 @@ if [[ "$ENABLE_YOLO" == "true" ]]; then
     -p rotate_180:="$CAMERA_UPSIDE_DOWN" \
     -p engine_rotates_180:="$ENGINE_ROTATES_180" \
     -p roi_zoom_enable:="$ROI_ZOOM_ENABLE" \
+    -p align_depth:="$ALIGN_DEPTH" \
     -p tracker.max_coast_s:="$MAX_COAST_S" \
     -p show_image:=false \
     > "$LOG_DIR/vio_live_ball.log" 2>&1 &

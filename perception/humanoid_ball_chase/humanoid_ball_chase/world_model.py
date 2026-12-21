@@ -66,6 +66,7 @@ def measurement(
     sigma_per_rad_s: float = 0.0,
     partial: bool = False,
     partial_sigma_scale: float = 1.0,
+    radial_sigma_override_m: Optional[float] = None,
 ) -> Measurement:
     """Floor-plane measurement with range, ego-motion, and partial-view uncertainty.
 
@@ -79,6 +80,8 @@ def measurement(
     motion_sigma = max(float(sigma_per_rad_s), 0.0) * omega
     sigma_t = max(float(sigma0) + float(sigma_per_m) * d + motion_sigma, 1e-4)
     sigma_r = max(sigma_t + max(float(sigma_per_m2), 0.0) * d * d, sigma_t)
+    if radial_sigma_override_m is not None and math.isfinite(radial_sigma_override_m):
+        sigma_r = max(sigma_r, float(radial_sigma_override_m))
     if partial and partial_sigma_scale > 1.0:
         scale = float(partial_sigma_scale)
         sigma_t *= scale

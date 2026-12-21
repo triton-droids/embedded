@@ -69,6 +69,7 @@
         "head_pitch_max_accel_rad_s2": 1.5,
         "vision_detector": "isaac",
         "vision_target_class": 0,
+        "align_depth": false,
         "world_model": true,
         "use_bt": true,
         "bt_web": false,
@@ -106,6 +107,9 @@
       "launch_file": "head_tracking.launch.py",
       "args": {
         "start_camera": false,
+        "align_depth": false,
+        "color_profile": "1280,720,30",
+        "depth_profile": "640,480,30",
         "start_agent": false,
         "start_detector": false,
         "start_tracker": true,

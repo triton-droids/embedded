@@ -20,6 +20,12 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from .depth_projection import (
+    DepthColorCalibration,
+    parse_extrinsics_msg,
+    sample_depth_values_in_color_roi,
+    try_import_extrinsics_msg,
+)
 from .isaac_detections import network_to_image, stamp_ns
 from .obstacle_avoidance import (
     AvoidArbiter,
@@ -61,8 +67,11 @@ class BallChaseAvoidance(Node):
             'auto_floating_base_yaw': True,
             'base_yaw_offset_rad': 0.0,
             'detections_topic': '/isaac_yolo/detections',
-            'depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
+            'align_depth': False,
+            'depth_topic': '',
             'camera_info_topic': '/camera/camera/color/camera_info',
+            'depth_camera_info_topic': '/camera/camera/depth/camera_info',
+            'extrinsics_topic': '/camera/camera/extrinsics/depth_to_color',
             'local_costmap_topic': '/local_costmap/costmap',
             'robot_class_id': 2,
             'map_resolution': 0.10,
@@ -86,6 +95,11 @@ class BallChaseAvoidance(Node):
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         self.p = {name: self.get_parameter(name).value for name in defaults}
+        if not str(self.p['depth_topic']).strip():
+            self.p['depth_topic'] = (
+                '/camera/camera/aligned_depth_to_color/image_raw'
+                if bool(self.p['align_depth']) else '/camera/camera/depth/image_rect_raw'
+            )
         self.mode = str(self.p['mode']).lower()
         if self.mode not in ('a', 'b', 'stvl'):
             raise ValueError("mode must be A, B or stvl")
@@ -113,6 +127,8 @@ class BallChaseAvoidance(Node):
         self._ball = None
         self._ball_receipt = -math.inf
         self._camera_info = None
+        self._depth_camera_info = None
+        self._extrinsics_cd = None
         self._depth = {}
         self._last_cam_odom = None
         self._external = None
@@ -141,6 +157,13 @@ class BallChaseAvoidance(Node):
             self.create_subscription(
                 CameraInfo, str(self.p['camera_info_topic']), self._on_camera_info,
                 qos_profile_sensor_data)
+            self.create_subscription(
+                CameraInfo, str(self.p['depth_camera_info_topic']), self._on_depth_camera_info,
+                qos_profile_sensor_data)
+            extrinsics_cls = try_import_extrinsics_msg() if str(self.p['extrinsics_topic']).strip() else None
+            if extrinsics_cls is not None:
+                self.create_subscription(
+                    extrinsics_cls, str(self.p['extrinsics_topic']), self._on_extrinsics, 2)
         self.create_timer(1.0 / float(self.p['control_rate_hz']), self._tick)
 
     def _clock_s(self):
@@ -239,6 +262,17 @@ class BallChaseAvoidance(Node):
             if np.isfinite(k).all() and k[0, 0] > 0.0 and k[1, 1] > 0.0:
                 self._camera_info = msg
 
+    def _on_depth_camera_info(self, msg):
+        if msg.width > 0 and msg.height > 0 and len(msg.k) == 9:
+            k = np.asarray(msg.k, dtype=float).reshape(3, 3)
+            if np.isfinite(k).all() and k[0, 0] > 0.0 and k[1, 1] > 0.0:
+                self._depth_camera_info = msg
+
+    def _on_extrinsics(self, msg):
+        parsed = parse_extrinsics_msg(msg)
+        if parsed is not None:
+            self._extrinsics_cd = parsed
+
     def _on_depth(self, msg):
         try:
             if msg.encoding == '16UC1':
@@ -250,7 +284,7 @@ class BallChaseAvoidance(Node):
                 return
         except (ValueError, TypeError):
             return
-        self._depth[stamp_ns(msg.header.stamp)] = depth
+        self._depth[stamp_ns(msg.header.stamp)] = (depth, msg.header.frame_id, msg.header.stamp)
         while len(self._depth) > 20:
             self._depth.pop(next(iter(self._depth)))
 
@@ -259,6 +293,28 @@ class BallChaseAvoidance(Node):
             return None
         key = min(self._depth, key=lambda candidate: abs(candidate - target_ns))
         return self._depth[key] if abs(key - target_ns) <= tolerance_ns else None
+
+    def _depth_color_cal(self, color_info: CameraInfo, color_frame: str,
+                         depth_shape: tuple[int, int], depth_frame: str, stamp):
+        kc = np.asarray(color_info.k, dtype=np.float64).reshape(3, 3)
+        if (not depth_frame or depth_frame == color_frame) and depth_shape == (int(color_info.height), int(color_info.width)):
+            return DepthColorCalibration.aligned(kc, int(color_info.width), int(color_info.height))
+        d_info = self._depth_camera_info
+        if d_info is None or depth_shape != (int(d_info.height), int(d_info.width)):
+            return None
+        kd = np.asarray(d_info.k, dtype=np.float64).reshape(3, 3)
+        try:
+            t_cd = self._transform(color_frame, depth_frame, stamp)
+            r_cd, t_vec = t_cd[:3, :3], t_cd[:3, 3]
+        except (TransformException, ValueError):
+            if self._extrinsics_cd is None:
+                return None
+            r_cd, t_vec = self._extrinsics_cd
+        return DepthColorCalibration(
+            k_color=kc, color_width=int(color_info.width), color_height=int(color_info.height),
+            k_depth=kd, depth_width=int(d_info.width), depth_height=int(d_info.height),
+            r_color_from_depth=r_cd, t_color_from_depth=t_vec,
+        )
 
     def _on_detections(self, msg):
         info = self._camera_info
@@ -275,7 +331,11 @@ class BallChaseAvoidance(Node):
         self._last_cam_odom = cam_from_odom
         k = np.asarray(info.k, dtype=float).reshape(3, 3)
         width, height = int(info.width), int(info.height)
-        depth = self._nearest_depth(stamp_ns(msg.header.stamp))
+        depth_entry = self._nearest_depth(stamp_ns(msg.header.stamp))
+        depth_arr = depth_cal = None
+        if depth_entry is not None:
+            depth_arr, depth_frame, depth_stamp = depth_entry
+            depth_cal = self._depth_color_cal(info, frame, depth_arr.shape[:2], depth_frame, depth_stamp)
         observations = []
         for detection in msg.detections:
             if not detection.results:
@@ -291,8 +351,21 @@ class BallChaseAvoidance(Node):
             u, v, bw, bh = network_to_image(
                 box.center.position.x, box.center.position.y,
                 box.size_x, box.size_y, width, height)
+            depth_arg = None
+            if depth_arr is not None and depth_cal is not None:
+                if depth_cal.is_aligned:
+                    depth_arg = depth_arr
+                else:
+                    vals_m = sample_depth_values_in_color_roi(
+                        depth_arr.astype(np.float64) * 1e-3,
+                        u - 0.5 * bw, v - 0.5 * bh,
+                        u + 0.5 * bw, v + 0.5 * bh,
+                        depth_cal, z_min=0.10, z_max=10.0,
+                    )
+                    if vals_m.size:
+                        depth_arg = vals_m * 1000.0
             projected = self.tracker.project_robot_detection(
-                u, v, bw, bh, width, height, k, odom_from_cam, depth)
+                u, v, bw, bh, width, height, k, odom_from_cam, depth_arg)
             if projected is not None:
                 observations.append(projected)
         # Track expiry uses the same receipt clock as command watchdogs.  Image

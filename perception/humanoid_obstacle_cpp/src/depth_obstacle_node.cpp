@@ -26,6 +26,7 @@
 #include "tf2_ros/transform_listener.h"
 #include "vision_msgs/msg/detection2_d_array.hpp"
 
+#include "humanoid_obstacle_cpp/depth_projection.hpp"
 #include "humanoid_obstacle_cpp/ground_plane.hpp"
 #include "humanoid_obstacle_cpp/obstacle_avoidance.hpp"
 
@@ -170,10 +171,17 @@ public:
   {
     odom_frame_ = declare_parameter<std::string>("odom_frame", "odom");
     base_frame_ = declare_parameter<std::string>("base_frame", "base_footprint");
-    depth_topic_ = declare_parameter<std::string>(
-      "depth_topic", "/camera/camera/aligned_depth_to_color/image_raw");
+    align_depth_ = declare_parameter<bool>("align_depth", false);
+    depth_topic_ = declare_parameter<std::string>("depth_topic", "");
+    if (depth_topic_.empty()) {
+      depth_topic_ = align_depth_ ?
+        "/camera/camera/aligned_depth_to_color/image_raw" :
+        "/camera/camera/depth/image_rect_raw";
+    }
     camera_info_topic_ = declare_parameter<std::string>(
       "camera_info_topic", "/camera/camera/color/camera_info");
+    depth_camera_info_topic_ = declare_parameter<std::string>(
+      "depth_camera_info_topic", "/camera/camera/depth/camera_info");
     detections_topic_ = declare_parameter<std::string>(
       "detections_topic", "/isaac_yolo/detections");
     ball_3d_topic_ = declare_parameter<std::string>(
@@ -254,6 +262,11 @@ public:
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
         on_camera_info(std::move(message));
       });
+    depth_camera_info_subscription_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+      depth_camera_info_topic_, sensor_qos,
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
+        on_depth_camera_info(std::move(message));
+      });
     if (ball_mask_) {
       detections_subscription_ = create_subscription<vision_msgs::msg::Detection2DArray>(
         detections_topic_, sensor_qos,
@@ -299,6 +312,59 @@ private:
   {
     if (message->width > 0 && message->height > 0 && intrinsics_from_message(*message).valid()) {
       camera_info_ = std::move(message);
+    }
+  }
+
+  void on_depth_camera_info(sensor_msgs::msg::CameraInfo::ConstSharedPtr message)
+  {
+    if (message->width > 0 && message->height > 0 && intrinsics_from_message(*message).valid()) {
+      depth_camera_info_ = std::move(message);
+    }
+  }
+
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr resolve_depth_info(
+    const std::string & depth_frame, std::uint32_t width, std::uint32_t height) const
+  {
+    for (const auto & cand : {depth_camera_info_, camera_info_}) {
+      if (!cand) {
+        continue;
+      }
+      if (cand->width == width && cand->height == height &&
+        (depth_frame.empty() || cand->header.frame_id.empty() ||
+        cand->header.frame_id == depth_frame))
+      {
+        return cand;
+      }
+    }
+    return {};
+  }
+
+  std::optional<DepthColorCalibration> build_depth_cal(
+    const sensor_msgs::msg::CameraInfo & color_info,
+    const sensor_msgs::msg::CameraInfo & depth_info,
+    const std::string & color_frame,
+    const std::string & depth_frame,
+    const builtin_interfaces::msg::Time & stamp)
+  {
+    const CameraIntrinsics kc = intrinsics_from_message(color_info);
+    if (depth_frame.empty() || depth_frame == color_frame) {
+      return DepthColorCalibration::aligned(
+        kc, static_cast<int>(color_info.width), static_cast<int>(color_info.height));
+    }
+    try {
+      DepthColorCalibration cal;
+      cal.color_intrinsics = kc;
+      cal.color_width = static_cast<int>(color_info.width);
+      cal.color_height = static_cast<int>(color_info.height);
+      cal.depth_intrinsics = intrinsics_from_message(depth_info);
+      cal.depth_width = static_cast<int>(depth_info.width);
+      cal.depth_height = static_cast<int>(depth_info.height);
+      cal.color_from_depth = lookup_transform(color_frame, depth_frame, stamp);
+      return cal;
+    } catch (const tf2::TransformException &) {
+      return std::nullopt;
+    } catch (const std::invalid_argument &) {
+      return std::nullopt;
     }
   }
 
@@ -422,10 +488,24 @@ private:
         const Transform3 odom_from_camera = lookup_transform(
           odom_frame_, frame, message->header.stamp);
         auto depth_message = nearest_depth(key);
-        std::optional<DepthImage> depth = depth_message ? decode_depth(*depth_message) : std::nullopt;
+        std::optional<DepthImage> depth;
+        std::optional<DepthColorCalibration> depth_cal;
+        if (depth_message) {
+          const auto d_info = resolve_depth_info(
+            depth_message->header.frame_id, depth_message->width, depth_message->height);
+          if (d_info) {
+            const std::string d_frame = depth_message->header.frame_id.empty() ?
+              d_info->header.frame_id : depth_message->header.frame_id;
+            depth_cal = build_depth_cal(*info, *d_info, frame, d_frame, depth_message->header.stamp);
+            if (depth_cal) {
+              depth = decode_depth(*depth_message);
+            }
+          }
+        }
         masker_->observe(
           key * 1.0e-9, boxes, static_cast<int>(info->width), static_cast<int>(info->height),
-          intrinsics_from_message(*info), odom_from_camera, depth ? &*depth : nullptr);
+          intrinsics_from_message(*info), odom_from_camera,
+          depth ? &*depth : nullptr, depth_cal ? &*depth_cal : nullptr);
       } catch (const tf2::TransformException & exception) {
         (void)exception;
       } catch (const std::invalid_argument & exception) {
@@ -507,10 +587,11 @@ private:
 
   void process_depth(sensor_msgs::msg::Image::ConstSharedPtr message)
   {
-    const auto info = camera_info_;
-    const std::string frame = message->header.frame_id.empty() && info ?
-      info->header.frame_id : message->header.frame_id;
-    if (!info || frame.empty() || message->width != info->width || message->height != info->height) {
+    const auto d_info = resolve_depth_info(
+      message->header.frame_id, message->width, message->height);
+    const std::string frame = message->header.frame_id.empty() && d_info ?
+      d_info->header.frame_id : message->header.frame_id;
+    if (!d_info || frame.empty() || message->width != d_info->width || message->height != d_info->height) {
       return;
     }
 
@@ -535,11 +616,25 @@ private:
       const Transform3 camera_from_odom = inverse_rigid(odom_from_camera);
       const std::int64_t key = stamp_ns(message->header.stamp);
       const std::vector<Box> * direct_boxes = nearest_boxes(key);
-      const CameraIntrinsics intrinsics = intrinsics_from_message(*info);
+      const CameraIntrinsics intrinsics = intrinsics_from_message(*d_info);
+      std::optional<DepthColorCalibration> depth_cal;
+      std::vector<Box> active_boxes;
+      if (direct_boxes && !direct_boxes->empty()) {
+        if (camera_info_) {
+          const std::string c_frame = camera_info_->header.frame_id.empty() ?
+            frame : camera_info_->header.frame_id;
+          depth_cal = build_depth_cal(*camera_info_, *d_info, c_frame, frame, message->header.stamp);
+          if (depth_cal || c_frame == frame) {
+            active_boxes = *direct_boxes;
+          }
+        } else {
+          active_boxes = *direct_boxes;
+        }
+      }
       if (ball_mask_) {
         masker_->mask_depth(
           key * 1.0e-9, *depth, intrinsics, &camera_from_odom,
-          direct_boxes ? *direct_boxes : std::vector<Box>{});
+          active_boxes, depth_cal ? &*depth_cal : nullptr);
       }
       const Vec2 robot_xy{odom_from_base.translation.x, odom_from_base.translation.y};
       const std::vector<Vec3> points = voxel_grid_->extract_points_cam(
@@ -581,8 +676,10 @@ private:
 
   std::string odom_frame_;
   std::string base_frame_;
+  bool align_depth_{false};
   std::string depth_topic_;
   std::string camera_info_topic_;
+  std::string depth_camera_info_topic_;
   std::string detections_topic_;
   std::string ball_3d_topic_;
   std::string cloud_topic_;
@@ -617,6 +714,7 @@ private:
   std::unique_ptr<BallDepthMasker> masker_;
   std::unique_ptr<TemporalVoxelGrid> voxel_grid_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr depth_camera_info_;
   std::map<std::int64_t, sensor_msgs::msg::Image::ConstSharedPtr> depth_cache_;
   std::map<std::int64_t, BoxHistory> boxes_;
   std::map<std::int64_t, PendingDepth> pending_;
@@ -629,6 +727,7 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr ground_cloud_publisher_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_subscription_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr depth_camera_info_subscription_;
   rclcpp::Subscription<vision_msgs::msg::Detection2DArray>::SharedPtr detections_subscription_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr ball_subscription_;
   rclcpp::TimerBase::SharedPtr flush_timer_;

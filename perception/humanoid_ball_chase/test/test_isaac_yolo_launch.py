@@ -44,7 +44,7 @@ def _load_launch_module():
     return module
 
 
-def _evaluate(args):
+def _evaluate_all(args):
     module = _load_launch_module()
     description = module.generate_launch_description()
     context = LaunchContext()
@@ -57,6 +57,11 @@ def _evaluate(args):
     assert len(opaque) == 1
     with patch.object(module, 'get_package_share_directory', return_value='/tmp/fake_encoder'):
         actions = opaque[0].execute(context)
+    return actions, context
+
+
+def _evaluate(args):
+    actions, context = _evaluate_all(args)
     container = next(a for a in actions if isinstance(a, ComposableNodeContainer))
     encoder = next(a for a in actions if isinstance(a, IncludeLaunchDescription))
     return container, encoder, context
@@ -112,8 +117,8 @@ def test_external_d435_defaults_use_physical_topics_and_profile():
     assert remaps["visual_slam/image_0"] == "/camera/camera/infra1/image_rect_raw"
     assert remaps["visual_slam/image_1"] == "/camera/camera/infra2/image_rect_raw"
     enc = _encoder_args(encoder, context)
-    assert enc["input_image_width"] == "640"
-    assert enc["input_image_height"] == "480"
+    assert enc["input_image_width"] == "1280"
+    assert enc["input_image_height"] == "720"
 
 
 def test_realsense_d435_zero_copy_container_defaults():
@@ -124,7 +129,11 @@ def test_realsense_d435_zero_copy_container_defaults():
     rs_params = _resolve_params(rs._ComposableNode__parameters, context)
     assert rs_params['enable_color'] is True
     assert rs_params['enable_depth'] is True
-    assert rs_params['align_depth.enable'] is True
+    import yaml
+    assert rs_params['align_depth.enable'] is False
+    assert yaml.safe_load(_render(rs_params['rgb_camera.color_profile'], context)) == '1280x720x30'
+    assert yaml.safe_load(_render(rs_params['depth_module.depth_profile'], context)) == '640x480x30'
+    assert yaml.safe_load(_render(rs_params['depth_module.infra_profile'], context)) == '640x480x30'
     assert rs_params['enable_infra1'] is True
     assert rs_params['enable_infra2'] is True
     assert rs_params['depth_module.emitter_enabled'] == 0
@@ -140,8 +149,72 @@ def test_realsense_d435_zero_copy_container_defaults():
     assert remaps['visual_slam/image_1'] == '/camera/camera/infra2/image_rect_raw'
     assert remaps['visual_slam/camera_info_1'] == '/camera/camera/infra2/camera_info'
     enc = _encoder_args(encoder, context)
-    assert enc['input_image_width'] == '640'
-    assert enc['input_image_height'] == '480'
+    assert enc['input_image_width'] == '1280'
+    assert enc['input_image_height'] == '720'
+
+
+def test_align_depth_fallback_and_1080p_color_decoupling():
+    container, encoder, context = _evaluate({
+        'enable_realsense': 'true',
+        'with_cuvslam': 'true',
+        'align_depth': 'true',
+        'realsense_color_profile': '1920x1080x15',
+        'realsense_depth_profile': '640x480x30',
+        'realsense_infra_profile': '640,480,30',
+    })
+    nodes = _nodes_by_plugin(container, context)
+    rs_params = _resolve_params(nodes['realsense2_camera::RealSenseNodeFactory']._ComposableNode__parameters, context)
+    import yaml
+    assert rs_params['align_depth.enable'] is True
+    assert yaml.safe_load(_render(rs_params['rgb_camera.color_profile'], context)) == '1920x1080x15'
+    assert yaml.safe_load(_render(rs_params['depth_module.depth_profile'], context)) == '640x480x30'
+    enc = _encoder_args(encoder, context)
+    assert enc['input_image_width'] == '1920'
+    assert enc['input_image_height'] == '1080'
+
+
+def test_mismatched_depth_and_infra_profiles_raise():
+    with pytest.raises(ValueError, match='must match'):
+        _evaluate({
+            'enable_realsense': 'true',
+            'realsense_depth_profile': '640x480x30',
+            'realsense_infra_profile': '640x480x15',
+        })
+
+
+def test_enable_roi_yolo_nitros_and_dynamic_modes():
+    from launch.actions import ExecuteProcess
+    actions, context = _evaluate_all({
+        'enable_realsense': 'true',
+        'enable_roi_yolo': 'true',
+        'roi_mode': 'nitros',
+        'realsense_color_profile': '1280x720x30',
+    })
+    container = next(a for a in actions if isinstance(a, ComposableNodeContainer))
+    descs = container._ComposableNodeContainer__composable_node_descriptions
+    plugins = [_render(d.node_plugin, context) for d in descs]
+    assert 'nvidia::isaac_ros::image_proc::CropNode' in plugins
+    assert plugins.count('nvidia::isaac_ros::dnn_inference::TensorRTNode') == 2
+    assert plugins.count('nvidia::isaac_ros::yolov8::YoloV8DecoderNode') == 2
+    encoders = [a for a in actions if isinstance(a, IncludeLaunchDescription)]
+    assert len(encoders) == 2
+    roi_enc = _encoder_args(encoders[1], context)
+    assert roi_enc['input_image_width'] == '640'
+    assert roi_enc['input_image_height'] == '360'
+    assert roi_enc['image_input_topic'] == '/isaac_yolo/roi/image_raw'
+    procs = [a for a in actions if type(a) is ExecuteProcess]
+    assert len(procs) == 1  # merger only; crop is NITROS CropNode
+
+    actions_dyn, ctx_dyn = _evaluate_all({
+        'enable_roi_yolo': 'true',
+        'roi_mode': 'dynamic',
+    })
+    container_dyn = next(a for a in actions_dyn if isinstance(a, ComposableNodeContainer))
+    plugins_dyn = [_render(d.node_plugin, ctx_dyn)
+                   for d in container_dyn._ComposableNodeContainer__composable_node_descriptions]
+    assert 'nvidia::isaac_ros::image_proc::CropNode' not in plugins_dyn
+    procs_dyn = [a for a in actions_dyn if type(a) is ExecuteProcess]
+    assert len(procs_dyn) == 2  # dynamic crop + merger
 
 
 def test_realsense_yolo_only_disables_infra_streams_and_accepts_comma_profile():

@@ -26,6 +26,7 @@
 #include "tf2_ros/transform_listener.h"
 #include "vision_msgs/msg/detection2_d_array.hpp"
 
+#include "humanoid_obstacle_cpp/depth_projection.hpp"
 #include "humanoid_obstacle_cpp/obstacle_avoidance.hpp"
 
 namespace humanoid_obstacle_cpp
@@ -106,6 +107,62 @@ std::vector<float> sample_box(const sensor_msgs::msg::Image & message, const Box
       samples.push_back(is_16u ?
         static_cast<float>(read_scalar<std::uint16_t>(pixel, swap_bytes)) :
         read_scalar<float>(pixel, swap_bytes) * 1000.0F);
+    }
+  }
+  return samples;
+}
+
+std::vector<float> sample_box_native(
+  const sensor_msgs::msg::Image & message,
+  const Box & color_box,
+  const DepthColorCalibration & cal)
+{
+  std::vector<float> samples;
+  if (!valid_depth_layout(message) || !cal.valid() ||
+    static_cast<int>(message.width) != cal.depth_width ||
+    static_cast<int>(message.height) != cal.depth_height)
+  {
+    return samples;
+  }
+  const double u0 = color_box.u - 0.5 * color_box.width;
+  const double u1 = color_box.u + 0.5 * color_box.width;
+  const double v0 = color_box.v - 0.5 * color_box.height;
+  const double v1 = color_box.v + 0.5 * color_box.height;
+  const DepthWindow win = depth_search_window_for_color_roi(u0, v0, u1, v1, cal, 0.10, 10.0, 2);
+  if (win.x1 <= win.x0 || win.y1 <= win.y0) {
+    return samples;
+  }
+  samples.reserve(static_cast<std::size_t>(win.x1 - win.x0) * static_cast<std::size_t>(win.y1 - win.y0));
+  const bool swap_bytes = static_cast<bool>(message.is_bigendian) != host_is_big_endian();
+  const bool is_16u = (message.encoding == "16UC1");
+  const std::size_t bytes_per_pixel = is_16u ? 2U : 4U;
+  const auto & kd = cal.depth_intrinsics;
+  const auto & kc = cal.color_intrinsics;
+  const auto & tf = cal.color_from_depth;
+
+  for (int row = win.y0; row < win.y1; ++row) {
+    const std::uint8_t * row_data = message.data.data() +
+      static_cast<std::size_t>(row) * message.step;
+    const double ry = (static_cast<double>(row) - kd.cy) / kd.fy;
+    for (int col = win.x0; col < win.x1; ++col) {
+      const std::uint8_t * pixel = row_data + static_cast<std::size_t>(col) * bytes_per_pixel;
+      const float mm = is_16u ?
+        static_cast<float>(read_scalar<std::uint16_t>(pixel, swap_bytes)) :
+        read_scalar<float>(pixel, swap_bytes) * 1000.0F;
+      const double z_d = static_cast<double>(mm) * 1.0e-3;
+      if (!std::isfinite(z_d) || z_d <= 0.10 || z_d >= 10.0) {
+        continue;
+      }
+      const Vec3 p_d{(static_cast<double>(col) - kd.cx) * z_d / kd.fx, ry * z_d, z_d};
+      const Vec3 p_c = transform_point(tf, p_d);
+      if (p_c.z <= 0.10 || p_c.z >= 10.0) {
+        continue;
+      }
+      const double uc = kc.fx * p_c.x / p_c.z + kc.cx;
+      const double vc = kc.fy * p_c.y / p_c.z + kc.cy;
+      if (uc >= u0 && uc <= u1 && vc >= v0 && vc <= v1) {
+        samples.push_back(static_cast<float>(p_c.z * 1000.0));
+      }
     }
   }
   return samples;
@@ -197,10 +254,17 @@ public:
     base_yaw_offset_rad_ = declare_parameter<double>("base_yaw_offset_rad", 0.0);
     detections_topic_ = declare_parameter<std::string>(
       "detections_topic", "/isaac_yolo/detections");
-    depth_topic_ = declare_parameter<std::string>(
-      "depth_topic", "/camera/camera/aligned_depth_to_color/image_raw");
+    align_depth_ = declare_parameter<bool>("align_depth", false);
+    depth_topic_ = declare_parameter<std::string>("depth_topic", "");
+    if (depth_topic_.empty()) {
+      depth_topic_ = align_depth_ ?
+        "/camera/camera/aligned_depth_to_color/image_raw" :
+        "/camera/camera/depth/image_rect_raw";
+    }
     camera_info_topic_ = declare_parameter<std::string>(
       "camera_info_topic", "/camera/camera/color/camera_info");
+    depth_camera_info_topic_ = declare_parameter<std::string>(
+      "depth_camera_info_topic", "/camera/camera/depth/camera_info");
     local_costmap_topic_ = declare_parameter<std::string>(
       "local_costmap_topic", "/local_costmap/costmap");
     robot_class_id_ = declare_parameter<int>("robot_class_id", 2);
@@ -287,6 +351,15 @@ public:
             intrinsics_from_message(*message).valid())
           {
             camera_info_ = std::move(message);
+          }
+        });
+      depth_camera_info_subscription_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+        depth_camera_info_topic_, rclcpp::SensorDataQoS(),
+        [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
+          if (message->width > 0 && message->height > 0 &&
+            intrinsics_from_message(*message).valid())
+          {
+            depth_camera_info_ = std::move(message);
           }
         });
     }
@@ -435,6 +508,31 @@ private:
     const int width = static_cast<int>(info->width);
     const int height = static_cast<int>(info->height);
     const auto depth = nearest_depth(stamp_ns(message.header.stamp));
+    std::optional<DepthColorCalibration> depth_cal;
+    if (depth) {
+      const std::string depth_frame = depth->header.frame_id;
+      if ((depth_frame.empty() || depth_frame == frame) &&
+        static_cast<int>(depth->width) == width && static_cast<int>(depth->height) == height)
+      {
+        depth_cal = DepthColorCalibration::aligned(intrinsics, width, height);
+      } else if (depth_camera_info_ &&
+        depth->width == depth_camera_info_->width && depth->height == depth_camera_info_->height)
+      {
+        try {
+          DepthColorCalibration cal;
+          cal.color_intrinsics = intrinsics;
+          cal.color_width = width;
+          cal.color_height = height;
+          cal.depth_intrinsics = intrinsics_from_message(*depth_camera_info_);
+          cal.depth_width = static_cast<int>(depth_camera_info_->width);
+          cal.depth_height = static_cast<int>(depth_camera_info_->height);
+          cal.color_from_depth = lookup_transform(frame, depth_frame, depth->header.stamp);
+          depth_cal = cal;
+        } catch (const tf2::TransformException &) {
+        } catch (const std::invalid_argument &) {
+        }
+      }
+    }
     std::vector<std::tuple<double, double, double>> observations;
     for (const auto & detection : message.detections) {
       if (detection.results.empty()) {
@@ -455,8 +553,9 @@ private:
         source_box.size_x, source_box.size_y, width, height);
       std::vector<float> samples;
       const std::vector<float> * samples_ptr = nullptr;
-      if (depth) {
-        samples = sample_box(*depth, box);
+      if (depth && depth_cal) {
+        samples = depth_cal->is_aligned() ?
+          sample_box(*depth, box) : sample_box_native(*depth, box, *depth_cal);
         samples_ptr = &samples;
       }
       const auto projected = RobotObstacleTracker::project_robot_detection(
@@ -646,8 +745,10 @@ private:
   bool auto_floating_base_yaw_{true};
   double base_yaw_offset_rad_{0.0};
   std::string detections_topic_;
+  bool align_depth_{false};
   std::string depth_topic_;
   std::string camera_info_topic_;
+  std::string depth_camera_info_topic_;
   std::string local_costmap_topic_;
   int robot_class_id_{2};
   double map_resolution_{0.10};
@@ -679,6 +780,7 @@ private:
   std::optional<Vec2> ball_;
   std::optional<SteadyClock::time_point> ball_receipt_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
+  sensor_msgs::msg::CameraInfo::ConstSharedPtr depth_camera_info_;
   std::map<std::int64_t, sensor_msgs::msg::Image::ConstSharedPtr> depth_cache_;
   std::optional<Transform3> last_camera_from_odom_;
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr external_;
@@ -696,6 +798,7 @@ private:
   rclcpp::Subscription<vision_msgs::msg::Detection2DArray>::SharedPtr detections_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_subscription_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr depth_camera_info_subscription_;
   rclcpp::TimerBase::SharedPtr control_timer_;
 };
 

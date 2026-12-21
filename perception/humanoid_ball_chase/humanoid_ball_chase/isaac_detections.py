@@ -46,12 +46,16 @@ class IsaacDetectionSource:
     needs_stamp = True
 
     def __init__(self, node=None, topic='/isaac_yolo/detections', class_id=0, wait_s=0.3,
-                 min_score=0.0, history=30, reacquire_s=1.0, clock=time.monotonic):
+                 min_score=0.0, history=30, reacquire_s=1.0, clock=time.monotonic,
+                 mono_size_cfg=None, ball_radius_m=None):
         self.class_id = str(int(class_id))
         self.wait_s = float(wait_s)
         self.min_score = float(min_score)
         self.last_confidence = 0.0
         self.last_partial = False
+        self.last_depth_source = 'stereo'
+        self.last_depth_is_center = False
+        self.last_depth_sigma_m = None
         self.reacquire_s = float(reacquire_s)
         self._clock = clock
         self._target = None      # Last target point (x, y, z), camera optical axes.
@@ -59,6 +63,13 @@ class IsaacDetectionSource:
         self._arrays = collections.OrderedDict()
         self._history = int(history)
         self._cond = threading.Condition()
+        # Known-ball-diameter ranging only applies to class 0 (ball), never robots/goalposts.
+        self._mono_cfg = mono_size_cfg if (mono_size_cfg is not None and self.class_id == '0') else None
+        self._ball_radius_m = ball_radius_m
+        self._scale_calibrator = None
+        if self._mono_cfg is not None and getattr(self._mono_cfg, 'auto_calibrate_scale', False):
+            from .depth_projection import OnlineBoxScaleCalibrator
+            self._scale_calibrator = OnlineBoxScaleCalibrator(initial_scale=self._mono_cfg.box_scale)
         if node is not None:
             from vision_msgs.msg import Detection2DArray
             node.create_subscription(Detection2DArray, topic, self.on_detections, 10)
@@ -75,12 +86,16 @@ class IsaacDetectionSource:
             self._cond.wait_for(lambda: key in self._arrays, timeout=self.wait_s)
             return self._arrays.get(key)
 
-    def detect(self, rgb, depth_m, k, stamp):
+    def detect(self, rgb, depth_m, k, stamp, depth_cal=None):
         """(u, v, x, y, z) of the best class_id detection in this frame, or None."""
         self.last_confidence = 0.0
         self.last_partial = False
+        self.last_depth_source = 'stereo'
+        self.last_depth_is_center = False
+        self.last_depth_sigma_m = None
         h, w = rgb.shape[:2]
-        if depth_m.shape != (h, w):
+        use_mono = self._mono_cfg is not None and self._mono_cfg.enabled
+        if depth_cal is None and depth_m.shape != (h, w) and not use_mono:
             return None
         msg = self._wait_for(stamp_ns(stamp))
         if msg is None:
@@ -98,17 +113,37 @@ class IsaacDetectionSource:
         k = np.asarray(k).reshape(3, 3)
         points = []
         for score, (u, v, bw, bh) in candidates:
-            point = point_from_box(u, v, bw, bh, depth_m, k)
-            if point is not None:
+            if use_mono:
+                from .depth_projection import point_from_color_box_fused
+                fused_out = point_from_color_box_fused(
+                    u, v, bw, bh, depth_m, k, w, h,
+                    depth_cal=depth_cal,
+                    mono_cfg=self._mono_cfg,
+                    calibrator=self._scale_calibrator,
+                    ball_radius_m=self._ball_radius_m,
+                )
+                if fused_out is None:
+                    continue
+                point, fusion = fused_out
                 partial, _, _ = box_truncation_info(u, v, bw, bh, w, h)
-                points.append((score, point, bool(partial)))
+                points.append((score, point, bool(partial), fusion.source, bool(fusion.is_center), float(fusion.sigma_m)))
+            else:
+                point = point_from_box(u, v, bw, bh, depth_m, k, depth_cal=depth_cal)
+                if point is not None:
+                    partial, _, _ = box_truncation_info(u, v, bw, bh, w, h)
+                    points.append((score, point, bool(partial), 'stereo', False, None))
         if not points:
             return None
         now = self._clock()
         locked = (self._target is not None and now - self._target_time <= self.reacquire_s)
         reference = self._target if locked else np.zeros(3)  # Else: nearest to the camera.
-        score, point, partial = min(points, key=lambda p: float(np.linalg.norm(np.asarray(p[1][2:]) - reference)))
+        score, point, partial, d_src, is_ctr, d_sig = min(
+            points, key=lambda p: float(np.linalg.norm(np.asarray(p[1][2:]) - reference))
+        )
         self._target, self._target_time = np.asarray(point[2:], dtype=float), now
         self.last_confidence = score
         self.last_partial = partial
+        self.last_depth_source = d_src
+        self.last_depth_is_center = is_ctr
+        self.last_depth_sigma_m = d_sig
         return point

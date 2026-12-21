@@ -162,7 +162,7 @@ latch does not itself enable motors.
 
 | Node | Responsibility | Publishes | Subscribes |
 |---|---|---|---|
-| [`ball_detection_node`](../../perception/humanoid_vision/src/ball_detection_node.cpp) | Runs YOLO, selects the highest-confidence detection, and publishes its pixel center plus an optional depth-derived 3D point. The bundled model detects faces. | `/vision/target_center`, `/vision/ball_3d_position` | `/camera/camera/color/image_raw`, `/camera/camera/aligned_depth_to_color/image_raw`, `/camera/camera/color/camera_info` |
+| [`ball_detection_node`](../../perception/humanoid_vision/src/ball_detection_node.cpp) | Runs dual-pass global + 3D-prior/horizon ROI YOLO with NMS merge, and publishes pixel center plus an optional depth-derived 3D point (native depth + TF projection by default, or legacy aligned depth). | `/vision/target_center`, `/vision/ball_3d_position`, `/vision/ball_detections`, `/vision/scene_objects` | `/camera/camera/color/image_raw`, `/camera/camera/depth/image_rect_raw` (or aligned), `/camera/camera/color/camera_info`, `/camera/camera/depth/camera_info`, `/vision/ball_roi_hint` |
 | [`track_node`](../../perception/humanoid_vision/src/track_node.cpp) | Converts pixel-center error and camera intrinsics into a single yaw or pitch angle command. Applies deadband, speed/acceleration limits, angle limits, and freshness checks. | `/head/servo_target_rad` | `/vision/target_center`, `/camera/camera/color/camera_info` |
 | [`image_viewer_node`](../../perception/humanoid_vision/src/image_viewer_node.cpp) | Displays cached color and aligned-depth images for camera diagnostics. | No application topics | Configurable color/depth topics, defaulting to the camera image topics above |
 | [`body_imu_mcu`](../imu_process/policy_imu/policy_imu_microros/policy_imu_microros.ino) | Body BNO085 micro-ROS firmware; publishes IMU samples on a 10 ms timer and status on a 1 s timer. | `/imu/data_raw`, `/imu/status` | No application topics |
@@ -181,7 +181,7 @@ Their complete interfaces depend on the installed version and loaded plugins.
 
 | Node/process | Role and relevant interfaces |
 |---|---|
-| `realsense2_camera_node` | Publishes color images and CameraInfo; publishes aligned depth when enabled. Head launch uses namespace/name `camera/camera`. |
+| `realsense2_camera_node` | Publishes high-res color images/CameraInfo, native `640x480` depth/CameraInfo, and passive IR stereo (`emitter_enabled=0`); publishes aligned depth only when `align_depth:=true`. Head launch uses namespace/name `camera/camera`. |
 | `micro_ros_agent` | Connects MCU micro-ROS entities to DDS over the configured transport. Head launch defaults to a native Agent; Docker mode is optional. |
 | `robot_state_publisher` | Consumes selected joint states and publishes `/tf`, `/tf_static`, and `/robot_description` for the chosen URDF. |
 | `joint_state_publisher_gui` | Generates manual `/joint_states` for display/testing; these are not hardware measurements. |

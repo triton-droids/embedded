@@ -79,7 +79,7 @@ Editable draw.io source (2 tabs): [docs/architecture/real_robot_dataflow.drawio]
 Key sensor-to-state paths:
 - **Leg motors ↔ CAN (`can1`)**: `robstride_can_node` (C++, default) exchanges MIT frames over SocketCAN and publishes `/joint_states` (50 Hz), `/motor_telemetry`, and `/can_timing` to `cpp_control_node`, `tracking_policy_node`, `leg_odometry`, `safety_node`, and `mode_manager`.
 - **Body IMU (ESP32-S3 + BNO085)**: `micro_ros_agent` publishes `/imu/data_raw` (100 Hz) to `tracking_policy_node`, `safety_node`, `mode_manager`, `leg_odometry`, and `vio_localizer`.
-- **D435 + Isaac ROS 4.6 NITROS container** (`scripts/run_real_perception.sh with_stvl:=true`): `realsense2_camera` streams 640×480 Color, Aligned Depth, and passive stereo Infra1/2 (`emitter_enabled=0`) zero-copy to `YOLO11n TensorRT` (`/isaac_yolo/detections`) and `cuVSLAM` (`/visual_slam/tracking/odometry`, optionally fusing `/head/imu` with `imu_fusion:=true`). `nav2_costmap_2d` (STVL) runs in the same container, consuming `/obstacles/depth_points` and publishing `/local_costmap/costmap` (`odom`, 6×6 m @ 0.05 m).
+- **D435 + Isaac ROS 4.6 NITROS container** (`scripts/run_real_perception.sh with_stvl:=true`): `realsense2_camera` streams decoupled high-res Color (default `1280×720@30`, configurable `1920×1080@15/30`), native `640×480@30` Depth (`align_depth:=false` by default; downstream nodes project only needed pixels/ROIs via TF/extrinsics), and passive stereo Infra1/2 (`640×480@30`, `emitter_enabled=0`) zero-copy to `YOLO11n TensorRT` (`/isaac_yolo/detections`, with optional dual-pass far-ball ROI `enable_roi_yolo:=true`) and `cuVSLAM` (`/visual_slam/tracking/odometry`, optionally fusing `/head/imu` with `imu_fusion:=true`). `nav2_costmap_2d` (STVL) runs in the same container, consuming `/obstacles/depth_points` and publishing `/local_costmap/costmap` (`odom`, 6×6 m @ 0.05 m).
 - **C++17 Localization & Obstacle Processing**:
   - `leg_odometry` (C++17 URDF FK) publishes `/odom` and `odom → base_footprint → base_link` TF (supplying STVL's floor-height reference and visual-dropout fallback).
   - `vio_localizer` (C++17) fuses `/imu/data_raw` + `cuVSLAM` + head TF at 50 Hz into `/localization/odom` and loop-free `world → odom` TF.
@@ -129,9 +129,12 @@ Single-container NITROS perception (`D435 + YOLO11n TensorRT + cuVSLAM + Nav2 ST
 
 ```bash
 scripts/run_real_perception.sh with_stvl:=true \
-  realsense_color_profile:=640x480x30 \
+  realsense_color_profile:=1280x720x30 \
   realsense_depth_profile:=640x480x30 \
-  realsense_infra_profile:=640x480x30
+  realsense_infra_profile:=640x480x30 \
+  align_depth:=false
+# Optional far-ball dual-pass ROI YOLO (NITROS GPU CropNode or dynamic 3D-prior):
+# scripts/run_real_perception.sh with_stvl:=true enable_roi_yolo:=true roi_mode:=nitros
 ```
 
 ### 2. Start Real-Robot Stack (Terminal 2)

@@ -38,6 +38,12 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
+from .depth_projection import (
+    DepthColorCalibration,
+    parse_extrinsics_msg,
+    sample_depth_in_color_roi,
+    try_import_extrinsics_msg,
+)
 from .feature_projection import ProjectionConfig, level_from_base, project, reference_pixel
 from .field_model import LANDMARK_CLASSES, load_field
 from .fusion import quat_to_matrix, rot_z, transform
@@ -67,8 +73,11 @@ class FieldLocalizer(Node):
             'field_config': 'kidsize',
             'odom_topic': '/localization/odom',
             'detections_topic': '/isaac_yolo/detections',
-            'depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
+            'align_depth': False,
+            'depth_topic': '',
             'camera_info_topic': '/camera/camera/color/camera_info',
+            'depth_camera_info_topic': '/camera/camera/depth/camera_info',
+            'extrinsics_topic': '/camera/camera/extrinsics/depth_to_color',
             'field_frame': 'field',
             'odom_frame': 'world',          # frame of /localization/odom
             'base_frame': 'base_link',
@@ -98,6 +107,11 @@ class FieldLocalizer(Node):
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         p = {name: self.get_parameter(name).value for name in defaults}
+        if not str(p['depth_topic']).strip():
+            p['depth_topic'] = (
+                '/camera/camera/aligned_depth_to_color/image_raw'
+                if bool(p['align_depth']) else '/camera/camera/depth/image_rect_raw'
+            )
         self.p = p
         self.field = load_field(str(p['field_config']))
         self.mcl = FieldMcl(self.field, MclConfig(
@@ -122,13 +136,19 @@ class FieldLocalizer(Node):
         best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(Image, p['depth_topic'], self._on_depth, best_effort)
         self.create_subscription(CameraInfo, p['camera_info_topic'], self._on_info, best_effort)
+        self.create_subscription(CameraInfo, p['depth_camera_info_topic'], self._on_depth_info, best_effort)
+        extrinsics_cls = try_import_extrinsics_msg() if str(p['extrinsics_topic']).strip() else None
+        if extrinsics_cls is not None:
+            self.create_subscription(extrinsics_cls, p['extrinsics_topic'], self._on_extrinsics, 2)
         self.create_subscription(String, '/localization/global_reset', self._on_reset, 2)
         self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self._on_initialpose, 2)
         self.create_timer(1.0 / float(p['publish_rate_hz']), self._publish)
         self.create_timer(1.0, self._publish_status)
         self.odom = deque()          # (stamp_s, x, y, base_yaw, attitude 3x3 of base_frame)
-        self.depth = {}              # stamp_ns -> (depth metres array)
+        self.depth = {}              # stamp_ns -> (depth metres array, frame_id)
         self.info = None
+        self.depth_info = None
+        self.extrinsics_cd = None
         self.counts = {c: 0 for c in LANDMARK_CLASSES}
         self.counts_window = {c: 0 for c in LANDMARK_CLASSES}
         self.dropped = {'no_tf': 0, 'no_odom': 0, 'no_info': 0, 'projection': 0, 'score': 0}
@@ -230,6 +250,15 @@ class FieldLocalizer(Node):
     def _on_info(self, msg: CameraInfo):
         self.info = msg
 
+    def _on_depth_info(self, msg: CameraInfo):
+        if msg.width > 0 and msg.height > 0 and len(msg.k) == 9:
+            self.depth_info = msg
+
+    def _on_extrinsics(self, msg):
+        parsed = parse_extrinsics_msg(msg)
+        if parsed is not None:
+            self.extrinsics_cd = parsed
+
     def _on_depth(self, msg: Image):
         if msg.encoding == '16UC1':
             d = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width).astype(np.float32) * 1e-3
@@ -237,9 +266,40 @@ class FieldLocalizer(Node):
             d = np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width)
         else:
             return
-        self.depth[_stamp_ns(msg.header.stamp)] = d
+        self.depth[_stamp_ns(msg.header.stamp)] = (d, msg.header.frame_id)
         while len(self.depth) > 20:
             self.depth.pop(next(iter(self.depth)))
+
+    def _nearest_depth(self, target_ns: int, tolerance_ns: int = 60_000_000):
+        exact = self.depth.get(target_ns)
+        if exact is not None:
+            return exact
+        if not self.depth or bool(self.p['align_depth']):
+            return None
+        key = min(self.depth, key=lambda c: abs(c - target_ns))
+        return self.depth[key] if abs(key - target_ns) <= tolerance_ns else None
+
+    def _depth_color_cal(self, k_color: np.ndarray, w: int, h: int, color_frame: str,
+                         depth_arr: np.ndarray, depth_frame: str):
+        if (not depth_frame or depth_frame == color_frame) and depth_arr.shape == (h, w):
+            return DepthColorCalibration.aligned(k_color, w, h)
+        if self.depth_info is None or depth_arr.shape != (int(self.depth_info.height), int(self.depth_info.width)):
+            return None
+        kd = np.asarray(self.depth_info.k, dtype=float).reshape(3, 3)
+        try:
+            tf = self.tf_buffer.lookup_transform(color_frame, depth_frame, Time())
+            rq, tt = tf.transform.rotation, tf.transform.translation
+            r_cd = quat_to_matrix((rq.w, rq.x, rq.y, rq.z))
+            t_cd = np.array([tt.x, tt.y, tt.z], dtype=float)
+        except (TransformException, ValueError):
+            if self.extrinsics_cd is None:
+                return None
+            r_cd, t_cd = self.extrinsics_cd
+        return DepthColorCalibration(
+            k_color=k_color, color_width=w, color_height=h,
+            k_depth=kd, depth_width=int(self.depth_info.width), depth_height=int(self.depth_info.height),
+            r_color_from_depth=r_cd, t_color_from_depth=t_cd,
+        )
 
     def _on_detections(self, msg):
         t0 = time.perf_counter()
@@ -265,7 +325,11 @@ class FieldLocalizer(Node):
         level_from_cam = level @ base_from_cam
         k = np.asarray(self.info.k, dtype=float).reshape(3, 3)
         w, h = int(self.info.width), int(self.info.height)
-        depth = self.depth.get(_stamp_ns(msg.header.stamp))
+        depth_entry = self._nearest_depth(_stamp_ns(msg.header.stamp))
+        depth = depth_cal = None
+        if depth_entry is not None:
+            depth, depth_frame = depth_entry
+            depth_cal = self._depth_color_cal(k, w, h, cam_frame, depth, depth_frame)
         # Observation at the image stamp -> current base frame (latency compensation).
         c1, s1 = math.cos(then[3]), math.sin(then[3])
         c0, s0 = math.cos(now[3]), math.sin(now[3])
@@ -287,11 +351,20 @@ class FieldLocalizer(Node):
             cx, cy, bw, bh = network_to_image(b.center.position.x, b.center.position.y, b.size_x, b.size_y, w, h)
             u, v = reference_pixel(cls, cx, cy, bw, bh)
             dm = None
-            if depth is not None and depth.shape == (h, w):
-                iu, iv = int(round(min(max(u, 0), w - 1))), int(round(min(max(v - 2, 0), h - 1)))
-                patch = depth[max(iv - 2, 0):iv + 3, max(iu - 2, 0):iu + 3]
-                valid = patch[(patch > 0.1) & np.isfinite(patch)]
-                dm = float(np.median(valid)) if valid.size else None
+            if depth is not None and depth_cal is not None:
+                if depth_cal.is_aligned:
+                    iu, iv = int(round(min(max(u, 0), w - 1))), int(round(min(max(v - 2, 0), h - 1)))
+                    patch = depth[max(iv - 2, 0):iv + 3, max(iu - 2, 0):iu + 3]
+                    valid = patch[(patch > 0.1) & np.isfinite(patch)]
+                    dm = float(np.median(valid)) if valid.size else None
+                else:
+                    rx = max(2.0, 2.0 * float(k[0, 0]) / float(depth_cal.k_depth[0, 0]))
+                    ry = max(2.0, 2.0 * float(k[1, 1]) / float(depth_cal.k_depth[1, 1]))
+                    v_ref = min(max(v - ry, 0.0), float(h - 1))
+                    dm = sample_depth_in_color_roi(
+                        depth, u - rx, v_ref - ry, u + rx, v_ref + ry,
+                        depth_cal, z_min=0.1, z_max=10.0, min_samples=1,
+                    )
             obs = project(cls, u, v, k, level_from_cam, -float(self.p['base_height_m']), depth_m=dm,
                           image_height=h, box_bottom=cy + bh / 2, score=float(hyp.score), config=self.proj)
             if obs is None:

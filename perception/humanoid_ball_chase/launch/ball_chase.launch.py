@@ -15,7 +15,7 @@ from launch_ros.substitutions import FindPackageShare
 
 
 ROBOT_FORWARD = (
-    'log_level', 'robot', 'motor_config_file', 'safety_config_file', 'model_path',
+    'log_level', 'platform', 'booster_dry_run', 'robot', 'motor_config_file', 'safety_config_file', 'model_path',
     'model_paths', 'can_backend', 'can_command_timeout_s', 'can_feedback_timeout_s',
     'can_tx_rt_priority', 'can_rx_rt_priority', 'cmd_timeout_s', 'pd_profile',
     'control_rate_hz', 'enable_policy', 'connect_policy', 'policy_output_lifetime_s',
@@ -92,8 +92,12 @@ def _resolve_localization_backend(requested: str) -> str:
 
 def _build_localization_actions(context):
     """Start vio_localizer and/or leg_odometry using the selected localization backend."""
+    platform = LaunchConfiguration('platform').perform(context).strip().lower()
     enable_vio = LaunchConfiguration('enable_vio').perform(context).strip().lower() == 'true'
-    enable_leg = LaunchConfiguration('enable_leg_odometry').perform(context).strip().lower() == 'true'
+    enable_leg = (
+        LaunchConfiguration('enable_leg_odometry').perform(context).strip().lower() == 'true'
+        and platform == 'triton'
+    )
     if not enable_vio and not enable_leg:
         return []
     backend = _resolve_localization_backend(
@@ -145,6 +149,7 @@ def _build_depth_obstacle_actions(context):
             parameters=[{
                 'odom_frame': 'odom',
                 'base_frame': 'base_footprint',
+                'align_depth': LaunchConfiguration('align_depth').perform(context).strip().lower() == 'true',
                 'publish_cloud': backend != 'python',
                 'publish_local_costmap': backend == 'python',
             }],
@@ -190,6 +195,7 @@ def _build_avoidance_actions(context):
             'mode': LaunchConfiguration('avoidance'),
             'odom_topic': '/odom',
             'odom_frame': 'odom',
+            'align_depth': LaunchConfiguration('align_depth').perform(context).strip().lower() == 'true',
         }],
     )]
 
@@ -204,6 +210,7 @@ def generate_launch_description():
         'device': ParameterValue(arg('vision_device'), value_type=str),
         'detector': ParameterValue(arg('vision_detector'), value_type=str),
         'target_class_id': ParameterValue(arg('vision_target_class'), value_type=int),
+        'align_depth': ParameterValue(arg('align_depth'), value_type=bool),
         'world_model': ParameterValue(arg('world_model'), value_type=bool),
         'kick': ParameterValue(arg('kick'), value_type=bool),
         'shoot': ParameterValue(arg('shoot'), value_type=bool),
@@ -213,7 +220,8 @@ def generate_launch_description():
     }]
 
     robot_defaults = [
-        ('log_level', 'warn'), ('robot', 'legs'), ('model_paths', '[]'),
+        ('log_level', 'warn'), ('platform', 'triton'), ('booster_dry_run', 'true'),
+        ('robot', 'legs'), ('model_paths', '[]'),
         ('can_backend', 'cpp'), ('can_command_timeout_s', '0.5'),
         ('can_feedback_timeout_s', '0.1'), ('can_tx_rt_priority', '20'),
         ('can_rx_rt_priority', '21'), ('cmd_timeout_s', '0.5'),
@@ -258,7 +266,7 @@ def generate_launch_description():
         ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'),
         ('vision_target_timeout_s', '1.0'), ('vision_detector', 'football_yolo'),
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
-        ('vision_model_path', ''), ('world_model', 'true'), ('use_bt', 'true'),
+        ('vision_model_path', ''), ('align_depth', 'false'), ('world_model', 'true'), ('use_bt', 'true'),
         ('bt_web', 'false'), ('bt_web_port', '8082'), ('bt_head_search', 'true'),
         ('head_pitch_vor_gain', '0.25'),
         ('head_pitch_min_rad', '-1.00'), ('head_pitch_max_rad', '0.75'),
@@ -297,7 +305,8 @@ def generate_launch_description():
                           'initial_x': -2.0, 'initial_y': 0.0, 'initial_yaw': 0.0,
                           'base_frame': 'base_link',
                           'base_yaw_offset': 0.0,
-                          'base_height_m': 0.63}]),
+                          'base_height_m': 0.63,
+                          'align_depth': ParameterValue(arg('align_depth'), value_type=bool)}]),
         Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
              condition=IfCondition(PythonExpression([
                  "'", arg('use_bt'), "'.lower() not in ('true', '1') and '", arg('avoidance'), "' == 'off'"
@@ -348,7 +357,9 @@ def generate_launch_description():
              parameters=[{'odom_topic': PythonExpression([
                  "'/localization/odom' if '", arg('enable_vio'), "' == 'true' else '/odom'"])}]),
         Node(package='humanoid_vision', executable='track_node', name='pitch_tracker',
-             condition=IfCondition(arg('enable_pitch_tracking')), output='screen', parameters=[{
+             condition=IfCondition(PythonExpression([
+                 "'", arg('enable_pitch_tracking'), "' == 'true' and '", arg('platform'), "' == 'triton'"
+             ])), output='screen', parameters=[{
                  'axis': 'pitch', 'command_topic': '/head/tilt_target_rad',
                  'target_topic': head_target, 'direction': 1.0, 'initial_angle_rad': 0.0,
                  'min_angle_rad': ParameterValue(arg('head_pitch_min_rad'), value_type=float),

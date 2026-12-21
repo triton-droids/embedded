@@ -92,16 +92,16 @@ colcon build --packages-select humanoid_vision --symlink-install --cmake-args -D
 ctest --test-dir build/humanoid_vision --output-on-failure
 ```
 
-Start a D435 with aligned depth (640 x 480 at 15 FPS is supported on the
-USB 2 connection checked on this machine):
+Start a D435 with decoupled high-res color and native depth (`align_depth.enable:=false` avoids upsampling 640×480 depth to 1280×720/1920×1080 on CPU; pass `align_depth.enable:=true` only for legacy fallback):
 
 ```bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 ros2 launch realsense2_camera rs_launch.py \
-  enable_color:=true enable_depth:=true align_depth.enable:=true \
-  rgb_camera.color_profile:=640x480x15 \
-  depth_module.depth_profile:=640x480x15
+  enable_color:=true enable_depth:=true align_depth.enable:=false \
+  publish_tf:=true depth_module.emitter_enabled:=0 \
+  rgb_camera.color_profile:=1280x720x30 \
+  depth_module.depth_profile:=640x480x30
 ```
 
 In a second sourced terminal, run detection without a display:
@@ -130,26 +130,29 @@ ctest --test-dir build/humanoid_vision --output-on-failure
 
 ## Required Camera Topics
 
-The default configuration expects a RealSense color stream with depth aligned
-to color:
+By default (`align_depth:=false`), `ball_detection_node` reads native depth and
+projects only the detection ROI into the color optical frame using depth/color
+`CameraInfo` and the static TF `camera_color_optical_frame <- camera_depth_optical_frame`:
 
 ```text
 /camera/camera/color/image_raw
-/camera/camera/aligned_depth_to_color/image_raw
 /camera/camera/color/camera_info
+/camera/camera/depth/image_rect_raw
+/camera/camera/depth/camera_info
 ```
 
-The aligned depth image and color `CameraInfo` must describe the same pixel
-grid. Do not pair an unaligned depth image with color-camera intrinsics.
+When `align_depth:=true` (legacy fallback), it subscribes to
+`/camera/camera/aligned_depth_to_color/image_raw` and requires matching color/depth
+pixel grids.
 
 Check the streams before starting detection:
 
 ```bash
 ros2 topic hz /camera/camera/color/image_raw
-ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
+ros2 topic hz /camera/camera/depth/image_rect_raw
 
 ros2 topic echo \
-  /camera/camera/aligned_depth_to_color/image_raw \
+  /camera/camera/depth/image_rect_raw \
   --once --field header.frame_id
 ```
 
@@ -177,8 +180,11 @@ The node parameters are:
 | Parameter | Default | Purpose |
 | --- | --- | --- |
 | `color_topic` | `/camera/camera/color/image_raw` | Color input |
-| `depth_topic` | `/camera/camera/aligned_depth_to_color/image_raw` | Aligned depth input |
+| `align_depth` | `false` | `false`: native depth + TF extrinsic projection; `true`: legacy aligned depth |
+| `depth_topic` | auto (`/camera/camera/depth/image_rect_raw` or aligned) | Depth input topic override |
 | `camera_info_topic` | `/camera/camera/color/camera_info` | Color intrinsics |
+| `depth_camera_info_topic` | `/camera/camera/depth/camera_info` | Native depth intrinsics |
+| `roi_zoom_enable` / `roi_always_run` | `true` / `true` | Dual-pass 3D-prior / horizon ROI crop-and-zoom with class-aware NMS merge |
 | `model_path` | Installed OpenCV 4.5 face ONNX model | Temporary detector |
 | `input_width` | `640` | YOLO input width |
 | `input_height` | `640` | YOLO input height |

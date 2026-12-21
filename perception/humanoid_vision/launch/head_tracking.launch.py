@@ -82,9 +82,15 @@ def setup(context):
         else:
             raise ValueError('agent_mode must be docker or native')
 
+    align_depth = boolean('align_depth')
+    resolved_depth_topic = value('depth_topic').strip() or (
+        '/camera/camera/aligned_depth_to_color/image_raw'
+        if align_depth else '/camera/camera/depth/image_rect_raw'
+    )
+
     if boolean('start_camera'):
-        # Pixel tracking requires RGB and intrinsics only. Optional aligned depth
-        # enables the detector's existing 3D path without creating a point cloud.
+        # Pixel tracking requires RGB and intrinsics only. Optional native depth
+        # enables 3D projection without full-frame align_depth upsampling.
         depth = boolean('enable_depth')
         actions.append(Node(
             package='realsense2_camera', executable='realsense2_camera_node',
@@ -92,11 +98,14 @@ def setup(context):
             ros_arguments=['--log-level', value('log_level')],
             parameters=[{
                 'enable_color': True, 'enable_depth': depth,
-                'align_depth.enable': depth,
+                'align_depth.enable': depth and align_depth,
                 'enable_infra1': False, 'enable_infra2': False,
                 'enable_gyro': False, 'enable_accel': False,
                 'pointcloud.enable': False,
+                'publish_tf': True,
+                'depth_module.emitter_enabled': 0,
                 'rgb_camera.color_profile': value('color_profile'),
+                'depth_module.depth_profile': value('depth_profile'),
             }], on_exit=stop_with('camera')))
 
     if boolean('start_detector'):
@@ -104,7 +113,9 @@ def setup(context):
         parameters = {
             'color_topic': value('color_topic'),
             'camera_info_topic': value('camera_info_topic'),
-            'depth_topic': value('depth_topic'),
+            'depth_topic': resolved_depth_topic,
+            'depth_camera_info_topic': value('depth_camera_info_topic'),
+            'align_depth': align_depth,
             'show_image': boolean('show_image'),
         }
         if value('model_path'):
@@ -159,11 +170,14 @@ def generate_launch_description():
         ('agent_image', 'microros/micro-ros-agent:jazzy', 'Docker Agent image'),
         ('serial_port', '/dev/ttyACM0', 'ESP32 device; /dev/serial/by-id path also works'),
         ('baud', '460800', 'Must match MCU firmware'),
-        ('enable_depth', 'false', 'Enable aligned depth only if 3D is needed'),
-        ('color_profile', '640,480,30', 'RealSense width,height,fps'),
+        ('enable_depth', 'false', 'Enable native depth stream only if 3D is needed'),
+        ('align_depth', 'false', 'Enable legacy align_depth_to_color (false uses native depth + extrinsic projection)'),
+        ('color_profile', '1280,720,30', 'RealSense RGB width,height,fps'),
+        ('depth_profile', '640,480,30', 'RealSense native depth width,height,fps'),
         ('color_topic', '/camera/camera/color/image_raw', 'Detection color input'),
         ('camera_info_topic', '/camera/camera/color/camera_info', 'Color intrinsics'),
-        ('depth_topic', '/camera/camera/aligned_depth_to_color/image_raw', 'Aligned depth'),
+        ('depth_topic', '', 'Optional depth topic override (empty: native or aligned per align_depth)'),
+        ('depth_camera_info_topic', '/camera/camera/depth/camera_info', 'Native depth intrinsics'),
         ('target_topic', '/vision/target_center', 'Pixel center connecting detector/tracker'),
         ('command_topic', '/head/servo_target_rad', 'MCU target radians'),
         ('fallback_topic', '',

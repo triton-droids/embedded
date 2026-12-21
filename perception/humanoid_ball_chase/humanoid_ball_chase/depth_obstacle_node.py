@@ -17,6 +17,11 @@ from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection2DArray
 
+from .depth_projection import (
+    DepthColorCalibration,
+    parse_extrinsics_msg,
+    try_import_extrinsics_msg,
+)
 from .isaac_detections import network_to_image, stamp_ns
 from .obstacle_avoidance import BallDepthMasker, TemporalVoxelGrid
 
@@ -67,8 +72,11 @@ class DepthObstacleNode(Node):
         defaults = {
             'odom_frame': 'odom',
             'base_frame': 'base_footprint',
-            'depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
+            'align_depth': False,
+            'depth_topic': '',
             'camera_info_topic': '/camera/camera/color/camera_info',
+            'depth_camera_info_topic': '/camera/camera/depth/camera_info',
+            'extrinsics_topic': '/camera/camera/extrinsics/depth_to_color',
             'detections_topic': '/isaac_yolo/detections',
             'ball_3d_topic': '/vision/ball_3d_position',
             'cloud_topic': '/obstacles/depth_points',
@@ -97,6 +105,11 @@ class DepthObstacleNode(Node):
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         self.p = {name: self.get_parameter(name).value for name in defaults}
+        if not str(self.p['depth_topic']).strip():
+            self.p['depth_topic'] = (
+                '/camera/camera/aligned_depth_to_color/image_raw'
+                if bool(self.p['align_depth']) else '/camera/camera/depth/image_rect_raw'
+            )
         positive = ('ball_hold_s', 'stride', 'max_range_m', 'cloud_rate_hz',
                     'voxel_size', 'voxel_decay_s', 'max_obstacle_height_m',
                     'mark_threshold', 'costmap_resolution', 'costmap_size_m', 'tf_timeout_s')
@@ -126,6 +139,8 @@ class DepthObstacleNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self._camera_info = None
+        self._depth_camera_info = None
+        self._extrinsics_cd = None
         self._depth_cache = {}
         self._boxes = {}
         self._pending = {}
@@ -140,6 +155,13 @@ class DepthObstacleNode(Node):
         self.create_subscription(
             CameraInfo, str(self.p['camera_info_topic']), self._on_camera_info,
             qos_profile_sensor_data)
+        self.create_subscription(
+            CameraInfo, str(self.p['depth_camera_info_topic']), self._on_depth_camera_info,
+            qos_profile_sensor_data)
+        extrinsics_cls = try_import_extrinsics_msg() if str(self.p['extrinsics_topic']).strip() else None
+        if extrinsics_cls is not None:
+            self.create_subscription(
+                extrinsics_cls, str(self.p['extrinsics_topic']), self._on_extrinsics, 2)
         if bool(self.p['ball_mask']):
             self.create_subscription(
                 Detection2DArray, str(self.p['detections_topic']), self._on_detections,
@@ -183,6 +205,46 @@ class DepthObstacleNode(Node):
             k = np.asarray(msg.k, dtype=float).reshape(3, 3)
             if np.isfinite(k).all() and k[0, 0] > 0.0 and k[1, 1] > 0.0:
                 self._camera_info = msg
+
+    def _on_depth_camera_info(self, msg: CameraInfo) -> None:
+        if msg.width > 0 and msg.height > 0 and len(msg.k) == 9:
+            k = np.asarray(msg.k, dtype=float).reshape(3, 3)
+            if np.isfinite(k).all() and k[0, 0] > 0.0 and k[1, 1] > 0.0:
+                self._depth_camera_info = msg
+
+    def _on_extrinsics(self, msg) -> None:
+        parsed = parse_extrinsics_msg(msg)
+        if parsed is not None:
+            self._extrinsics_cd = parsed
+
+    def _resolve_depth_info(self, depth_frame: str, depth_shape: tuple[int, int]):
+        dh, dw = depth_shape
+        for cand in (self._depth_camera_info, self._camera_info):
+            if cand is None:
+                continue
+            if int(cand.width) == dw and int(cand.height) == dh:
+                if not depth_frame or not cand.header.frame_id or cand.header.frame_id == depth_frame:
+                    return cand
+        return None
+
+    def _depth_color_cal(self, color_info: CameraInfo, depth_info: CameraInfo,
+                         color_frame: str, depth_frame: str, stamp) -> DepthColorCalibration | None:
+        kc = np.asarray(color_info.k, dtype=np.float64).reshape(3, 3)
+        if not depth_frame or depth_frame == color_frame:
+            return DepthColorCalibration.aligned(kc, int(color_info.width), int(color_info.height))
+        kd = np.asarray(depth_info.k, dtype=np.float64).reshape(3, 3)
+        try:
+            t_cd = self._transform(color_frame, depth_frame, stamp)
+            r_cd, t_vec = t_cd[:3, :3], t_cd[:3, 3]
+        except (TransformException, ValueError):
+            if self._extrinsics_cd is None:
+                return None
+            r_cd, t_vec = self._extrinsics_cd
+        return DepthColorCalibration(
+            k_color=kc, color_width=int(color_info.width), color_height=int(color_info.height),
+            k_depth=kd, depth_width=int(depth_info.width), depth_height=int(depth_info.height),
+            r_color_from_depth=r_cd, t_color_from_depth=t_vec,
+        )
 
     def _on_depth(self, msg: Image) -> None:
         depth = self._decode_depth(msg)
@@ -252,10 +314,19 @@ class DepthObstacleNode(Node):
             except (TransformException, ValueError):
                 transform = None
             if transform is not None:
+                depth_mm = None
+                depth_cal = None
+                if nearest is not None:
+                    d_arr, d_frame, d_stamp = nearest
+                    d_info = self._resolve_depth_info(d_frame, d_arr.shape[:2])
+                    if d_info is not None:
+                        depth_cal = self._depth_color_cal(info, d_info, frame, d_frame, d_stamp)
+                        if depth_cal is not None:
+                            depth_mm = d_arr
                 self.masker.observe(
                     key * 1e-9, boxes, int(info.width), int(info.height),
                     np.asarray(info.k).reshape(3, 3), transform,
-                    depth_mm=nearest[0] if nearest is not None else None)
+                    depth_mm=depth_mm, depth_cal=depth_cal)
         matched = [p_key for p_key in list(self._pending) if abs(p_key - key) <= 5_000_000]
         for p_key in matched:
             _, depth_msg, depth = self._pending.pop(p_key)
@@ -273,9 +344,10 @@ class DepthObstacleNode(Node):
         self.masker.observe_point(stamp_ns(msg.header.stamp) * 1e-9, point[:3])
 
     def _process_depth(self, msg: Image, depth: np.ndarray) -> None:
-        info = self._camera_info
-        frame = msg.header.frame_id or (info.header.frame_id if info is not None else '')
-        if (info is None or not frame or depth.shape != (int(info.height), int(info.width))):
+        depth_frame = msg.header.frame_id
+        d_info = self._resolve_depth_info(depth_frame, depth.shape[:2])
+        frame = depth_frame or (d_info.header.frame_id if d_info is not None else '')
+        if d_info is None or not frame or depth.shape != (int(d_info.height), int(d_info.width)):
             return
         try:
             odom_from_cam = self._transform(str(self.p['odom_frame']), frame, msg.header.stamp)
@@ -286,11 +358,17 @@ class DepthObstacleNode(Node):
             return
         key = stamp_ns(msg.header.stamp)
         boxes = self._nearest_boxes(key) or []
-        k = np.asarray(info.k, dtype=float).reshape(3, 3)
-        masked = (self.masker.mask_depth(key * 1e-9, depth, k, cam_from_odom, boxes)
+        k_depth = np.asarray(d_info.k, dtype=float).reshape(3, 3)
+        depth_cal = None
+        if boxes and self._camera_info is not None:
+            color_frame = self._camera_info.header.frame_id or frame
+            depth_cal = self._depth_color_cal(self._camera_info, d_info, color_frame, frame, msg.header.stamp)
+            if depth_cal is None and frame != color_frame:
+                boxes = []  # Cannot map color boxes without depth->color extrinsics.
+        masked = (self.masker.mask_depth(key * 1e-9, depth, k_depth, cam_from_odom, boxes, depth_cal=depth_cal)
                   if bool(self.p['ball_mask']) else depth)
         robot_xy = tuple(odom_from_base[:2, 3])
-        points = self.grid.extract_points_cam(masked, k, odom_from_cam, robot_xy)
+        points = self.grid.extract_points_cam(masked, k_depth, odom_from_cam, robot_xy)
         now = time.monotonic()
         if (bool(self.p['publish_cloud'])
                 and now - self._last_cloud_wall >= 1.0 / float(self.p['cloud_rate_hz'])):
@@ -298,7 +376,7 @@ class DepthObstacleNode(Node):
             self._last_cloud_wall = now
         if bool(self.p['publish_local_costmap']):
             stamp_s = key * 1e-9
-            self.grid.update(stamp_s, masked, k, odom_from_cam, robot_xy)
+            self.grid.update(stamp_s, masked, k_depth, odom_from_cam, robot_xy)
             grid, origin = self.grid.to_grid(stamp_s, robot_xy)
             costmap = OccupancyGrid()
             costmap.header.stamp = msg.header.stamp

@@ -679,7 +679,8 @@ class BallDepthMasker:
         return self._update_point(stamp_s, point)
 
     def observe(self, stamp_s: float, ball_boxes_uvwh: Sequence[tuple[float, float, float, float]],
-                width: int, height: int, K, T_odom_cam, depth_mm=None) -> np.ndarray | None:
+                width: int, height: int, K, T_odom_cam, depth_mm=None,
+                depth_cal=None) -> np.ndarray | None:
         """Update 3D odom ball state from image-pixel [u_center, v_center, bw, bh] boxes."""
         if not ball_boxes_uvwh:
             return None
@@ -701,7 +702,16 @@ class BallDepthMasker:
             p_depth = None
             if depth_mm is not None:
                 arr = np.asarray(depth_mm)
-                if arr.ndim == 2 and arr.shape == (height, width):
+                z_m = None
+                if depth_cal is not None and not depth_cal.is_aligned and arr.ndim == 2:
+                    from .depth_projection import sample_depth_in_color_roi
+                    z_m = sample_depth_in_color_roi(
+                        arr.astype(np.float64) * 1e-3,
+                        u - 0.25 * bw, v - 0.25 * bh,
+                        u + 0.25 * bw, v + 0.25 * bh,
+                        depth_cal, z_min=0.25, z_max=6.0, min_samples=3,
+                    )
+                elif arr.ndim == 2 and arr.shape == (height, width):
                     x0 = max(0, int(math.floor(u - 0.25 * bw)))
                     x1 = min(width, int(math.ceil(u + 0.25 * bw)) + 1)
                     y0 = max(0, int(math.floor(v - 0.25 * bh)))
@@ -710,10 +720,11 @@ class BallDepthMasker:
                     valid = patch[(patch >= 250) & (patch <= 6000)]
                     if valid.size >= 3:
                         z_m = float(np.median(valid)) * 1e-3
-                        # Push front surface back by one ball radius along viewing ray.
-                        p_c = ray_c * z_m
-                        p_c = p_c * (1.0 + self.ball_radius_m / max(1e-6, float(np.linalg.norm(p_c))))
-                        p_depth = p_oc + R_oc @ p_c
+                if z_m is not None:
+                    # Push front surface back by one ball radius along viewing ray.
+                    p_c = ray_c * z_m
+                    p_c = p_c * (1.0 + self.ball_radius_m / max(1e-6, float(np.linalg.norm(p_c))))
+                    p_depth = p_oc + R_oc @ p_c
 
             p_ground = None
             ray_o = R_oc @ ray_c
@@ -746,7 +757,8 @@ class BallDepthMasker:
         return self._update_point(stamp_s, best_p)
 
     def mask_depth(self, stamp_s: float, depth_mm: np.ndarray, K, T_cam_odom=None,
-                   direct_boxes_uvwh: Sequence[tuple[float, float, float, float]] | None = None
+                   direct_boxes_uvwh: Sequence[tuple[float, float, float, float]] | None = None,
+                   depth_cal=None,
                    ) -> np.ndarray:
         """Zero out pixels covering the tracked 3D ball (and any direct 2D detections)."""
         h, w = depth_mm.shape[:2]
@@ -754,14 +766,23 @@ class BallDepthMasker:
         copied = False
 
         if direct_boxes_uvwh:
-            out = depth_mm.copy()
-            copied = True
-            for u, v, bw, bh in direct_boxes_uvwh:
-                x0 = max(0, int(math.floor(u - 0.5 * bw)) - self.direct_margin_px)
-                x1 = min(w, int(math.ceil(u + 0.5 * bw)) + self.direct_margin_px)
-                y0 = max(0, int(math.floor(v - 0.5 * bh)) - self.direct_margin_px)
-                y1 = min(h, int(math.ceil(v + 0.5 * bh)) + self.direct_margin_px)
-                out[y0:y1, x0:x1] = 0
+            if depth_cal is not None and not depth_cal.is_aligned:
+                from .depth_projection import mask_color_boxes_in_native_depth
+                out = mask_color_boxes_in_native_depth(
+                    depth_mm, direct_boxes_uvwh, depth_cal,
+                    margin_depth_px=self.direct_margin_px,
+                    z_min=0.20, z_max=6.0, depth_scale=1e-3,
+                )
+                copied = True
+            else:
+                out = depth_mm.copy()
+                copied = True
+                for u, v, bw, bh in direct_boxes_uvwh:
+                    x0 = max(0, int(math.floor(u - 0.5 * bw)) - self.direct_margin_px)
+                    x1 = min(w, int(math.ceil(u + 0.5 * bw)) + self.direct_margin_px)
+                    y0 = max(0, int(math.floor(v - 0.5 * bh)) - self.direct_margin_px)
+                    y1 = min(h, int(math.ceil(v + 0.5 * bh)) + self.direct_margin_px)
+                    out[y0:y1, x0:x1] = 0
 
         if self._pos_odom is not None and T_cam_odom is not None:
             dt = float(stamp_s) - self._last_seen_s

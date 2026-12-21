@@ -21,9 +21,15 @@ public:
   ImageViewerNode() : Node("image_viewer_node") {
     const std::string color_topic = declare_parameter<std::string>(
         "color_topic", "/camera/camera/color/image_raw");
-    const std::string depth_topic = declare_parameter<std::string>(
-        "depth_topic", "/camera/camera/aligned_depth_to_color/image_raw");
+    const bool align_depth = declare_parameter<bool>("align_depth", false);
+    std::string depth_topic = declare_parameter<std::string>("depth_topic", "");
+    if (depth_topic.empty()) {
+      depth_topic = align_depth
+          ? "/camera/camera/aligned_depth_to_color/image_raw"
+          : "/camera/camera/depth/image_rect_raw";
+    }
     display_ = declare_parameter<bool>("display", true);
+    max_display_width_ = declare_parameter<int>("max_display_width", 640);
 
     const auto sensor_qos = rclcpp::SensorDataQoS().keep_last(2);
 
@@ -90,13 +96,23 @@ private:
     cv::applyColorMap(depth_for_display, depth_color, cv::COLORMAP_JET);
     depth_color.setTo(cv::Scalar(0, 0, 0), invalid_mask);
 
+    cv::Mat color_display = color_cv->image;
+    if (max_display_width_ > 0 && color_display.cols > max_display_width_) {
+      const int scaled_h = std::max(
+          1, static_cast<int>(std::lround(
+                 static_cast<double>(color_display.rows) * max_display_width_ /
+                 static_cast<double>(color_display.cols))));
+      cv::resize(color_cv->image, color_display, cv::Size(max_display_width_, scaled_h),
+                 0.0, 0.0, cv::INTER_AREA);
+    }
+
     cv::Mat resized_depth;
-    cv::resize(depth_color, resized_depth, color_cv->image.size(), 0.0, 0.0,
+    cv::resize(depth_color, resized_depth, color_display.size(), 0.0, 0.0,
                cv::INTER_NEAREST);
 
-    // Show color and aligned depth in one window.
+    // Show color and depth in one window.
     cv::Mat combined;
-    cv::hconcat(color_cv->image, resized_depth, combined);
+    cv::hconcat(color_display, resized_depth, combined);
     cv::imshow(window_name_, combined);
     cv::waitKey(1);
   }
@@ -104,6 +120,7 @@ private:
   static constexpr const char *window_name_ = "RGB and Depth Images";
 
   bool display_ = true;
+  int max_display_width_ = 640;
   sensor_msgs::msg::Image::ConstSharedPtr latest_color_;
   sensor_msgs::msg::Image::ConstSharedPtr latest_depth_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr color_subscription_;

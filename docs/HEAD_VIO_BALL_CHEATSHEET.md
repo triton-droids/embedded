@@ -64,7 +64,7 @@ python3 scripts/sts3215_bench/calibrate_sts3215.py --port /dev/ttyUSB0 --check -
 
 ## 4. Full Stack One-Command Launch (Recommended)
 
-### Step A — Start Everything on Jetson (60 FPS RGB + 30 FPS Depth/IR/VIO + YOLO + 3D EKF + Causal DBN + Web UI)
+### Step A — Start Everything on Jetson (Decoupled 1280×720@30 RGB + 640×480@30 Native Depth/IR/VIO + YOLO + 3D EKF + Causal DBN + Web UI)
 ```bash
 # On Jetson (or over SSH):
 ./scripts/run_head_vio_ball.sh
@@ -75,8 +75,9 @@ Useful environment overrides:
 # Use body/ground IMU (daisy-chained MPU9250 or torso BNO085 on /imu/data_raw) to lock Roll/Pitch and eliminate Z drift
 ATTITUDE_SOURCE=imu ./scripts/run_head_vio_ball.sh
 
-# Conservative 30/30 FPS mode (lowest CPU / brightest indoor exposure)
-COLOR_PROFILE=640,480,30 ./scripts/run_head_vio_ball.sh
+# Ultra-high-res far-field RGB (1080p15) or legacy 640x480 + align_depth fallback
+COLOR_PROFILE=1920,1080,15 ./scripts/run_head_vio_ball.sh
+COLOR_PROFILE=640,480,30 ALIGN_DEPTH=true ./scripts/run_head_vio_ball.sh
 
 # Disable YOLO or Depth (pure VIO + Web Slider bench test)
 ENABLE_YOLO=false ENABLE_DEPTH=false ./scripts/run_head_vio_ball.sh
@@ -119,8 +120,8 @@ export ROS_DOMAIN_ID=20
 ros2 launch humanoid_localization vio_d435.launch.py \
   head_source:=pico camera_upside_down:=true \
   camera_yaw:=-1.570796 head_imu_yaw:=1.570796 \
-  enable_color:=true enable_depth:=true \
-  color_profile:=640,480,60 infra_profile:=640,480,30 \
+  enable_color:=true enable_depth:=true align_depth:=false \
+  color_profile:=1280,720,30 infra_profile:=640,480,30 \
   enable_web_ui:=true web_host:=127.0.0.1 web_port:=8765
 ```
 
@@ -183,8 +184,9 @@ python3 scripts/sts3215_bench/sts3215_web/server.py --mock --http-port 8765
 | `/tf` (`base_link -> camera_link`) | 50 Hz | Dynamic head forward kinematics from STS3215 encoders |
 | `/visual_slam/tracking/odometry` | 30 Hz | cuVSLAM camera pose (`camera_link`) |
 | `/localization/odom` | 30 Hz | Robot base pose in `world` (`vio_localizer`) |
-| `/camera/camera/color/image_raw` | 60 Hz | D435 RGB (raw upside-down) |
-| `/camera/camera/aligned_depth_to_color/image_raw` | 30 Hz | Passive stereo depth aligned to RGB (`emitter_enabled=0`) |
+| `/camera/camera/color/image_raw` | 30 Hz | D435 high-res RGB (default `1280x720x30`, configurable `1920x1080x15/30`) |
+| `/camera/camera/depth/image_rect_raw` | 30 Hz | Passive stereo native `640x480` depth (`emitter_enabled=0`, `align_depth:=false` default; projected locally to color via TF/extrinsics) |
+| `/camera/camera/aligned_depth_to_color/image_raw` | 30 Hz | Legacy aligned depth fallback (only active when `align_depth:=true`) |
 | `/vision/ball_detections` | ~58 Hz | Raw post-NMS multi-candidate ball bboxes (pre-2D-tracker, fed directly to 3D EKF) |
 | `/vision/ball_roi_hint` | 20 Hz | 3D-EKF-projected pixel prior `(u, v)` guiding secondary ROI crop-and-zoom on misses |
 | `/vision/target_track` | ~58 Hz | Legacy 2D-tracked ball bbox (`score=0` = coasting prediction; automatic fallback) |

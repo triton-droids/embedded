@@ -70,6 +70,7 @@ def _build_head_nodes(context):
                 'enable_web_ui': val('enable_web_ui').strip().lower() == 'true',
                 'web_host': val('web_host'),
                 'web_port': int(val('web_port')),
+                'align_depth': val('align_depth').strip().lower() == 'true',
             }])]
     raise ValueError(f"head_source must be 'static' or 'pico', got {source!r}")
 
@@ -83,10 +84,11 @@ def generate_launch_description():
         parameters=[{
             'enable_color': ParameterValue(arg('enable_color'), value_type=bool),
             'enable_depth': ParameterValue(arg('enable_depth'), value_type=bool),
-            'align_depth.enable': ParameterValue(arg('enable_depth'), value_type=bool),
+            'align_depth.enable': ParameterValue(arg('align_depth'), value_type=bool),
             'depth_module.depth_profile': arg('infra_profile'),
             'rgb_camera.color_profile': arg('color_profile'),
             'enable_infra1': True, 'enable_infra2': True,
+            'publish_tf': True,
             # Passive stereo: the projected pattern moves with the camera and would
             # be tracked as static scenery.
             'depth_module.emitter_enabled': 0,
@@ -106,13 +108,15 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('start_camera', default_value='true'),
         DeclareLaunchArgument('enable_depth', default_value='false',
-                              description='Enable passive D435 depth + align_depth_to_color (emitter stays OFF for VIO)'),
+                              description='Enable passive D435 native depth stream (emitter stays OFF for VIO)'),
+        DeclareLaunchArgument('align_depth', default_value='false',
+                              description='Enable legacy align_depth_to_color (false uses native depth + extrinsic projection)'),
         DeclareLaunchArgument('enable_color', default_value='false',
                               description='Enable D435 RGB color stream (for ball detection / RGB view)'),
-        DeclareLaunchArgument('color_profile', default_value='640,480,30',
+        DeclareLaunchArgument('color_profile', default_value='1280,720,30',
                               description='D435 RGB width,height,fps'),
         DeclareLaunchArgument('infra_profile', default_value='640,480,30',
-                              description='D435 infrared width,height,fps'),
+                              description='D435 infrared and native depth width,height,fps (must match)'),
         DeclareLaunchArgument('attitude_source', default_value='vo', choices=['vo', 'imu'],
                               description='vo: attitude from VO; imu: quaternion on imu_topic'),
         DeclareLaunchArgument('imu_topic', default_value='/imu/data_raw',
