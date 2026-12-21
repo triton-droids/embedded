@@ -21,7 +21,9 @@ setup(
     license='MIT',
     entry_points={
         'console_scripts': [
+            'action_mux_node = humanoid_bringup.action_mux_node:main',
             'pico_head_bridge = humanoid_bringup.pico_head_bridge:main',
+            'triton_head_adapter = humanoid_bringup.triton_head_adapter:main',
         ],
     },
 )

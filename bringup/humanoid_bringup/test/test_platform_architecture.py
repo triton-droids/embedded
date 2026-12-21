@@ -232,6 +232,33 @@ def test_ball_chase_launch_platform_dispatch():
     assert 'platform' in mod.ROBOT_FORWARD
     assert 'booster_dry_run' in mod.ROBOT_FORWARD
 
+    def _eval_plat_if(overrides: dict[str, str]):
+        ctx = LaunchContext()
+        for ent in desc.entities:
+            if isinstance(ent, DeclareLaunchArgument):
+                ent.visit(ctx)
+        for k, v in overrides.items():
+            ctx.launch_configurations[k] = v
+        return _node_executables(mod._build_platform_interface_actions(ctx), ctx)
+
+    # P0/P1 wiring: default Triton launches NEITHER gaze_tracker_node NOR action_mux_node.
+    assert _eval_plat_if({}) == set()
+    # Non-Triton platforms automatically wire both gaze_tracker_node and action_mux_node.
+    for plat in ('booster_k1', 'booster_t1'):
+        nodes = _eval_plat_if({'platform': plat})
+        assert ('humanoid_vision', 'gaze_tracker_node') in nodes
+        assert ('humanoid_bringup', 'action_mux_node') in nodes
+    # Explicit opt-in on Triton and opt-out on Booster.
+    assert ('humanoid_vision', 'gaze_tracker_node') in _eval_plat_if(
+        {'platform': 'triton', 'enable_gaze_tracking': 'true'}
+    )
+    assert ('humanoid_bringup', 'action_mux_node') in _eval_plat_if(
+        {'platform': 'triton', 'enable_platform_mux': 'true'}
+    )
+    assert _eval_plat_if(
+        {'platform': 'booster_k1', 'enable_gaze_tracking': 'false', 'enable_platform_mux': 'false'}
+    ) == set()
+
 
 # ------------------------------------------------------------------ 5. Package partition & build_platform.sh
 def _read_manifest(path: Path) -> list[str]:

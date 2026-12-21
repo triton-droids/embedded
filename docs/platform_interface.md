@@ -216,12 +216,12 @@ kick:
 
 ## 6. 现有话题向新接口的迁移路线
 
-本次结构整理**不改动现有节点的话题行为**。后续从现有零散话题迁移到 `platform_interfaces` 的推荐映射与优先级如下：
+默认 `platform:=triton` 启动**保持原有节点与话题行为不变**；P0 与 P1 的统一接口节点已实现，并在非 Triton 平台（如 `booster_k1`/`booster_t1`）上自动启用（Triton 上可通过参数显式 opt-in）。迁移状态与剩余优先级如下：
 
-| 优先级 | 现有节点 / 话题 | 目标统一接口 | 迁移要点 |
-|---|---|---|---|
-| **P0** | `humanoid_vision/track_node` → `/head/servo_target_rad`, `/head/tilt_target_rad` | `gaze_tracker` → `/platform/gaze_target` (`GazeTarget`) | 将视觉误差 + VOR 计算与 STS3215 舵机限位/方向符号解耦；由 Triton 头部适配器把 `GazeTarget` 转为 `/head/servo_target_rad` 与 `/head/tilt_target_rad`（保持单写者） |
-| **P1** | `humanoid_task_bt` + `avoidance_node` (`/ball_chase/cmd_vel`, `/walk/kick`, `/mode_manager/request`, `/task_bt/head_yaw_rad`) | 统一聚合节点或 `task_bt_node` / `avoidance_node` 末端输出 `/platform/high_level_action` (`HighLevelAction`) | 在 `avoidance_node` 之后加轻薄 ActionMux（或在各平台适配器同时订阅过渡），统一注入 `valid_until` 截止时间戳 |
-| **P2** | `humanoid_mode_manager/ros/node.py` 直接调用 `/control_core/*` | `mode_manager` 仅消费 `/platform/status` 并通过 `HighLevelAction.mode_request` 请求模式切换 | 将 `ENABLING/HOMING/GANTRY` 等 Triton 电机生命周期下沉到 Triton 平台适配器，通用层只关心 `STAND/WALK/KICK/FALLING/FALLEN/GETUP/ESTOP` |
-| **P3** | `humanoid_safety` 混合通用检查与 RobStride CAN 检查 | 拆分通用 `safety_node`（IMU/跌倒/急停）与平台健康插件（Triton CAN/温度/力矩 → `PlatformStatus`） | 保持 `/safety/estop` 锁存与单写者安全语义不变 |
-| **P4** | 相机与 IMU 话题命名（`/camera/camera/...`, `/imu/data_raw`） | 统一通过 Launch 参数或平台适配器重映射到 `/camera/color/*`、`/imu/data` | 消除 `vision_node`、`track_node`、`avoidance_node` 中默认 D435 双层 `/camera/camera/` 命名空间假设 |
+| 优先级 | 状态 | 现有节点 / 话题 | 目标统一接口 | 迁移要点 |
+|---|---|---|---|---|
+| **P0** | **已实现**（Booster 默认启用 / Triton opt-in） | `humanoid_vision/track_node` → `/head/servo_target_rad`, `/head/tilt_target_rad` | `humanoid_vision/gaze_tracker_node` → `/platform/gaze_target` (`GazeTarget`) + `humanoid_bringup/triton_head_adapter` | 已将视觉误差 + 2 轴 VOR 解耦为 REP-103 `GazeTarget`（无 STS3215 限位/符号耦合）；Triton 端提供 `triton_head_adapter` 承接 STS3215 限位与看门狗语义，默认仍保留 `track_node` 零回归 |
+| **P1** | **已实现**（Booster 默认启用 / Triton opt-in） | `humanoid_task_bt` + `avoidance_node` (`/ball_chase/cmd_vel`, `/walk/kick`, `/mode_manager/request`, `/task_bt/head_yaw_rad`) | `humanoid_bringup/action_mux_node` → `/platform/high_level_action` (`HighLevelAction`) | 聚合速度、视线目标、一次性踢球/模式请求与 `/safety/estop`（fail-closed 归零+阻尼），严格单调收紧 `valid_until`；由 `ball_chase.launch.py` 的 `enable_platform_mux:=auto` 自动接线 |
+| **P2** | 待办 | `humanoid_mode_manager/ros/node.py` 直接调用 `/control_core/*` | `mode_manager` 仅消费 `/platform/status` 并通过 `HighLevelAction.mode_request` 请求模式切换 | 将 `ENABLING/HOMING/GANTRY` 等 Triton 电机生命周期下沉到 Triton 平台适配器，通用层只关心 `STAND/WALK/KICK/FALLING/FALLEN/GETUP/ESTOP` |
+| **P3** | 待办 | `humanoid_safety` 混合通用检查与 RobStride CAN 检查 | 拆分通用 `safety_node`（IMU/跌倒/急停）与平台健康插件（Triton CAN/温度/力矩 → `PlatformStatus`） | 保持 `/safety/estop` 锁存与单写者安全语义不变 |
+| **P4** | 待办 | 相机与 IMU 话题命名（`/camera/camera/...`, `/imu/data_raw`） | 统一通过 Launch 参数或平台适配器重映射到 `/camera/color/*`、`/imu/data` | 消除 `vision_node`、`track_node`、`avoidance_node` 中默认 D435 双层 `/camera/camera/` 命名空间假设 |

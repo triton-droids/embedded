@@ -199,6 +199,87 @@ def _build_avoidance_actions(context):
         }],
     )]
 
+def _resolve_auto_flag(requested: str, platform: str) -> bool:
+    """Resolve 'auto' to True for non-Triton platforms, False for Triton (legacy unchanged)."""
+    mode = requested.strip().lower()
+    if mode in ('true', '1'):
+        return True
+    if mode in ('false', '0'):
+        return False
+    if mode == 'auto':
+        return platform != 'triton'
+    raise ValueError(f'Expected auto, true or false, got {requested!r}')
+
+
+def _build_platform_interface_actions(context):
+    """Start generic GazeTrackerNode (P0) and ActionMuxNode (P1) when enabled.
+
+    Default 'auto' enables both for non-Triton platforms (e.g. booster_k1 / booster_t1)
+    while leaving default platform:=triton 100% unchanged (legacy track_node + direct topics).
+    """
+    platform = LaunchConfiguration('platform').perform(context).strip().lower()
+    gaze_enabled = _resolve_auto_flag(
+        LaunchConfiguration('enable_gaze_tracking').perform(context), platform)
+    mux_enabled = _resolve_auto_flag(
+        LaunchConfiguration('enable_platform_mux').perform(context), platform)
+    if not gaze_enabled and not mux_enabled:
+        return []
+
+    world_model = LaunchConfiguration('world_model').perform(context).strip().lower() == 'true'
+    use_bt = LaunchConfiguration('use_bt').perform(context).strip().lower() == 'true'
+    bt_head_search = LaunchConfiguration('bt_head_search').perform(context).strip().lower() == 'true'
+
+    raw_target = LaunchConfiguration('head_target_topic').perform(context).strip()
+    target_topic = raw_target if raw_target else (
+        '/ball_chase/head_target' if world_model else '/vision/target_center')
+    raw_fallback = LaunchConfiguration('head_fallback_topic').perform(context).strip()
+    fallback_topic = raw_fallback if raw_fallback else (
+        '/task_bt/head_yaw_rad' if (use_bt and bt_head_search) else '')
+
+    actions = []
+    if gaze_enabled:
+        actions.append(Node(
+            package='humanoid_vision',
+            executable='gaze_tracker_node',
+            name='gaze_tracker_node',
+            output='screen',
+            parameters=[{
+                'target_topic': target_topic,
+                'fallback_yaw_topic': fallback_topic,
+                'imu_topic': '/imu/data',
+                'gaze_topic': '/platform/gaze_target',
+                'allow_off_image': world_model,
+                'enable_pitch': True,
+                'target_timeout_s': float(LaunchConfiguration('vision_target_timeout_s').perform(context)),
+                'vor_yaw_gain': float(LaunchConfiguration('head_vor_gain').perform(context)),
+                'vor_pitch_gain': float(LaunchConfiguration('head_pitch_vor_gain').perform(context)),
+                'yaw_min_rad': float(LaunchConfiguration('head_min_angle_rad').perform(context)),
+                'yaw_max_rad': float(LaunchConfiguration('head_max_angle_rad').perform(context)),
+                'max_yaw_speed_rad_s': float(LaunchConfiguration('head_max_speed_rad_s').perform(context)),
+                'max_yaw_accel_rad_s2': float(LaunchConfiguration('head_max_accel_rad_s2').perform(context)),
+                'max_pitch_speed_rad_s': float(LaunchConfiguration('head_pitch_max_speed_rad_s').perform(context)),
+                'max_pitch_accel_rad_s2': float(LaunchConfiguration('head_pitch_max_accel_rad_s2').perform(context)),
+            }],
+        ))
+    if mux_enabled:
+        actions.append(Node(
+            package='humanoid_bringup',
+            executable='action_mux_node',
+            name='action_mux_node',
+            output='screen',
+            parameters=[{
+                'cmd_vel_topic': '/ball_chase/cmd_vel',
+                'gaze_topic': '/platform/gaze_target',
+                'head_yaw_fallback_topic': fallback_topic,
+                'walk_kick_topic': '/walk/kick',
+                'mode_request_topic': '/mode_manager/request',
+                'estop_topic': '/safety/estop',
+                'output_topic': '/platform/high_level_action',
+            }],
+        ))
+    return actions
+
+
 def generate_launch_description():
     arg = LaunchConfiguration
     head_target = PythonExpression([
@@ -346,6 +427,7 @@ def generate_launch_description():
         # ball_chase_depth_obstacles and Nav2 STVL) so it never depends on a
         # world -> odom transform even when enable_vio:=true.
         OpaqueFunction(function=_build_avoidance_actions),
+        OpaqueFunction(function=_build_platform_interface_actions),
         Node(package='humanoid_task_bt', executable='bt_web_monitor', name='bt_web_monitor',
              condition=IfCondition(PythonExpression([
                  "'", arg('use_bt'), "' == 'true' and '", arg('bt_web'), "' == 'true'"])),
@@ -396,7 +478,17 @@ def generate_launch_description():
                'stvl_backend', default_value='auto',
                choices=['auto', 'nav2', 'python', 'external'],
                description='With avoidance:=B|stvl: auto picks nav2 STVL if installed else '
-                           'python voxel fallback; external assumes a perception container runs Nav2 STVL')]
+                           'python voxel fallback; external assumes a perception container runs Nav2 STVL'),
+           DeclareLaunchArgument(
+               'enable_gaze_tracking', default_value='auto',
+               choices=['auto', 'true', 'false'],
+               description='Start generic 2-axis gaze_tracker_node (/platform/gaze_target): '
+                           'auto enables on non-Triton platforms and keeps Triton legacy track_node unchanged'),
+           DeclareLaunchArgument(
+               'enable_platform_mux', default_value='auto',
+               choices=['auto', 'true', 'false'],
+               description='Start generic action_mux_node (/platform/high_level_action): '
+                           'auto enables on non-Triton platforms and keeps Triton legacy topics unchanged')]
         + [DeclareLaunchArgument(name, default_value=PathJoinSubstitution(parts))
            for name, parts in paths]
         + [SetEnvironmentVariable('ROS_DOMAIN_ID', arg('ros_domain_id')),
