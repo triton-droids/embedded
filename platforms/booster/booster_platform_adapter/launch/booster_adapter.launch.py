@@ -1,4 +1,4 @@
-"""Standalone dry-run launch for the Booster K1/T1 platform adapter skeleton."""
+"""Launch the Booster K1/T1 platform adapter (dry-run stub or real SDK/ROS2-RPC)."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -16,7 +16,28 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'dry_run', default_value='true',
-            description='Run SDK stub without booster_robotics_sdk hardware calls',
+            description='true: SDK stub (zero SDK deps); false: real Booster SDK / ROS 2 RPC',
+        ),
+        DeclareLaunchArgument(
+            'sdk_backend', default_value='auto',
+            choices=['auto', 'stub', 'python_sdk', 'ros2_rpc'],
+            description='Backend when dry_run:=false (auto tries python_sdk then ros2_rpc)',
+        ),
+        DeclareLaunchArgument(
+            'sdk_domain_id', default_value='0',
+            description='FastDDS domain ID for booster_robotics_sdk_python ChannelFactory',
+        ),
+        DeclareLaunchArgument(
+            'network_interface', default_value='',
+            description='Network interface / IP for ChannelFactory (e.g. eth0 or 127.0.0.1)',
+        ),
+        DeclareLaunchArgument(
+            'robot_name', default_value='',
+            description='Optional robot_name suffix for multi-robot LocoApiTopic/<name>Req',
+        ),
+        DeclareLaunchArgument(
+            'use_soccer_mode', default_value='false',
+            description='Use RobotMode::kSoccer instead of kWalking for STAND/WALK requests',
         ),
         DeclareLaunchArgument(
             'caps_file', default_value='',
@@ -32,6 +53,11 @@ def generate_launch_description():
             parameters=[{
                 'platform_model': arg('platform_model'),
                 'dry_run': ParameterValue(arg('dry_run'), value_type=bool),
+                'sdk_backend': arg('sdk_backend'),
+                'sdk_domain_id': ParameterValue(arg('sdk_domain_id'), value_type=int),
+                'network_interface': arg('network_interface'),
+                'robot_name': arg('robot_name'),
+                'use_soccer_mode': ParameterValue(arg('use_soccer_mode'), value_type=bool),
                 'caps_file': arg('caps_file'),
             }],
         ),

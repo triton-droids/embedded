@@ -21,7 +21,23 @@ from booster_platform_adapter.adapter_node import (
     BoosterAdapterNode,
     is_stamp_expired,
     load_caps,
+    point_in_base_to_gaze_angles,
 )
+from booster_platform_adapter.sdk_protocol import (
+    FallDownStateCode,
+    GetUpVersion,
+    LocoApiId,
+    RobotMode,
+    VisualKickVersion,
+    build_change_mode_body,
+    build_get_up_body,
+    build_move_body,
+    build_rotate_head_body,
+    build_rpc_header,
+    build_visual_kick_body,
+    loco_api_req_topic,
+)
+from booster_platform_adapter.sdk_real import BoosterPythonSdkClient, BoosterRos2RpcClient
 from booster_platform_adapter.sdk_stub import BoosterSdkStub
 
 
@@ -249,3 +265,187 @@ def test_booster_launch_smoke_fake_high_level_action():
     assert '[BOOSTER_SDK_STUB] B1LocoClient::RotateHead(pitch=0.150, yaw=0.350)' in output, output
     assert '[BOOSTER_SDK_STUB] B1LocoClient::VisualKick + rt/kick_ball(type=kick, foot=left' in output, output
     assert '[BOOSTER_SDK_STUB] B1LocoClient::GetUp()' in output, output
+
+
+def test_sdk_protocol_wire_format_matches_upstream():
+    import json
+
+    assert int(LocoApiId.kChangeMode) == 2000
+    assert int(LocoApiId.kMove) == 2001
+    assert int(LocoApiId.kRotateHead) == 2004
+    assert int(LocoApiId.kGetUp) == 2008
+    assert int(LocoApiId.kShoot) == 2024
+    assert int(LocoApiId.kVisualKick) == 2038
+
+    assert int(RobotMode.kDamping) == 0
+    assert int(RobotMode.kPrepare) == 1
+    assert int(RobotMode.kWalking) == 2
+    assert int(RobotMode.kCustom) == 3
+    assert int(RobotMode.kSoccer) == 4
+
+    assert loco_api_req_topic() == 'LocoApiTopicReq'
+    assert loco_api_req_topic('k1_01') == 'LocoApiTopic/k1_01Req'
+    assert json.loads(build_rpc_header(LocoApiId.kMove)) == {'api_id': 2001}
+    assert json.loads(build_change_mode_body(RobotMode.kSoccer)) == {'mode': 4}
+    assert json.loads(build_move_body(0.5, -0.1, 0.2)) == {'vx': 0.5, 'vy': -0.1, 'vyaw': 0.2}
+    assert json.loads(build_rotate_head_body(0.25, -0.4)) == {'pitch': 0.25, 'yaw': -0.4}
+    assert json.loads(build_get_up_body(GetUpVersion.kV2)) == {'version': 1}
+    assert json.loads(build_visual_kick_body(True, VisualKickVersion.kV1)) == {'start': True, 'version': 0}
+
+
+def test_booster_python_sdk_client_with_mock_sdk_module():
+    """Verify exact B1LocoClient / ChannelFactory call signatures against a mock SDK."""
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeFactory:
+        def Init(self, *args):
+            calls.append(('ChannelFactory.Init', args))
+
+    class FakeClient:
+        def Init(self, *args):
+            calls.append(('B1LocoClient.Init', args))
+
+        def ChangeMode(self, mode):
+            calls.append(('ChangeMode', mode))
+            return 0
+
+        def MoveCommand(self, vx, vy, vyaw):
+            calls.append(('MoveCommand', (vx, vy, vyaw)))
+            return 0
+
+        def RotateHead(self, pitch, yaw):
+            calls.append(('RotateHead', (pitch, yaw)))
+            return 0
+
+        def VisualKick(self, start, version):
+            calls.append(('VisualKick', (start, version)))
+            return 0
+
+        def GetUp(self, *args):
+            calls.append(('GetUp', args))
+            return 0
+
+    fake_sdk = SimpleNamespace(
+        ChannelFactory=SimpleNamespace(Instance=lambda: FakeFactory()),
+        B1LocoClient=FakeClient,
+        RobotMode=SimpleNamespace(kDamping=0, kPrepare=1, kWalking=2, kCustom=3, kSoccer=4),
+        VisualKickVersion=SimpleNamespace(kV1=0, kV2=1),
+        GetUpVersion=SimpleNamespace(kV1=0, kV2=1),
+    )
+
+    client = BoosterPythonSdkClient(
+        domain_id=0,
+        network_interface='eth0',
+        robot_name='k1_01',
+        sdk_module=fake_sdk,
+    )
+    client.change_mode('kWalking')
+    client.move(0.4, 0.1, -0.2)
+    client.rotate_head(0.2, -0.3)
+    client.visual_kick('kick', 'right', 0.05, 3.0)
+    client.get_up()
+
+    assert ('ChannelFactory.Init', (0, 'eth0')) in calls
+    assert ('B1LocoClient.Init', ('k1_01',)) in calls
+    assert ('ChangeMode', 2) in calls
+    assert ('MoveCommand', (0.4, 0.1, -0.2)) in calls
+    assert ('RotateHead', (0.2, -0.3)) in calls
+    assert ('VisualKick', (True, 0)) in calls
+    assert ('GetUp', ()) in calls
+
+
+def test_booster_ros2_rpc_client_publishes_exact_rpc_req_msgs():
+    import json
+
+    published = []
+
+    class FakeRpcReqMsg:
+        def __init__(self):
+            self.uuid = ''
+            self.header = ''
+            self.body = ''
+
+    class FakePub:
+        def publish(self, msg):
+            published.append(msg)
+
+    class FakeNode:
+        def __init__(self):
+            self.created_topics = []
+
+        def create_publisher(self, msg_cls, topic, qos):
+            self.created_topics.append(topic)
+            return FakePub()
+
+    node = FakeNode()
+    client = BoosterRos2RpcClient(ros_node=node, rpc_msg_cls=FakeRpcReqMsg)
+    assert node.created_topics == ['LocoApiTopicReq']
+
+    client.change_mode('kPrepare')
+    client.move(0.3, 0.0, 0.1)
+    client.rotate_head(0.15, 0.25)
+    client.visual_kick('kick', 'left', 0.0, 2.5)
+    client.get_up()
+
+    assert len(published) == 5
+    decoded = [(json.loads(m.header)['api_id'], json.loads(m.body)) for m in published]
+    assert decoded == [
+        (2000, {'mode': 1}),
+        (2001, {'vx': 0.3, 'vy': 0.0, 'vyaw': 0.1}),
+        (2004, {'pitch': 0.15, 'yaw': 0.25}),
+        (2038, {'start': True, 'version': 0}),
+        (2008, {'version': 0}),
+    ]
+    assert all(len(m.uuid) == 32 for m in published)
+
+
+def test_point_in_base_gaze_projection_and_booster_status_callbacks():
+    import math
+    from types import SimpleNamespace
+
+    # Point straight ahead and down (x=1, y=0, z=-1) -> yaw=0, pitch=+pi/4 (REP-103 +Y down)
+    pitch, yaw = point_in_base_to_gaze_angles(1.0, 0.0, -1.0)
+    assert yaw == pytest.approx(0.0, abs=1e-6)
+    assert pitch == pytest.approx(math.pi / 4.0, abs=1e-6)
+
+    # Point left (x=1, y=1, z=0) -> yaw=+pi/4, pitch=0
+    pitch, yaw = point_in_base_to_gaze_angles(1.0, 1.0, 0.0)
+    assert yaw == pytest.approx(math.pi / 4.0, abs=1e-6)
+    assert pitch == pytest.approx(0.0, abs=1e-6)
+
+    rclpy.init()
+    try:
+        stub = BoosterSdkStub()
+        node = BoosterAdapterNode(sdk=stub)
+        try:
+            # 3D GazeTarget directly in base_link projects to RotateHead(pitch, yaw)
+            gaze = GazeTarget()
+            gaze.mode = GazeTarget.MODE_POINT_3D
+            gaze.target_point.header.frame_id = 'base_link'
+            gaze.target_point.point.x = 1.0
+            gaze.target_point.point.y = 0.0
+            gaze.target_point.point.z = -1.0
+            node._on_gaze(gaze)
+            assert stub.calls[-1].api == 'RotateHead'
+            assert stub.calls[-1].args['pitch'] == pytest.approx(math.pi / 4.0, abs=1e-4)
+            assert stub.calls[-1].args['yaw'] == pytest.approx(0.0, abs=1e-4)
+
+            # FallDownState & BatteryState map into PlatformStatus fields
+            node._on_fall_down_msg(SimpleNamespace(fall_down_state=int(FallDownStateCode.HAS_FALLEN)))
+            assert node._fallen is True
+            assert node._state == PlatformStatus.STATE_FALLEN
+
+            node._on_fall_down_msg(SimpleNamespace(fall_down_state=int(FallDownStateCode.IS_READY)))
+            assert node._fallen is False
+            assert node._state == PlatformStatus.STATE_STAND
+
+            node._on_battery_msg(SimpleNamespace(soc=82.5, voltage=49.3))
+            assert node._battery_percentage == pytest.approx(82.5)
+            assert node._battery_voltage_v == pytest.approx(49.3)
+        finally:
+            node.destroy_node()
+    finally:
+        rclpy.shutdown()
+
