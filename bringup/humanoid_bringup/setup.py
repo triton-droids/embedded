@@ -19,5 +19,9 @@ setup(
     maintainer_email='rul039@ucsd.edu',
     description='Real-robot control, safety and head-perception bringup',
     license='MIT',
-
+    entry_points={
+        'console_scripts': [
+            'pico_head_bridge = humanoid_bringup.pico_head_bridge:main',
+        ],
+    },
 )

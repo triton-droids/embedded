@@ -1,14 +1,23 @@
 # cuVSLAM (isaac_ros_visual_slam, Isaac ROS 4.6) for a physical RealSense D435
 # inside the shared perception container (enable_realsense:=true).
-# D435 has no IMU and the head pan/tilt decouples it from the body BNO085, so
-# tracking_mode defaults to 0 (pure stereo VO); vio_localizer fuses body attitude
-# on the host using TF floating_base -> camera_link from head kinematics.
+# Defaults to tracking_mode: 0 (pure stereo VO) when no head IMU is attached;
+# pass imu_fusion:=true (tracking_mode: 1) when the rigid head LSM6DSO IMU
+# (/head/imu via pico_head_bridge) is running.
 visual_slam_node:
   ros__parameters:
     num_cameras: 2
     rectified_images: true          # D435 infra1/infra2 image_rect_raw streams.
-    tracking_mode: 0                # 4.6: stereo VO (no head IMU on D435).
+    tracking_mode: 0                # 4.6: 0=stereo VO, 1=VIO (overridden by imu_fusion:=true).
     enable_imu_fusion: false        # 3.2 (JetPack 6) equivalent.
+    imu_frame: head_imu_link        # Static TF camera_link -> head_imu_link from URDF.
+    # LSM6DSO datasheet noise densities (gyro ~3.8 mdps/sqrt(Hz), accel ~60-110 ug/sqrt(Hz))
+    # inflated slightly for real-robot vibration margin.
+    gyro_noise_density: 2.0e-4      # rad/s/sqrt(Hz)
+    gyro_random_walk: 2.0e-5        # rad/s^2/sqrt(Hz)
+    accel_noise_density: 2.0e-3     # m/s^2/sqrt(Hz)
+    accel_random_walk: 3.0e-3       # m/s^3/sqrt(Hz)
+    calibration_frequency: 208.0    # LSM6DSO ODR (208 Hz via Pico SoftI2C).
+    imu_jitter_threshold_ms: 10.0
     base_frame: camera_link         # Matches full_body.urdf.xacro and realsense2_camera.
     camera_optical_frames: [camera_infra1_optical_frame, camera_infra2_optical_frame]
     # vio_localizer owns the robot base pose; keep TF free of competing odom parents.

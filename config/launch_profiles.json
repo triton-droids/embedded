@@ -123,6 +123,29 @@
         "control_rate_hz": 50.0
       }
     },
+    "head_vio_track": {
+      "description": "Standalone head VIO + dual-axis VOR tracking bench stack (Pico LSM6DSO IMU + STS3215 pan/tilt + optional vio_localizer).",
+      "package": "humanoid_bringup",
+      "launch_file": "head_vio_track.launch.py",
+      "args": {
+        "serial_port": "/dev/ttyACM0",
+        "auto_boot_repl": true,
+        "enable_torque": false,
+        "servo_max_speed_rad_s": 0.5,
+        "start_robot_state_publisher": true,
+        "start_pico_bridge": true,
+        "head_state_source": "command",
+        "start_head_tracking": true,
+        "enable_pitch_tracking": true,
+        "head_vor_gain": 0.8,
+        "head_pitch_vor_gain": 0.25,
+        "head_min_angle_rad": -1.65,
+        "head_max_angle_rad": 1.65,
+        "head_pitch_min_rad": -1.0,
+        "head_pitch_max_rad": 0.75,
+        "enable_vio": true
+      }
+    },
     "booster_k1_dry_run": {
       "description": "Generic perception/BT/avoidance stack + Booster K1 dry-run adapter skeleton (no booster_robotics_sdk).",
       "extends": "soccer_dry_run",

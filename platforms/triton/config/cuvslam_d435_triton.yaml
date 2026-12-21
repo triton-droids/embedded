@@ -1,0 +1,28 @@
+# Triton RealSense D435 + Pico LSM6DSO (208 Hz) cuVSLAM overlay reference.
+# Mirrors perception/humanoid_localization/config/cuvslam_d435.yaml (used by
+# the Isaac ROS perception container) so Triton's VIO sensor parameters are
+# documented alongside other Triton configs under platforms/triton/config/.
+visual_slam_node:
+  ros__parameters:
+    num_cameras: 2
+    rectified_images: true
+    tracking_mode: 0                 # 0=stereo VO, 1=VIO (enabled via imu_fusion:=true)
+    enable_imu_fusion: false
+    imu_frame: head_imu_link         # Static TF camera_link -> head_imu_link from Triton URDF
+    gyro_noise_density: 2.0e-4       # LSM6DSO rad/s/sqrt(Hz)
+    gyro_random_walk: 2.0e-5         # rad/s^2/sqrt(Hz)
+    accel_noise_density: 2.0e-3      # m/s^2/sqrt(Hz)
+    accel_random_walk: 3.0e-3        # m/s^3/sqrt(Hz)
+    calibration_frequency: 208.0     # LSM6DSO ODR via Pico SoftI2C
+    imu_jitter_threshold_ms: 10.0
+    base_frame: camera_link
+    camera_optical_frames: [camera_infra1_optical_frame, camera_infra2_optical_frame]
+    publish_odom_to_base_tf: false
+    publish_map_to_odom_tf: false
+    invert_odom_to_base_tf: false
+    enable_slam_visualization: false
+    enable_landmarks_view: false
+    enable_observations_view: false
+    enable_image_denoising: false
+    enable_localization_n_mapping: false
+    verbosity: 1

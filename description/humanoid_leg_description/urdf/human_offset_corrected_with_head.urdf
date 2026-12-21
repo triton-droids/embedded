@@ -579,10 +579,11 @@
     <dynamics damping="0.05"/>
   </joint>
 
+  <!-- D435 is mounted upside-down (180 deg roll about optical X): +X forward, +Y right, +Z down. -->
   <joint name="camera_joint" type="fixed">
     <parent link="neck_pitch_link"/>
     <child link="camera_link"/>
-    <origin xyz="-0.0175 0.0083 0" rpy="0 0 1.570796"/>
+    <origin xyz="-0.0175 0.0083 0" rpy="3.141593 0 1.570796"/>
   </joint>
 
   <joint name="head_imu_joint" type="fixed">
