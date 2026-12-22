@@ -3,6 +3,11 @@
 Work on the Booster K1 for RoboCup: start from Booster's own walking policy and
 train a kick from it.
 
+The aim is RoboCup 2027 (Humanoid Soccer League, Middle division); see
+[../docs/robocup-2027-qualification.md](../docs/robocup-2027-qualification.md). The Middle
+division plays with a FIFA size 3 or 4 ball on 20–30 mm artificial turf. The kick below
+was trained with a size 1 ball on a flat floor.
+
 ## Contents
 
 | Path | What it is | Source |
