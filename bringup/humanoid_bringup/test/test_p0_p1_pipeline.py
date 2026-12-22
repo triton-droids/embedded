@@ -267,7 +267,7 @@ def test_e2e_gaze_tracker_to_action_mux_to_booster_adapter():
     if not gaze_bin.is_file():
         pytest.skip(f'gaze_tracker_node binary not built yet: {gaze_bin}')
     booster_mod = pytest.importorskip('booster_platform_adapter.adapter_node')
-    stub_mod = pytest.importorskip('booster_platform_adapter.sdk_stub')
+    stub_mod = pytest.importorskip('booster_sdk_client.sdk_stub')
     BoosterAdapterNode = booster_mod.BoosterAdapterNode
     BoosterSdkStub = stub_mod.BoosterSdkStub
 

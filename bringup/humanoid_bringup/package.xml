@@ -6,7 +6,7 @@
   <maintainer email="rul039@ucsd.edu">Triton Droids</maintainer>
   <license>MIT</license>
   <buildtool_depend>ament_python</buildtool_depend>
-  <!-- Platform backends (Triton motor_control_hybrid / description or Booster booster_platform_adapter) are selected via platform:= -->
+  <!-- Platform backends (Triton motor_control_hybrid / description, or Booster booster_platform_adapter from triton-droids/robocup-simulations booster/ros/) are selected via platform:= -->
   <exec_depend>humanoid_safety</exec_depend>
   <exec_depend>humanoid_mode_manager</exec_depend>
   <exec_depend>humanoid_vision</exec_depend>

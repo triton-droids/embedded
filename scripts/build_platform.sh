@@ -6,6 +6,7 @@
 # contaminate one another (use --shared to build into top-level build/install).
 #
 # Usage:
+#   BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros \
 #   scripts/build_platform.sh booster             # Isolated build/booster + install/booster
 #   scripts/build_platform.sh triton              # Isolated build/triton  + install/triton
 #   scripts/build_platform.sh universal           # Isolated build/universal + install/universal
@@ -14,6 +15,10 @@
 #   scripts/build_platform.sh booster --shared    # Build into top-level build/ + install/
 #   scripts/build_platform.sh booster --dry-run   # Print colcon command without executing
 #   scripts/build_platform.sh booster -- --cmake-args -DCMAKE_BUILD_TYPE=Release
+#
+# The Booster packages (booster_sdk_client, booster_platform_adapter) live in
+# triton-droids/robocup-simulations under booster/ros/. The booster targets need
+# BOOSTER_ROS_DIR pointing there; colcon then searches it next to this repository.
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,7 +31,8 @@ Targets:
   universal            Build only cross-platform universal packages (build/universal, install/universal)
   triton               Build universal + Triton platform packages (build/triton, install/triton)
   booster|booster_k1|booster_t1
-                       Build universal + Booster platform packages (build/booster, install/booster)
+                       Build universal + Booster platform packages (build/booster, install/booster);
+                       needs BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros
   all                  Build universal + all platforms (top-level build/, install/)
 
 Options:
@@ -89,6 +95,7 @@ read_pkg_list() {
 }
 
 PKGS=()
+BASE_PATHS=()
 add_pkgs() {
   while IFS= read -r pkg; do
     [[ -n "$pkg" ]] && PKGS+=("$pkg")
@@ -108,8 +115,14 @@ case "$TARGET" in
     ;;
   booster|booster_k1|booster_t1)
     ISOLATED_NAME="booster"
+    if [[ -z "${BOOSTER_ROS_DIR:-}" || ! -d "${BOOSTER_ROS_DIR}/booster_platform_adapter" ]]; then
+      echo "ERROR: the Booster packages live in triton-droids/robocup-simulations (booster/ros/)." >&2
+      echo "       Set BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros and rerun." >&2
+      exit 2
+    fi
     add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
-    add_pkgs "$REPO_ROOT/platforms/booster/packages.txt"
+    PKGS+=(booster_sdk_client booster_platform_adapter)
+    BASE_PATHS+=("$BOOSTER_ROS_DIR")
     ;;
   all)
     SHARED_MODE=true
@@ -117,6 +130,10 @@ case "$TARGET" in
     for manifest in "$REPO_ROOT"/platforms/*/packages.txt; do
       [[ -f "$manifest" ]] && add_pkgs "$manifest"
     done
+    if [[ -n "${BOOSTER_ROS_DIR:-}" && -d "${BOOSTER_ROS_DIR}/booster_platform_adapter" ]]; then
+      PKGS+=(booster_sdk_client booster_platform_adapter)
+      BASE_PATHS+=("$BOOSTER_ROS_DIR")
+    fi
     ;;
   *)
     echo "ERROR: unknown target '$TARGET'" >&2
@@ -126,6 +143,9 @@ case "$TARGET" in
 esac
 
 CMD=(colcon build --symlink-install)
+if [[ ${#BASE_PATHS[@]} -gt 0 ]]; then
+  CMD+=(--base-paths "$REPO_ROOT" "${BASE_PATHS[@]}")
+fi
 INSTALL_BASE="install"
 if [[ "$SHARED_MODE" == "false" && -n "$ISOLATED_NAME" ]]; then
   INSTALL_BASE="install/${ISOLATED_NAME}"

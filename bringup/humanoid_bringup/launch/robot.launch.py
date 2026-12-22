@@ -70,6 +70,8 @@ ROBOTS = ('legs', 'full_body_arms')
 
 
 def _booster_stack(context, platform):
+    # booster_platform_adapter (and the booster_sdk_client it uses) live in
+    # triton-droids/robocup-simulations under booster/ros/; build them into the same workspace.
     arg = LaunchConfiguration
     enable_safety = flag(context, 'enable_safety')
     req_estop = arg('booster_require_estop_mode').perform(context).strip().lower()

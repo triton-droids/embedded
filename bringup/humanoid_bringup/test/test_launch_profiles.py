@@ -20,8 +20,9 @@ PACKAGE_ROOTS = {
     'humanoid_bringup': REPO_ROOT / 'bringup' / 'humanoid_bringup',
     'humanoid_ball_chase': REPO_ROOT / 'perception' / 'humanoid_ball_chase',
     'humanoid_vision': REPO_ROOT / 'perception' / 'humanoid_vision',
-    'booster_platform_adapter': REPO_ROOT / 'platforms' / 'booster' / 'booster_platform_adapter',
 }
+# Launched by profiles but kept in triton-droids/robocup-simulations (booster/ros/), not here.
+EXTERNAL_PACKAGES = {'booster_platform_adapter'}
 
 
 def test_default_profiles_json_is_valid_and_all_targets_exist():
@@ -32,9 +33,10 @@ def test_default_profiles_json_is_valid_and_all_targets_exist():
 
     for name in profiles:
         resolved = resolve_profile(name, DEFAULT_JSON)
-        assert resolved.package in PACKAGE_ROOTS
-        launch_path = PACKAGE_ROOTS[resolved.package] / 'launch' / resolved.launch_file
-        assert launch_path.is_file(), f'Missing launch target for {name}: {launch_path}'
+        if resolved.package not in EXTERNAL_PACKAGES:
+            assert resolved.package in PACKAGE_ROOTS
+            launch_path = PACKAGE_ROOTS[resolved.package] / 'launch' / resolved.launch_file
+            assert launch_path.is_file(), f'Missing launch target for {name}: {launch_path}'
         for k, v in resolved.args.items():
             assert isinstance(k, str) and isinstance(v, str)
 

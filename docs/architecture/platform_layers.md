@@ -35,7 +35,7 @@
 +-----------------------------------------------------------------------+
 |  Platform Adapter Layer (平台适配层 — 每平台独立目录 platforms/<p>/)   |
 |  - platforms/triton/  (登记并包装原地保留的 RobStride/STS3215/URDF 包) |
-|  - platforms/booster/ (K1/T1 适配节点骨架，封装 B1LocoClient + rt/*)   |
+|  - Booster K1/T1: robocup-simulations booster/ros/ (B1LocoClient + rt/*)|
 |  - 将 HighLevelAction 翻译为 SDK/驱动调用，将传感器转为统一格式        |
 +-----------------------------------------------------------------------+
 ```
@@ -57,17 +57,18 @@
 
 ### 1.2 `universal` + 按平台独立构建（无需拆分长期分支）
 
-全仓 ROS 2 / CMake 包按归属登记在以下声明式清单中（覆盖全部 16 个工作空间包，由 `test_platform_architecture.py` 强制校验无遗漏、无重复）：
+全仓 ROS 2 / CMake 包按归属登记在以下声明式清单中（覆盖全部 15 个工作空间包，由 `test_platform_architecture.py` 强制校验无遗漏、无重复）：
 
 - `platforms/universal_packages.txt`：跨平台通用包（`platform_interfaces`、`humanoid_task_bt`、`humanoid_obstacle_cpp`、`humanoid_vision`、`humanoid_localization[_cpp]`、`humanoid_ball_chase`、`humanoid_mode_manager`、`humanoid_safety`、`humanoid_bringup`）
 - `platforms/triton/packages.txt`：Triton 专用包（`control_core`、`motor_control_interfaces`、`motor_control_hybrid`、`humanoid_leg_description`、`humanoid_full_body_description`）
-- `platforms/booster/packages.txt`：Booster K1/T1 专用包（`booster_platform_adapter`）
+- Booster K1/T1 专用包（`booster_sdk_client`、`booster_platform_adapter`）不在本仓库：它们位于 [triton-droids/robocup-simulations](https://github.com/triton-droids/robocup-simulations) 的 `booster/ros/`，与其余 K1 代码放在一起。`build_platform.sh booster` 需设置 `BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros`，colcon 会同时搜索该目录。
 
 通过 `scripts/build_platform.sh` 可在不拆分 git 分支的情况下按平台选择性编译：
 
 ```bash
 scripts/build_platform.sh universal   # 仅编通用层
-scripts/build_platform.sh booster     # 仅编通用层 + Booster（完全跳过 Triton CAN/URDF）
+BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros \
+  scripts/build_platform.sh booster   # 仅编通用层 + Booster（完全跳过 Triton CAN/URDF）
 scripts/build_platform.sh triton      # 仅编通用层 + Triton（跳过 Booster）
 scripts/build_platform.sh all         # 全量构建
 ```
@@ -120,7 +121,7 @@ scripts/build_platform.sh all         # 全量构建
 | `hardware/` (`COLCON_IGNORE`) | `policy_imu_microros`, `humanoid_vision_microros`, `pico_head_firmware`, `attitude_sensing_pkg`, `humanoid_arm_description`, `robstride_gain_tuner` | **Platform (Triton)** | MCU I2C/UART/CAN | micro-ROS `/imu/data_raw`, 头部串口协议 | ESP32-S3 / RP2040 固件与 Triton 硬件调试工具 |
 | `scripts/cyber_hud` | `hud_web_bridge.py` + `static/` | **Generic** | 话题只读订阅（图像、定位、BT、安全、可选电机遥测） | HTTP/SSE/MJPEG Web HUD | 严格只读，零发布者 |
 | `evaluation/bt_jetson` | `run_real.sh`, `tools/*`（除 `fake_motors_runner.py`） | **Generic** | 离线/实机回放与性能剖析 | 评测报告与延迟统计 | 评测工具通用；`tools/fake_motors_runner.py` 为 Triton vcan `fake_robstride_motors` 台架辅助脚本 |
-| `platforms/booster/booster_platform_adapter` | `booster_adapter_node` | **Platform (Booster)** | `/platform/high_level_action`, `rt/imu/data`, `rt/odom`, `rt/joint_states`, `rt/tf` | `/platform/status`, `/imu/data`, `/odom`, `/joint_states`, `/tf`, SDK 占位调用日志 | 零 `booster_robotics_sdk` 编译依赖，用于打样验证 |
+| robocup-simulations `booster/ros/booster_platform_adapter`（外部仓库） | `booster_adapter_node` | **Platform (Booster)** | `/platform/high_level_action`, `rt/imu/data`, `rt/odom`, `rt/joint_states`, `rt/tf` | `/platform/status`, `/imu/data`, `/odom`, `/joint_states`, `/tf`, SDK 占位调用日志 | 零 `booster_robotics_sdk` 编译依赖，用于打样验证 |
 
 ---
 

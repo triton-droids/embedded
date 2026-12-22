@@ -82,7 +82,10 @@ def test_all_platform_caps_yaml_files_are_valid():
     )
     files = validator.discover_caps_files(REPO_ROOT)
     names = {p.name for p in files}
-    assert {'platform_caps.yaml', 'platform_caps_k1.yaml', 'platform_caps_t1.yaml'} <= names
+    # The Booster manifests moved to triton-droids/robocup-simulations
+    # (booster/ros/booster_sdk_client/booster_sdk_client/caps/); validate them with
+    # scripts/validate_platform_caps.py <path>...
+    assert {'platform_caps.yaml'} <= names
     for path in files:
         errors = validator.validate_caps_file(path)
         assert errors == [], f'{path}: {errors}'
@@ -155,7 +158,6 @@ def test_booster_dry_run_profiles_extend_soccer_dry_run():
     assert k1_first.args['kick'] == 'false'
     assert k1_first.args['localhost_only'] == '0'
     assert k1_first.args['booster_caps_file'] == 'platform_caps_k1_slow.yaml'
-    assert (REPO_ROOT / 'platforms' / 'booster' / 'booster_platform_adapter' / 'config' / k1_first.args['booster_caps_file']).is_file()
 
 
 # ------------------------------------------------------------------ 4. Launch dispatch
@@ -268,19 +270,8 @@ def test_booster_launches_succeed_without_any_triton_packages(monkeypatch):
     assert ('humanoid_vision', 'gaze_tracker_node') in bc_nodes
     assert ('humanoid_bringup', 'action_mux_node') in bc_nodes
 
-    # 3. Standalone booster_robot.launch.py evaluates cleanly with zero Triton packages
-    br_mod = _load_script_module(
-        'booster_robot_launch_isolated',
-        REPO_ROOT / 'platforms' / 'booster' / 'booster_platform_adapter' / 'launch' / 'booster_robot.launch.py',
-    )
-    br_desc = br_mod.generate_launch_description()
-    br_ctx = LaunchContext()
-    for ent in br_desc.entities:
-        if isinstance(ent, DeclareLaunchArgument):
-            ent.visit(br_ctx)
-    br_opaques = [e for e in br_desc.entities if isinstance(e, OpaqueFunction)]
-    br_actions = br_opaques[-1].execute(br_ctx)
-    assert ('booster_platform_adapter', 'booster_adapter_node') in _node_executables(br_actions, br_ctx)
+    # booster_robot.launch.py itself is tested in triton-droids/robocup-simulations
+    # (booster/ros/booster_platform_adapter/test/).
 
 
 def test_ball_chase_launch_platform_dispatch():
@@ -373,10 +364,10 @@ def _discover_workspace_packages(repo_root: Path) -> set[str]:
 def test_universal_and_platform_package_manifests_partition_workspace():
     universal = _read_manifest(REPO_ROOT / 'platforms' / 'universal_packages.txt')
     triton = _read_manifest(REPO_ROOT / 'platforms' / 'triton' / 'packages.txt')
-    booster = _read_manifest(REPO_ROOT / 'platforms' / 'booster' / 'packages.txt')
+    # The Booster packages live in triton-droids/robocup-simulations (booster/ros/), not here.
 
     # No duplicates within or across manifests.
-    all_listed = universal + triton + booster
+    all_listed = universal + triton
     assert len(all_listed) == len(set(all_listed)), f'Duplicate package in manifests: {all_listed}'
 
     # Exact 1:1 coverage of every colcon-discoverable package in the workspace.
@@ -387,15 +378,28 @@ def test_universal_and_platform_package_manifests_partition_workspace():
 
     # Hard separation checks.
     assert 'motor_control_hybrid' in triton and 'motor_control_hybrid' not in universal
-    assert 'booster_platform_adapter' in booster and 'booster_platform_adapter' not in universal
+    assert 'booster_platform_adapter' not in discovered
+    assert 'booster_platform_adapter' not in universal
     assert 'platform_interfaces' in universal
 
 
-def test_build_platform_script_dry_run_selection():
+def test_build_platform_script_dry_run_selection(tmp_path, monkeypatch):
     import subprocess
 
     script = REPO_ROOT / 'scripts' / 'build_platform.sh'
+
+    # Booster targets need the robocup-simulations booster/ros directory.
+    monkeypatch.delenv('BOOSTER_ROS_DIR', raising=False)
+    missing = subprocess.run([str(script), 'booster', '--dry-run'], capture_output=True, text=True)
+    assert missing.returncode == 2
+    assert 'robocup-simulations' in missing.stderr
+    booster_ros = tmp_path / 'booster' / 'ros'
+    (booster_ros / 'booster_platform_adapter').mkdir(parents=True)
+    monkeypatch.setenv('BOOSTER_ROS_DIR', str(booster_ros))
+
     booster_cmd = subprocess.check_output([str(script), 'booster', '--dry-run'], text=True).strip()
+    assert f'--base-paths {REPO_ROOT} {booster_ros}' in booster_cmd
+    assert 'booster_sdk_client' in booster_cmd
     assert '--build-base build/booster' in booster_cmd
     assert '--install-base install/booster' in booster_cmd
     assert 'platform_interfaces' in booster_cmd

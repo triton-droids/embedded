@@ -218,7 +218,12 @@ def _resolve_auto_flag(requested: str, platform: str) -> bool:
 
 
 def _load_platform_head_caps(platform: str) -> dict:
-    """Read head yaw/pitch limits from platform_caps YAML without importing platform packages."""
+    """Read head yaw/pitch limits from platform_caps YAML without importing platform packages.
+
+    The Booster manifests ship with ``booster_sdk_client`` (triton-droids/robocup-simulations,
+    ``booster/ros/``), installed under its share directory. Without it, the gaze limits fall back
+    to the defaults in ``_build_platform_interface_actions``.
+    """
     if platform not in ('booster_k1', 'booster_t1'):
         return {}
     suffix = 'k1' if platform == 'booster_k1' else 't1'
@@ -226,13 +231,10 @@ def _load_platform_head_caps(platform: str) -> dict:
     candidates = []
     try:
         candidates.append(
-            Path(get_package_share_directory('booster_platform_adapter')) / 'config' / filename
+            Path(get_package_share_directory('booster_sdk_client')) / 'caps' / filename
         )
     except PackageNotFoundError:
         pass
-    here = Path(__file__).resolve()
-    for parent in (here.parent, *here.parents):
-        candidates.append(parent / 'platforms' / 'booster' / filename)
     for path in candidates:
         if path.is_file():
             try:

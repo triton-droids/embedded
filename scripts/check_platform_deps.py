@@ -32,6 +32,7 @@ FORBIDDEN_TOKENS: tuple[str, ...] = (
     'booster_robotics_sdk',
     'booster_interface',
     'booster_platform_adapter',
+    'booster_sdk_client',
     'unitree_sdk2',
     'unitree_go',
     'unitree_hg',
