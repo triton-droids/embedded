@@ -178,19 +178,36 @@ std::vector<Detection2D> YoloDetector::detect(const cv::Mat &bgr_image) {
     class_ids.push_back(best_class.x);
   }
 
-  // NMS is shared across all classes here, which suits the single-class face
-  // test model. A multi-class deployment may need class-aware suppression.
-  std::vector<int> kept_indices;
-  cv::dnn::NMSBoxes(boxes, confidences, config_.confidence_threshold,
-                    config_.nms_threshold, kept_indices);
-
+  // Class-aware NMS (OpenCV 4.5+ compatible) so a high-confidence robot box
+  // cannot suppress an overlapping ball box.
   std::vector<Detection2D> detections;
-  detections.reserve(kept_indices.size());
+  std::vector<int> unique_classes = class_ids;
+  std::sort(unique_classes.begin(), unique_classes.end());
+  unique_classes.erase(std::unique(unique_classes.begin(), unique_classes.end()),
+                       unique_classes.end());
 
-  for (const int index : kept_indices) {
-    detections.push_back(Detection2D{class_ids[index], confidences[index],
-                                     cv::Rect2f(boxes[index])});
+  for (const int cls : unique_classes) {
+    std::vector<cv::Rect> cls_boxes;
+    std::vector<float> cls_confidences;
+    for (std::size_t i = 0; i < class_ids.size(); ++i) {
+      if (class_ids[i] == cls) {
+        cls_boxes.push_back(boxes[i]);
+        cls_confidences.push_back(confidences[i]);
+      }
+    }
+    std::vector<int> kept_indices;
+    cv::dnn::NMSBoxes(cls_boxes, cls_confidences, config_.confidence_threshold,
+                      config_.nms_threshold, kept_indices);
+    for (const int index : kept_indices) {
+      detections.push_back(
+          Detection2D{cls, cls_confidences[index], cv::Rect2f(cls_boxes[index])});
+    }
   }
+
+  std::sort(detections.begin(), detections.end(),
+            [](const Detection2D &a, const Detection2D &b) {
+              return a.confidence > b.confidence;
+            });
 
   return detections;
 }

@@ -234,8 +234,8 @@ class FootballDetector:
         cv2.setNumThreads(1)
         from .assets import assets_directory
         path=Path(model_path) if model_path else assets_directory()/'td-perception.onnx'
-        if device not in ('cpu', 'gpu'):
-            raise ValueError("device must be 'cpu' or 'gpu'")
+        if device not in ('cpu', 'gpu', 'auto'):
+            raise ValueError("device must be 'cpu', 'gpu', or 'auto'")
         import onnxruntime as ort
         options=ort.SessionOptions();options.intra_op_num_threads=1;options.inter_op_num_threads=1
         self.session=ort.InferenceSession(str(path),sess_options=options,providers=['CPUExecutionProvider'])
@@ -246,11 +246,24 @@ class FootballDetector:
         self.input_name=model_input.name
         self.device=device
         self.engine_path=None
+        self.fallback_reason=None
         if device == 'gpu':
             self.engine_path=engine_path(path)
             self._runner=_TensorRTRunner(self.engine_path, path, model_input.shape,
                                          self.session.get_outputs()[0].shape)
             self.session=None   # metadata only; inference runs in TensorRT
+        elif device == 'auto':
+            candidate=engine_path(path)
+            try:
+                self._runner=_TensorRTRunner(candidate, path, model_input.shape,
+                                             self.session.get_outputs()[0].shape)
+                self.device='gpu'
+                self.engine_path=candidate
+                self.session=None
+            except Exception as exc:
+                self.device='cpu'
+                self.engine_path=None
+                self.fallback_reason=f'{type(exc).__name__}: {exc}'
         self.confidence=float(confidence)
         self.last_confidence=0.0
         self.last_partial=False
@@ -314,7 +327,7 @@ class FootballDetector:
         self.last_depth_sigma_m = None
         h, w = rgb.shape[:2]
         active_mono = mono_size_cfg if mono_size_cfg is not None else self._mono_cfg
-        if depth_cal is None and depth_m.shape != (h, w) and not (active_mono is not None and active_mono.enabled):
+        if depth_cal is None and (depth_m is None or depth_m.shape != (h, w)) and not (active_mono is not None and active_mono.enabled):
             return None
         from .roi_zoom import DetectionBox, compute_roi_window, crop_box_to_image, merge_detections_nms
         global_boxes = [

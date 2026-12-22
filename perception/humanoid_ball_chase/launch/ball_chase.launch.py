@@ -289,7 +289,10 @@ def _build_platform_interface_actions(context):
     actions = []
     if gaze_enabled:
         gaze_imu_topic = '/imu/data_raw' if platform == 'triton' else '/imu/data'
-        gaze_cam_info = LaunchConfiguration('gaze_camera_info_topic').perform(context).strip()
+        gaze_cam_info = (
+            LaunchConfiguration('gaze_camera_info_topic').perform(context).strip()
+            or LaunchConfiguration('vision_camera_info_topic').perform(context).strip()
+        )
         gaze_params = {
             'target_topic': target_topic,
             'fallback_yaw_topic': fallback_topic,
@@ -350,6 +353,15 @@ def generate_launch_description():
         'detector': ParameterValue(arg('vision_detector'), value_type=str),
         'target_class_id': ParameterValue(arg('vision_target_class'), value_type=int),
         'align_depth': ParameterValue(arg('align_depth'), value_type=bool),
+        'require_depth': ParameterValue(arg('vision_require_depth'), value_type=bool),
+        'restamp_image_to_local_clock': ParameterValue(arg('vision_restamp_image'), value_type=bool),
+        'rgb_topic': ParameterValue(arg('vision_rgb_topic'), value_type=str),
+        'depth_topic': ParameterValue(arg('vision_depth_topic'), value_type=str),
+        'camera_info_topic': ParameterValue(arg('vision_camera_info_topic'), value_type=str),
+        'depth_camera_info_topic': ParameterValue(arg('vision_depth_camera_info_topic'), value_type=str),
+        'extrinsics_topic': ParameterValue(arg('vision_extrinsics_topic'), value_type=str),
+        'ball_diameter_m': ParameterValue(arg('vision_ball_diameter_m'), value_type=float),
+        'ball_radius': ParameterValue(arg('vision_ball_radius_m'), value_type=float),
         'world_model': ParameterValue(arg('world_model'), value_type=bool),
         'kick': ParameterValue(arg('kick'), value_type=bool),
         'shoot': ParameterValue(arg('shoot'), value_type=bool),
@@ -412,7 +424,13 @@ def generate_launch_description():
         ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'),
         ('vision_target_timeout_s', '1.0'), ('vision_detector', 'football_yolo'),
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
-        ('vision_model_path', ''), ('align_depth', 'false'), ('world_model', 'true'), ('use_bt', 'true'),
+        ('vision_model_path', ''), ('align_depth', 'false'),
+        ('vision_require_depth', 'true'), ('vision_restamp_image', 'false'),
+        ('vision_rgb_topic', ''), ('vision_depth_topic', ''),
+        ('vision_camera_info_topic', ''), ('vision_depth_camera_info_topic', ''),
+        ('vision_extrinsics_topic', '/camera/camera/extrinsics/depth_to_color'),
+        ('vision_ball_diameter_m', '0.19'), ('vision_ball_radius_m', '0.095'),
+        ('world_model', 'true'), ('use_bt', 'true'),
         ('bt_web', 'false'), ('bt_web_port', '8082'), ('bt_head_search', 'true'),
         ('head_pitch_vor_gain', '0.25'),
         ('head_pitch_min_rad', '-1.00'), ('head_pitch_max_rad', '0.75'),

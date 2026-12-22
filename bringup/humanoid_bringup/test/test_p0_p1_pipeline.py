@@ -137,10 +137,25 @@ def test_triton_head_adapter_clamps_signs_and_drops_expired():
         g_nan = GazeTarget()
         g_nan.mode = GazeTarget.MODE_ANGLES
         g_nan.valid_until = ns_to_time(now_ns + 1_000_000_000)
-        g_nan.gaze_yaw_rad = float('nan')
         g_nan.gaze_pitch_rad = 0.1
-        pub.publish(g_nan)
-        _spin_for(executor, 0.15)
+        rosidl_blocks_nan = False
+        try:
+            g_nan.gaze_yaw_rad = float('nan')
+        except AssertionError:
+            # ROS 2 Humble rosidl Python setters reject NaN in debug mode.
+            rosidl_blocks_nan = True
+        if rosidl_blocks_nan:
+            from types import SimpleNamespace
+            stub_nan = SimpleNamespace(
+                mode=GazeTarget.MODE_ANGLES,
+                valid_until=g_nan.valid_until,
+                gaze_yaw_rad=float('nan'),
+                gaze_pitch_rad=0.1,
+            )
+            adapter._on_gaze(stub_nan)
+        else:
+            pub.publish(g_nan)
+            _spin_for(executor, 0.15)
         assert len(yaws) == before_y
         assert adapter.dropped_invalid >= 1
 

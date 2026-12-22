@@ -154,7 +154,14 @@
         "booster_dry_run": true,
         "enable_head_tracking": false,
         "enable_pitch_tracking": false,
-        "enable_leg_odometry": false
+        "enable_leg_odometry": false,
+        "vision_detector": "football_yolo",
+        "vision_device": "auto",
+        "align_depth": true,
+        "vision_require_depth": false,
+        "vision_restamp_image": true,
+        "vision_ball_diameter_m": 0.19,
+        "vision_ball_radius_m": 0.095
       }
     },
     "booster_t1_dry_run": {
@@ -197,6 +204,7 @@
         "avoidance": "off",
         "kick": false,
         "vision_detector": "football_yolo",
+        "vision_device": "auto",
         "localhost_only": 0
       }
     },

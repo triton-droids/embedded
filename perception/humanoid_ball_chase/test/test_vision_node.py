@@ -267,3 +267,61 @@ def test_world_miss_leads_head_target_along_ball_velocity(wm_node):
     u_with_lead = n._head_publisher.publish.call_args.args[0].point.x
     # Moving left (+y_odom -> -x_optical) shifts predicted pixel further left (smaller u).
     assert u_with_lead < u_zero_lead - 5.0
+
+
+def test_optional_depth_rgb_only_monocular_fallback():
+    rclpy.init(args=[
+        '--ros-args', '-p', 'detector:=orange_test',
+        '-p', 'world_model:=false', '-p', 'require_depth:=false',
+    ])
+    try:
+        n = BallChaseVision()
+
+        class MonoOnlyDetector:
+            last_confidence = 0.88
+            last_depth_is_center = True
+
+            @staticmethod
+            def detect(rgb, depth_m, k, **_kwargs):
+                assert depth_m is None
+                return (80.0, 60.0, 0.0, 0.0, 2.0)
+
+        n._detector = MonoOnlyDetector()
+        color, _depth, info = frame(n)
+        n._process_frame(color, None, info)
+        assert n._valid
+        assert n._target.vx > 0
+        n.destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_restamp_image_to_local_clock_accepts_skewed_stamp():
+    rclpy.init(args=[
+        '--ros-args', '-p', 'detector:=orange_test',
+        '-p', 'world_model:=false', '-p', 'restamp_image_to_local_clock:=true',
+    ])
+    try:
+        n = BallChaseVision()
+        color, depth, info = frame(n)
+        # Simulate 10s cross-board clock skew on Booster camera stream.
+        color.header.stamp.sec -= 10
+        depth.header.stamp = color.header.stamp
+        info.header.stamp = color.header.stamp
+        # Provide static camera TF so restamped lookup succeeds cleanly.
+        t = TransformStamped()
+        t.header.frame_id = 'base_link'
+        t.child_frame_id = color.header.frame_id
+        t.transform.rotation.x = -0.5
+        t.transform.rotation.y = 0.5
+        t.transform.rotation.z = -0.5
+        t.transform.rotation.w = 0.5
+        n._tf_buffer.set_transform_static(t, 'test')
+        n._process_frame(color, depth, info)
+        assert n._valid
+        assert n._target.vx > 0
+        n.destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()

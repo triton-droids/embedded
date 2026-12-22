@@ -128,6 +128,8 @@ class BallChaseVision(Node):
         self.declare_parameter("target_class_id", 0)
         self.declare_parameter("detection_wait_s", 0.3)
         self.declare_parameter("align_depth", False)
+        self.declare_parameter("require_depth", True)
+        self.declare_parameter("restamp_image_to_local_clock", False)
         self.declare_parameter("rgb_topic", self.RGB_TOPIC)
         self.declare_parameter("depth_topic", "")
         self.declare_parameter("camera_info_topic", self.CAMERA_INFO_TOPIC)
@@ -245,6 +247,9 @@ class BallChaseVision(Node):
                                               device=str(self.get_parameter('device').value),
                                               mono_size_cfg=mono_cfg,
                                               ball_radius_m=self.ball_radius)
+            if getattr(self._detector, 'fallback_reason', None):
+                self.get_logger().warning(
+                    f'Football detector fell back to CPU ONNXRuntime ({self._detector.fallback_reason})')
             self.get_logger().info(
                 f'Football detector on {self._detector.device}'
                 + (f' ({self._detector.engine_path.name})' if self._detector.engine_path else ''))
@@ -288,14 +293,20 @@ class BallChaseVision(Node):
             raise ValueError("need yaw_deadband_rad <= yaw_deadband_hold_rad < HEADING_GATE_RAD")
 
         self._align_depth = bool(self.get_parameter("align_depth").value)
+        self._require_depth = bool(self.get_parameter("require_depth").value)
+        self._restamp_image = bool(self.get_parameter("restamp_image_to_local_clock").value)
         self._depth_sync_slop_s = max(0.0, float(self.get_parameter("depth_sync_slop_s").value))
         self._roi_zoom_enable = bool(self.get_parameter("roi_zoom_enable").value)
         self._roi_zoom_scale = float(self.get_parameter("roi_zoom_scale").value)
         self._rgb_topic = str(self.get_parameter("rgb_topic").value).strip() or self.RGB_TOPIC
         explicit_depth = str(self.get_parameter("depth_topic").value).strip()
-        self._depth_topic = explicit_depth or (
-            self.ALIGNED_DEPTH_TOPIC if self._align_depth else self.DEPTH_TOPIC
-        )
+        if explicit_depth.lower() == "none":
+            self._depth_topic = ""
+            self._require_depth = False
+        else:
+            self._depth_topic = explicit_depth or (
+                self.ALIGNED_DEPTH_TOPIC if self._align_depth else self.DEPTH_TOPIC
+            )
         self._camera_info_topic = str(self.get_parameter("camera_info_topic").value).strip() or self.CAMERA_INFO_TOPIC
         self._depth_camera_info_topic = (
             str(self.get_parameter("depth_camera_info_topic").value).strip()
@@ -305,6 +316,8 @@ class BallChaseVision(Node):
         self._roi_hint_topic = str(self.get_parameter("roi_hint_topic").value).strip() or self.ROI_HINT_TOPIC
         self._depth_camera_info: Optional[CameraInfo] = None
         self._extrinsics_cd: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        self._latest_depth_msg: Optional[Image] = None
+        self._latest_depth_rx_s: float = -math.inf
         self._last_roi_hint_uv: Optional[Tuple[float, float]] = None
 
         self._bridge = CvBridge()
@@ -359,8 +372,6 @@ class BallChaseVision(Node):
         sensor_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
         self._color_subscriber = Subscriber(
             self, Image, self._rgb_topic, qos_profile=sensor_qos)
-        self._depth_subscriber = Subscriber(
-            self, Image, self._depth_topic, qos_profile=sensor_qos)
         self._info_subscriber = Subscriber(
             self, CameraInfo, self._camera_info_topic, qos_profile=sensor_qos)
         self.create_subscription(
@@ -370,18 +381,30 @@ class BallChaseVision(Node):
             self.create_subscription(
                 extrinsics_cls, self._extrinsics_topic, self._on_extrinsics,
                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE))
-        if not self._align_depth and self._depth_sync_slop_s > 0.0:
-            self._synchronizer = ApproximateTimeSynchronizer(
-                [self._color_subscriber, self._depth_subscriber,
-                 self._info_subscriber],
-                queue_size=10,
-                slop=self._depth_sync_slop_s)
+        if self._require_depth:
+            self._depth_subscriber = Subscriber(
+                self, Image, self._depth_topic, qos_profile=sensor_qos)
+            if not self._align_depth and self._depth_sync_slop_s > 0.0:
+                self._synchronizer = ApproximateTimeSynchronizer(
+                    [self._color_subscriber, self._depth_subscriber,
+                     self._info_subscriber],
+                    queue_size=10,
+                    slop=self._depth_sync_slop_s)
+            else:
+                self._synchronizer = TimeSynchronizer(
+                    [self._color_subscriber, self._depth_subscriber,
+                     self._info_subscriber],
+                    queue_size=10)
+            self._synchronizer.registerCallback(self._on_frame)
         else:
+            # Optional-depth mode (e.g. Booster K1 stereo / RGB cameras): sync RGB + CameraInfo
+            # and pair the newest cached depth frame if fresh; otherwise fall back to mono sizing.
+            if self._depth_topic:
+                self.create_subscription(Image, self._depth_topic, self._on_optional_depth, sensor_qos)
             self._synchronizer = TimeSynchronizer(
-                [self._color_subscriber, self._depth_subscriber,
-                 self._info_subscriber],
+                [self._color_subscriber, self._info_subscriber],
                 queue_size=10)
-        self._synchronizer.registerCallback(self._on_frame)
+            self._synchronizer.registerCallback(self._on_rgb_info_frame)
 
         self._foot_geometry = None
         self._foot_status = None
@@ -399,6 +422,7 @@ class BallChaseVision(Node):
         # One worker consumes only the newest synchronized RGB-D sample.
         self._pending_lock = threading.Lock()
         self._pending = None
+        self._current_receipt_ros_stamp = None
         self._frame_ready = threading.Event()
         self._worker_stop = threading.Event()
         self._worker = threading.Thread(target=self._inference_loop, daemon=True)
@@ -418,10 +442,30 @@ class BallChaseVision(Node):
         """Seconds on the host monotonic clock for receipt ages, timeouts and holds."""
         return time.monotonic()
 
-    def _on_frame(self, color_msg: Image, depth_msg: Image,
+    def _on_optional_depth(self, msg: Image) -> None:
+        with self._lock:
+            self._latest_depth_msg = msg
+            self._latest_depth_rx_s = self._clock_s()
+
+    def _on_rgb_info_frame(self, color_msg: Image, info_msg: CameraInfo) -> None:
+        now_s = self._clock_s()
+        depth_msg = None
+        with self._lock:
+            cand = self._latest_depth_msg
+            age_s = now_s - self._latest_depth_rx_s
+        if cand is not None and age_s <= max(self._depth_sync_slop_s, 0.15):
+            c_ns = self._stamp_ns(color_msg.header.stamp)
+            d_ns = self._stamp_ns(cand.header.stamp)
+            max_skew_ns = int(round(max(self._depth_sync_slop_s, 0.10) * 1e9))
+            if c_ns is not None and d_ns is not None and abs(d_ns - c_ns) <= max_skew_ns:
+                depth_msg = cand
+        self._on_frame(color_msg, depth_msg, info_msg)
+
+    def _on_frame(self, color_msg: Image, depth_msg: Optional[Image],
                   info_msg: CameraInfo) -> None:
+        receipt_ros_stamp = self.get_clock().now().to_msg() if self._restamp_image else None
         with self._pending_lock:
-            self._pending = (color_msg, depth_msg, info_msg, self._clock_s())
+            self._pending = (color_msg, depth_msg, info_msg, self._clock_s(), receipt_ros_stamp)
             self._frame_ready.set()
 
     def _inference_loop(self):
@@ -432,9 +476,13 @@ class BallChaseVision(Node):
                 self._pending = None
                 self._frame_ready.clear()
             if pending is not None and not self._worker_stop.is_set():
-                self._process_frame(*pending[:3], receipt=pending[3])
+                self._current_receipt_ros_stamp = pending[4]
+                try:
+                    self._process_frame(*pending[:3], receipt=pending[3])
+                finally:
+                    self._current_receipt_ros_stamp = None
 
-    def _process_frame(self, color_msg: Image, depth_msg: Image,
+    def _process_frame(self, color_msg: Image, depth_msg: Optional[Image],
                        info_msg: CameraInfo, receipt=None) -> None:
         """Validate, detect, publish, and transform one synchronized frame.
 
@@ -443,16 +491,29 @@ class BallChaseVision(Node):
         would be unsafe because the old command may point at a different ball.
         """
         receipt = self._clock_s() if receipt is None else receipt
+        receipt_ros_stamp = self._current_receipt_ros_stamp
         try:
+            if not self._require_depth and depth_msg is not None:
+                if not self._optional_depth_is_compatible(color_msg, depth_msg):
+                    depth_msg = None
             stamp_ns, frame_id = self._validate_headers(
                 color_msg, depth_msg, info_msg)
+            if self._restamp_image:
+                stamp_msg = receipt_ros_stamp if receipt_ros_stamp is not None else self.get_clock().now().to_msg()
+                stamp_ns = self._stamp_ns(stamp_msg)
+            else:
+                stamp_msg = color_msg.header.stamp
             stamp_sec = stamp_ns * 1e-9
             self._check_timing(stamp_sec, receipt)
 
             rgb = self._decode_rgb(color_msg)
             k = self._camera_matrix(info_msg, color_msg, rgb)
-            depth_cal = self._resolve_depth_calibration(color_msg, depth_msg, k)
-            depth_m = self._decode_depth(depth_msg, color_msg, rgb, depth_cal)
+            if depth_msg is not None:
+                depth_cal = self._resolve_depth_calibration(color_msg, depth_msg, k)
+                depth_m = self._decode_depth(depth_msg, color_msg, rgb, depth_cal)
+            else:
+                depth_cal = None
+                depth_m = None
 
             try:
                 if self._clock_s() < self._blind_until:
@@ -460,7 +521,7 @@ class BallChaseVision(Node):
                 u, v, x, y, z = self._detect(rgb, depth_m, k, color_msg, depth_cal)
             except _FrameRejected as miss:
                 if self.world_model and miss.perception_ok:
-                    self._world_miss(stamp_sec, frame_id, color_msg.header.stamp, k)
+                    self._world_miss(stamp_sec, frame_id, stamp_msg, k)
                 raise
             # Stereo depth hits the front surface (+ball_radius -> center); monocular
             # size and fused estimates already represent the sphere center directly.
@@ -468,13 +529,13 @@ class BallChaseVision(Node):
                 x, y, z = (float(c) for c in world_model.ball_center((x, y, z), self.ball_radius))
             self._check_timing(stamp_sec, receipt)
 
-            self._publish_vision(color_msg, u, v, x, y, z)
+            self._publish_vision(color_msg, u, v, x, y, z, stamp_override=stamp_msg)
             rotation, position = self._lookup_camera_transform(
-                frame_id, color_msg.header.stamp)
+                frame_id, stamp_msg)
             self._check_timing(stamp_sec, receipt)
 
             if self.world_model:
-                self._world_hit(stamp_sec, frame_id, color_msg.header.stamp, (x, y, z), u, v)
+                self._world_hit(stamp_sec, frame_id, stamp_msg, (x, y, z), u, v)
                 vx = wz = 0.0  # The 20 Hz timer derives commands from the tracker.
             else:
                 vx, wz = self._chase_command((x, y, z), rotation, position)
@@ -738,30 +799,58 @@ class BallChaseVision(Node):
             return 0.0, 0.0, chase, exc.reason
         return vx * chase.speed_scale, wz, chase, "ok"
 
-    def _validate_headers(self, color_msg: Image, depth_msg: Image,
+    def _optional_depth_is_compatible(self, color_msg: Image, depth_msg: Image) -> bool:
+        """Return True if an optional cached depth frame can be paired with color_msg."""
+        c_ns = self._stamp_ns(color_msg.header.stamp)
+        d_ns = self._stamp_ns(depth_msg.header.stamp)
+        if c_ns is None or d_ns is None or c_ns <= 0 or d_ns <= 0:
+            return False
+        max_skew_ns = int(round(max(self._depth_sync_slop_s, 0.05) * 1e9))
+        if abs(d_ns - c_ns) > max_skew_ns:
+            return False
+        c_frame = (color_msg.header.frame_id or '').strip()
+        d_frame = (depth_msg.header.frame_id or '').strip()
+        if not c_frame or not d_frame:
+            return False
+        if self._align_depth and d_frame != c_frame:
+            return False
+        return True
+
+    def _validate_headers(self, color_msg: Image, depth_msg: Optional[Image],
                           info_msg: CameraInfo) -> Tuple[int, str]:
-        """Validate stamps and frame IDs for aligned or native RGB-D streams."""
+        """Validate stamps and frame IDs for aligned, native RGB-D, or RGB-only streams."""
         color_stamp = self._stamp_ns(color_msg.header.stamp)
-        depth_stamp = self._stamp_ns(depth_msg.header.stamp)
         info_stamp = self._stamp_ns(info_msg.header.stamp)
-        if any(stamp is None or stamp <= 0 for stamp in (color_stamp, depth_stamp, info_stamp)):
+        if any(stamp is None or stamp <= 0 for stamp in (color_stamp, info_stamp)):
             raise _FrameRejected("invalid_image_stamp", False)
         if color_stamp != info_stamp:
             raise _FrameRejected("timestamp_mismatch", False)
-        if self._align_depth or self._depth_sync_slop_s <= 0.0:
-            if depth_stamp != color_stamp:
-                raise _FrameRejected("timestamp_mismatch", False)
-        else:
-            max_skew_ns = int(round(self._depth_sync_slop_s * 1e9))
-            if abs(depth_stamp - color_stamp) > max_skew_ns:
-                raise _FrameRejected("timestamp_mismatch", False)
 
         frame_id = color_msg.header.frame_id
-        depth_frame = depth_msg.header.frame_id
-        if not frame_id or not frame_id.strip() or not depth_frame or not depth_frame.strip():
+        if not frame_id or not frame_id.strip():
             raise _FrameRejected("empty_frame_id", False)
         if info_msg.header.frame_id != frame_id:
             raise _FrameRejected("frame_mismatch", False)
+
+        if depth_msg is None:
+            if self._require_depth:
+                raise _FrameRejected("missing_depth", False)
+            return color_stamp, frame_id
+
+        depth_stamp = self._stamp_ns(depth_msg.header.stamp)
+        if depth_stamp is None or depth_stamp <= 0:
+            raise _FrameRejected("invalid_image_stamp", False)
+        if self._require_depth and (self._align_depth or self._depth_sync_slop_s <= 0.0):
+            if depth_stamp != color_stamp:
+                raise _FrameRejected("timestamp_mismatch", False)
+        else:
+            max_skew_ns = int(round(max(self._depth_sync_slop_s, 0.05) * 1e9))
+            if abs(depth_stamp - color_stamp) > max_skew_ns:
+                raise _FrameRejected("timestamp_mismatch", False)
+
+        depth_frame = depth_msg.header.frame_id
+        if not depth_frame or not depth_frame.strip():
+            raise _FrameRejected("empty_frame_id", False)
         if depth_frame != frame_id and self._align_depth:
             raise _FrameRejected("frame_mismatch", False)
         return color_stamp, frame_id
@@ -922,10 +1011,11 @@ class BallChaseVision(Node):
         return u, v, x, y, z
 
     def _publish_vision(self, color_msg: Image, u: float, v: float,
-                        x: float, y: float, z: float) -> None:
+                        x: float, y: float, z: float, stamp_override=None) -> None:
         """Publish pixel and camera-optical coordinates with the color header."""
+        stamp = stamp_override if stamp_override is not None else color_msg.header.stamp
         center = PointStamped()
-        center.header.stamp = color_msg.header.stamp
+        center.header.stamp = stamp
         center.header.frame_id = color_msg.header.frame_id
         center.point.x = float(u)
         center.point.y = float(v)
@@ -933,7 +1023,7 @@ class BallChaseVision(Node):
         self._target_publisher.publish(center)
 
         point = PointStamped()
-        point.header.stamp = color_msg.header.stamp
+        point.header.stamp = stamp
         point.header.frame_id = color_msg.header.frame_id
         point.point.x = float(x)
         point.point.y = float(y)
@@ -943,7 +1033,9 @@ class BallChaseVision(Node):
     # --------------------------------------------------------------------- TF
     def _lookup_camera_transform(self, camera_frame: str, stamp
                                  ) -> Tuple[np.ndarray, np.ndarray]:
-        """Look up base<-camera at the image stamp, never at latest time."""
+        """Look up base<-camera at the image stamp (or latest when restamping cross-board clocks)."""
+        if self._restamp_image:
+            return self._lookup_transform(self.base_frame, camera_frame, None, "tf")
         return self._lookup_transform(self.base_frame, camera_frame, stamp, "tf")
 
     def _lookup_transform(self, target: str, source: str, stamp, name: str

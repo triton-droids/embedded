@@ -65,6 +65,34 @@ def test_gpu_without_engine_names_the_build_script(tmp_path):
         FootballDetector(str(copy), device='gpu')
 
 
+def test_auto_device_falls_back_to_cpu_and_supports_none_depth(tmp_path):
+    import cv2
+    from humanoid_ball_chase.depth_projection import MonocularDepthConfig
+
+    td_onnx = assets_directory() / 'td-perception.onnx'
+    copy = tmp_path / td_onnx.name
+    copy.write_bytes(td_onnx.read_bytes())
+    det = FootballDetector(
+        str(copy),
+        confidence=0.25,
+        device='auto',
+        mono_size_cfg=MonocularDepthConfig(enabled=True, ball_diameter_m=0.19),
+    )
+    assert det.device == 'cpu'
+    assert det.fallback_reason is not None
+    # High-contrast soccer ball on green turf (1280x720) with depth_m=None.
+    rgb = np.full((720, 1280, 3), (38, 135, 42), np.uint8)
+    cv2.circle(rgb, (640, 420), 42, (245, 245, 245), -1)
+    for dx, dy in ((0, 0), (-20, -14), (20, -14), (-16, 20), (16, 20)):
+        cv2.circle(rgb, (640 + dx, 420 + dy), 9, (25, 25, 25), -1)
+    k = [931.0, 0.0, 640.0, 0.0, 931.0, 360.0, 0.0, 0.0, 1.0]
+    res = det.detect(rgb, None, k)
+    assert res is not None, 'Expected real ONNX monocular detection with depth_m=None'
+    assert det.last_depth_source == 'mono_size'
+    assert det.last_depth_is_center is True
+    assert 1.0 < res[4] < 4.0
+
+
 def test_gpu_image_path_matches_tensor_path():
     """run_image (one pass into the pinned buffer) == the float32 tensor path."""
     onnx = next((p for p in MODELS if engine_path(p).exists()), None)

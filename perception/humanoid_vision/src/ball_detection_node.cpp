@@ -36,8 +36,16 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#if __has_include(<tf2/exceptions.hpp>)
 #include <tf2/exceptions.hpp>
+#else
+#include <tf2/exceptions.h>
+#endif
+#if __has_include(<tf2/time.hpp>)
 #include <tf2/time.hpp>
+#else
+#include <tf2/time.h>
+#endif
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 
@@ -450,7 +458,7 @@ private:
 
       if (position) {
         geometry_msgs::msg::PointStamped point_message;
-        point_message.header.stamp = latest_depth_->header.stamp;
+        point_message.header.stamp = message->header.stamp;
         point_message.header.frame_id = color_frame;
         point_message.point.x = position->x();
         point_message.point.y = position->y();
