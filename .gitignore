@@ -9,9 +9,9 @@ __pycache__/
 MUJOCO_LOG.TXT
 /simplified_sim.png
 /simplified_stand.png
-# Local agent handoff and progress notes
-/AGENTS.md
-/CLAUDE.md
+# Personal agent notes (AGENTS.md and CLAUDE.md are shared and tracked)
+CLAUDE.local.md
+AGENTS.local.md
 
 # Vendored mjlab checkout and local rollout outputs (videos, telemetry, plots).
 /mjlab/
