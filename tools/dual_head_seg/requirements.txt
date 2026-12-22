@@ -1,0 +1,12 @@
+# YOLO11n dual-head segmentation tooling (training host / export host).
+# ultralytics is pinned to the exact version that exported td-perception-vio.onnx
+# (see perception/humanoid_ball_chase/assets/VIO_MODEL_SOURCE.json); the restored
+# module graph and initializer names must match that export byte-for-byte.
+ultralytics==8.4.192
+torch>=2.1
+onnx>=1.16,<2
+onnxruntime>=1.18,<2
+numpy>=1.24,<2
+opencv-python-headless>=4.6
+pyyaml>=6.0
+pytest>=7

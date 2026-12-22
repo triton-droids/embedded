@@ -16,6 +16,12 @@ Particles are (x, y, yaw) in the field frame. Each step:
   heading is trusted (IMU yaw continuity, see the design doc) the heading is the
   current estimate; otherwise it is random. That keeps recovery inside the
   half-field symmetry: with a trusted heading the mirrored pose is never proposed.
+* Field-line points (from segmentation) are scored against the line distance grid
+  with per-point sigmas and tempered to ``line_eff_obs`` effective observations.
+  They only reweight/resample: landmark evidence, ``w_slow``/``w_fast``, injection
+  and ``last_observations`` come from landmarks alone, and once line updates
+  arrive, 'tracking' also needs landmark evidence younger than
+  ``landmark_tracking_timeout_s``.
 """
 from __future__ import annotations
 
@@ -44,7 +50,10 @@ class MclConfig:
     p_outlier: float = 0.15
     confusion_weight: float = 0.1      # likelihood factor for a similar class (L/T/X)
     max_range_m: float = 5.0
-    line_point_sigma: float = 0.08
+    line_point_sigma: float = 0.08     # default per-point sigma when no per-point sigmas are given
+    line_eff_obs: float = 3.0          # tempering: one frame of correlated line pixels counts as ~3 observations
+    line_max_range_m: float = 3.5      # line points farther than this (level frame) are ignored
+    landmark_tracking_timeout_s: float = 5.0  # with line updates, 'tracking' needs a landmark this recent (<=0: off)
     alpha_slow: float = 0.01
     alpha_fast: float = 0.2
     max_injection: float = 0.25        # max fraction of particles re-injected per resample
@@ -108,6 +117,11 @@ class FieldMcl:
         self._jump_uncertain_left_s = 0.0
         self._track = None          # last reported pose, moved with the odometry
         self.initialized = False
+        # Field-line updates (segmentation). They reweight the particles but never feed the
+        # landmark evidence / augmented-MCL averages, so they cannot trigger injection.
+        self.line_updates = 0
+        self.line_match_rate = 0.0  # decayed fraction of line points the best particle explains
+        self.last_landmark_age_s = 0.0  # time accumulated by line-only updates since the last landmark update
 
     # -- initialization ------------------------------------------------------
     def _region_bounds(self, region):
@@ -146,6 +160,7 @@ class FieldMcl:
         self.w_slow = self.w_fast = None
         self.ev_total = self.ev_explained = 0.0
         self.fast_ev_total = self.fast_ev_explained = 0.0
+        self.last_landmark_age_s = 0.0
         self._jump_uncertain_left_s = 0.0
         self.lost_s = 0.0          # time the estimate has failed to explain the features
         self.converged = False     # reached 'tracking' since the last (re)initialisation
@@ -210,17 +225,75 @@ class FieldMcl:
             return np.full(len(self.particles), log_out)
         return np.logaddexp(math.log(1 - self.cfg.p_outlier) + best, log_out)
 
-    def line_points_loglik(self, points_level: np.ndarray) -> np.ndarray:
-        """Field-line points (K, 2) in the level frame, scored with the line distance grid."""
+    def _line_sigmas(self, sigmas, k: int) -> np.ndarray:
+        """Per-point sigmas (K,), defaulting to cfg.line_point_sigma; a scalar is broadcast."""
+        if sigmas is None:
+            return np.full(k, float(self.cfg.line_point_sigma))
+        sig = np.asarray(sigmas, float).reshape(-1)
+        if sig.size == 1:
+            sig = np.full(k, float(sig[0]))
+        if sig.size != k:
+            raise ValueError(f'line sigmas: expected {k} values, got {sig.size}')
+        return np.maximum(sig, 1e-3)
+
+    def _line_distances(self, poses: np.ndarray, pts: np.ndarray) -> np.ndarray:
+        """Distance (M, K) from each level-frame point placed at each pose to the nearest field line."""
+        c, s = np.cos(poses[:, 2]), np.sin(poses[:, 2])
+        wx = poses[:, None, 0] + c[:, None] * pts[None, :, 0] - s[:, None] * pts[None, :, 1]
+        wy = poses[:, None, 1] + s[:, None] * pts[None, :, 0] + c[:, None] * pts[None, :, 1]
+        return self.field.line_distance_lookup(np.stack([wx, wy], axis=-1))
+
+    def line_points_loglik(self, points_level: np.ndarray, sigmas=None) -> np.ndarray:
+        """Field-line points (K, 2) in the level frame, scored with the line distance grid.
+
+        Each point is a Gaussian inlier (per-point sigma_i) mixed with a uniform outlier. The
+        pixels of one line are strongly correlated (same pitch error, same segmentation blob), so
+        the sum is tempered to min(K, line_eff_obs) effective observations. Returns (N,).
+        """
         pts = np.asarray(points_level, float).reshape(-1, 2)
-        c, s = np.cos(self.particles[:, 2]), np.sin(self.particles[:, 2])
-        wx = self.particles[:, None, 0] + c[:, None] * pts[None, :, 0] - s[:, None] * pts[None, :, 1]
-        wy = self.particles[:, None, 1] + s[:, None] * pts[None, :, 0] + c[:, None] * pts[None, :, 1]
-        d = self.field.line_distance_lookup(np.stack([wx, wy], axis=-1))
-        sig = self.cfg.line_point_sigma
-        inl = -0.5 * (d / sig) ** 2 - math.log(math.sqrt(2 * math.pi) * sig)
+        k = len(pts)
+        if k == 0:
+            return np.zeros(len(self.particles))
+        sig = self._line_sigmas(sigmas, k)
+        d = self._line_distances(self.particles, pts)
+        inl = -0.5 * (d / sig[None, :]) ** 2 - np.log(math.sqrt(2 * math.pi) * sig)[None, :]
         out = math.log(self.cfg.p_outlier / 2.0)  # uniform over ~2 m of lateral offset
-        return np.logaddexp(math.log(1 - self.cfg.p_outlier) + inl, out).mean(axis=1) * min(len(pts), 10)
+        point_ll = np.logaddexp(math.log(1 - self.cfg.p_outlier) + inl, out)
+        beta = min(k, self.cfg.line_eff_obs) / float(k)
+        return beta * point_ll.sum(axis=1)
+
+    def line_explained_fraction(self, particle_idx: int, points_level: np.ndarray, sigmas=None) -> float:
+        """Fraction of the line points within 2 sigma_i of a field line under one particle."""
+        pts = np.asarray(points_level, float).reshape(-1, 2)
+        if len(pts) == 0:
+            return 0.0
+        sig = self._line_sigmas(sigmas, len(pts))
+        d = self._line_distances(self.particles[particle_idx:particle_idx + 1], pts)[0]
+        return float(np.mean(d <= 2.0 * sig))
+
+    def _filter_line_points(self, line_points, line_sigmas):
+        """Drop points beyond line_max_range_m; returns (pts (K, 2), sigmas (K,)) or (None, None)."""
+        if line_points is None:
+            return None, None
+        pts = np.asarray(line_points, float).reshape(-1, 2)
+        if len(pts) == 0:
+            return None, None
+        sig = self._line_sigmas(line_sigmas, len(pts))
+        ok = np.all(np.isfinite(pts), axis=1) & np.isfinite(sig)
+        if self.cfg.line_max_range_m > 0:
+            ok &= np.hypot(pts[:, 0], pts[:, 1]) <= self.cfg.line_max_range_m
+        if not ok.any():
+            return None, None
+        return pts[ok], sig[ok]
+
+    def _apply_line_stats(self, best: int, pts: np.ndarray, sig: np.ndarray, dt: float):
+        frac = self.line_explained_fraction(best, pts, sig)
+        if self.line_updates == 0:
+            self.line_match_rate = frac
+        else:
+            a = 1.0 - 0.5 ** (max(dt, 0.0) / self.cfg.status_half_life_s)
+            self.line_match_rate += a * (frac - self.line_match_rate)
+        self.line_updates += 1
 
     @property
     def match_rate(self) -> float:
@@ -232,43 +305,60 @@ class FieldMcl:
         """Short-window explained fraction for fast 'uncertain' detection."""
         return (self.fast_ev_explained + 1.0) / (self.fast_ev_total + 1.0)
 
-    def update(self, observations, line_points=None, dt: float = 1 / 15) -> float:
+    def update(self, observations, line_points=None, dt: float = 1 / 15, line_sigmas=None) -> float:
         """Weight the particles by the observations. dt: time since the previous update.
 
-        Returns the mean per-observation likelihood ratio."""
+        observations: landmark Observations. line_points: optional (K, 2) field-line points in
+        the level frame with optional per-point line_sigmas (K,). Landmarks alone drive the
+        evidence counts, the augmented-MCL averages and injection; line points only reweight
+        (and, in a line-only update, resample without injection).
+
+        Returns the mean per-landmark-observation likelihood ratio (NaN without landmarks)."""
         observations = list(observations)
-        self.last_observations = observations
-        if not observations and (line_points is None or len(line_points) == 0):
+        pts, sig = self._filter_line_points(line_points, line_sigmas)
+        if not observations and pts is None:
             return float('nan')
-        self._jump_uncertain_left_s = max(0.0, self._jump_uncertain_left_s - max(dt, 0.0))
-        ll = np.zeros(len(self.particles))
-        count = 0
+        dt = max(dt, 0.0)
+        self._jump_uncertain_left_s = max(0.0, self._jump_uncertain_left_s - dt)
         best = int(np.argmax(self.log_w))
+        inside = self.field.inside(self.particles[:, :2], self.cfg.region_margin)
+        if not observations:
+            return self._line_only_update(pts, sig, best, inside, dt)
+
+        # Keep the observations for sensor resetting only when there are some: a line-only
+        # update must not leave sensor_reset_poses() with nothing but uniform scatter.
+        self.last_observations = observations
+        # Evidence decays over the time since the previous *landmark* update, which includes
+        # the line-only updates in between (they share the caller's dt clock).
+        elapsed = dt + self.last_landmark_age_s
+        self.last_landmark_age_s = 0.0
+        ll_lm = np.zeros(len(self.particles))
         explained = 0
         for obs in observations:
-            ll += self.observation_loglik(obs)
-            count += 1
+            ll_lm += self.observation_loglik(obs)
             explained += self._explains(best, obs)
-        decay = 0.5 ** (max(dt, 0.0) / self.cfg.evidence_half_life_s)
+        decay = 0.5 ** (elapsed / self.cfg.evidence_half_life_s)
         self.ev_total = self.ev_total * decay + len(observations)
         self.ev_explained = self.ev_explained * decay + explained
-        fast_decay = 0.5 ** (max(dt, 0.0) / self.cfg.status_half_life_s)
+        fast_decay = 0.5 ** (elapsed / self.cfg.status_half_life_s)
         self.fast_ev_total = self.fast_ev_total * fast_decay + len(observations)
         self.fast_ev_explained = self.fast_ev_explained * fast_decay + explained
         if self.injection_fraction() > 0.0:
-            self.lost_s += max(dt, 0.0)
+            self.lost_s += elapsed
         else:
             self.lost_s = 0.0
-        if line_points is not None and len(line_points):
-            ll += self.line_points_loglik(line_points)
-            count += 1
         # Particles outside the allowed area are impossible.
-        ll = np.where(self.field.inside(self.particles[:, :2], self.cfg.region_margin), ll, ll - 50.0)
+        ll_lm = np.where(inside, ll_lm, ll_lm - 50.0)
+        ll = ll_lm
+        if pts is not None:
+            ll = ll + self.line_points_loglik(pts, sig)
+            self._apply_line_stats(best, pts, sig, dt)
         self.log_w = self.log_w + ll
         self.log_w -= np.logaddexp.reduce(self.log_w)
-        # Augmented MCL averages: per-observation geometric mean relative to the outlier level.
+        # Augmented MCL averages: per-observation geometric mean relative to the outlier level,
+        # from the landmark likelihood only (line likelihoods live on a different scale).
         log_out = math.log(self.cfg.p_outlier / (self.cfg.max_range_m * 2 * math.pi))
-        w_avg = float(np.mean(np.exp(np.clip(ll / count - log_out, -30, 30))))
+        w_avg = float(np.mean(np.exp(np.clip(ll_lm / len(observations) - log_out, -30, 30))))
         if self.w_slow is None:
             self.w_slow = self.w_fast = w_avg
         else:
@@ -279,6 +369,26 @@ class FieldMcl:
                 or self.injection_fraction() > 0.0):
             self.resample()
         return w_avg
+
+    def _line_only_update(self, pts, sig, best, inside, dt) -> float:
+        """Reweight by field lines only; never touches landmark evidence, w_slow/w_fast or injection."""
+        self.last_landmark_age_s += dt
+        ll = self.line_points_loglik(pts, sig)
+        ll = np.where(inside, ll, ll - 50.0)
+        self.log_w = self.log_w + ll
+        self.log_w -= np.logaddexp.reduce(self.log_w)
+        self._apply_line_stats(best, pts, sig, dt)
+        self.updates += 1
+        if self.ess() < self.cfg.resample_ess * len(self.particles):
+            self.resample(allow_injection=False)
+        return float('nan')
+
+    def _landmark_evidence_ok(self) -> bool:
+        """'tracking' needs recent landmark evidence once field-line updates are arriving."""
+        if self.cfg.landmark_tracking_timeout_s <= 0 or self.line_updates == 0:
+            return True
+        return (self.ev_total >= self.cfg.min_evidence
+                and self.last_landmark_age_s <= self.cfg.landmark_tracking_timeout_s)
 
     def _explains(self, i: int, obs: Observation) -> bool:
         x, y, th = self.particles[i]
@@ -334,11 +444,11 @@ class FieldMcl:
             out[bad] = self._uniform(int(bad.sum()), self.region, yaw=yaw)
         return out
 
-    def resample(self):
+    def resample(self, allow_injection: bool = True):
         n = len(self.particles)
         w = np.exp(self.log_w)
         w /= w.sum()
-        n_inject = int(round(self.injection_fraction() * n))
+        n_inject = int(round(self.injection_fraction() * n)) if allow_injection else 0
         keep = n - n_inject
         positions = (self.rng.random() + np.arange(keep)) / keep
         idx = np.minimum(np.searchsorted(np.cumsum(w), positions), n - 1)
@@ -413,11 +523,14 @@ class FieldMcl:
                   & (np.abs(wrap(p[:, 2] - mirror[2])) < self.cfg.cluster_yaw))
         cluster_mass, mirror_mass = float(mass[pick]), float(w[m_near].sum())
         long_mismatch = self.ev_total >= self.cfg.min_evidence and self.match_rate < self.cfg.match_threshold
+        # Line-only evidence can snap the cluster onto a parallel line, so with line updates
+        # a stable cluster also needs recent landmark evidence (no-op without line updates).
         stable_cluster = (
             mirror_mass <= self.cfg.ambiguous_mass
             and cluster_mass >= 0.5
             and max(cov[0, 0], cov[1, 1]) <= 0.25
             and not long_mismatch
+            and self._landmark_evidence_ok()
         )
         if update_state:
             prev_track = self._track

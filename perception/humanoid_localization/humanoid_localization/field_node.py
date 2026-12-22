@@ -3,6 +3,9 @@
 Subscribes
   /localization/odom                 nav_msgs/Odometry from vio_localizer (motion model; never modified)
   /isaac_yolo/detections             vision_msgs/Detection2DArray, td-perception classes, network pixels
+                                     (raw image pixels with detections_in_network_coords:=false); BEST_EFFORT
+  /vision/field_seg_mask             sensor_msgs/Image mono8 (0 bg, 1 field, 2 line) in raw optical image
+                                     orientation; field-line points as a separate, timestamp-compensated update
   depth_topic, camera_info_topic     aligned depth (uint16 mm or 32FC1 m) and intrinsics, matched by stamp
   TF base_frame -> camera frame      head kinematics at the image stamp
   /localization/global_reset         std_msgs/String: own_half | reentry | field | {"x":..,"y":..,"yaw":..}
@@ -21,6 +24,7 @@ and the camera TF's base frame can differ by a fixed yaw (``base_yaw_offset``,
 """
 from __future__ import annotations
 
+import bisect
 from collections import deque
 import json
 import math
@@ -44,12 +48,53 @@ from .depth_projection import (
     sample_depth_in_color_roi,
     try_import_extrinsics_msg,
 )
-from .feature_projection import ProjectionConfig, level_from_base, project, reference_pixel
+from .feature_projection import (ProjectionConfig, extract_line_points_from_seg_mask, level_from_base, project,
+                                 reference_pixel)
 from .field_model import LANDMARK_CLASSES, load_field
 from .fusion import quat_to_matrix, rot_z, transform
 from .mcl import FieldMcl, MclConfig, wrap
 
 NETWORK_SIZE = 640
+ODOM_MATCH_S = 0.1   # max distance from an image stamp to the odometry used for it
+
+
+def _skew(a):
+    return np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+
+
+def slerp_rotation(ra: np.ndarray, rb: np.ndarray, alpha: float) -> np.ndarray:
+    """Rotation alpha of the way from ra to rb along the geodesic (ra at 0, rb at 1)."""
+    rel = ra.T @ rb
+    ang = math.acos(max(-1.0, min(1.0, 0.5 * (float(np.trace(rel)) - 1.0))))
+    if ang < 1e-9:
+        return np.array(ra, dtype=float)
+    if math.pi - ang < 1e-6:  # axis ill-defined at 180 deg: take the nearer end
+        return np.array(ra if alpha < 0.5 else rb, dtype=float)
+    axis = np.array([rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0], rel[1, 0] - rel[0, 1]]) / (2.0 * math.sin(ang))
+    kx = _skew(axis)
+    a = alpha * ang
+    return ra @ (np.eye(3) + math.sin(a) * kx + (1.0 - math.cos(a)) * (kx @ kx))
+
+
+def interpolate_odom(a, b, stamp_s):
+    """Odometry entry (stamp, x, y, yaw, attitude) at stamp_s between entries a and b:
+    linear position, shortest-arc yaw, geodesic attitude."""
+    span = b[0] - a[0]
+    alpha = 0.0 if span <= 0 else min(max((stamp_s - a[0]) / span, 0.0), 1.0)
+    x = a[1] + alpha * (b[1] - a[1])
+    y = a[2] + alpha * (b[2] - a[2])
+    yaw = float(wrap(a[3] + alpha * float(wrap(b[3] - a[3]))))
+    return (stamp_s, x, y, yaw, slerp_rotation(np.asarray(a[4], float), np.asarray(b[4], float), alpha))
+
+
+def then_to_now(then, now, xy: np.ndarray) -> np.ndarray:
+    """Level-frame points (K, 2) seen at odometry pose ``then`` -> level frame at ``now``."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    c1, s1 = math.cos(then[3]), math.sin(then[3])
+    c0, s0 = math.cos(now[3]), math.sin(now[3])
+    wx = then[1] + c1 * xy[:, 0] - s1 * xy[:, 1] - now[1]
+    wy = then[2] + s1 * xy[:, 0] + c1 * xy[:, 1] - now[2]
+    return np.stack([c0 * wx + s0 * wy, -s0 * wx + c0 * wy], axis=1)
 
 
 def _stamp_ns(stamp) -> int:
@@ -73,6 +118,13 @@ class FieldLocalizer(Node):
             'field_config': 'kidsize',
             'odom_topic': '/localization/odom',
             'detections_topic': '/isaac_yolo/detections',
+            'detections_in_network_coords': True,   # False: bbox already in raw image pixels
+            'seg_mask_topic': '/vision/field_seg_mask',
+            'use_line_seg': True,
+            'max_line_points': 48,
+            'line_max_range_m': 3.5,
+            'line_grid_cell_m': 0.15,
+            'line_sandwich_radius': 2,
             'align_depth': False,
             'depth_topic': '',
             'camera_info_topic': '/camera/camera/color/camera_info',
@@ -117,7 +169,7 @@ class FieldLocalizer(Node):
         self.mcl = FieldMcl(self.field, MclConfig(
             num_particles=int(p['num_particles']), p_outlier=float(p['p_outlier']),
             max_range_m=float(p['max_range_m']), trust_yaw=bool(p['trust_yaw']),
-            max_injection=float(p['max_injection']),
+            max_injection=float(p['max_injection']), line_max_range_m=float(p['line_max_range_m']),
             seed=None if int(p['seed']) < 0 else int(p['seed'])))
         self.proj = ProjectionConfig(max_range_m=float(p['max_range_m']),
                                      pitch_sigma_rad=math.radians(float(p['pitch_sigma_deg'])),
@@ -132,8 +184,11 @@ class FieldLocalizer(Node):
         self.features_pub = self.create_publisher(PoseArray, '/localization/field_features', 2)
         self.create_subscription(Odometry, p['odom_topic'], self._on_odom, qos_profile_sensor_data)
         from vision_msgs.msg import Detection2DArray
-        self.create_subscription(Detection2DArray, p['detections_topic'], self._on_detections, 10)
+        # BEST_EFFORT matches both BEST_EFFORT (ball_detection_node) and RELIABLE (Isaac) publishers.
         best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(Detection2DArray, p['detections_topic'], self._on_detections, best_effort)
+        if bool(p['use_line_seg']) and str(p['seg_mask_topic']).strip():
+            self.create_subscription(Image, p['seg_mask_topic'], self._on_seg_mask, best_effort)
         self.create_subscription(Image, p['depth_topic'], self._on_depth, best_effort)
         self.create_subscription(CameraInfo, p['camera_info_topic'], self._on_info, best_effort)
         self.create_subscription(CameraInfo, p['depth_camera_info_topic'], self._on_depth_info, best_effort)
@@ -151,7 +206,9 @@ class FieldLocalizer(Node):
         self.extrinsics_cd = None
         self.counts = {c: 0 for c in LANDMARK_CLASSES}
         self.counts_window = {c: 0 for c in LANDMARK_CLASSES}
-        self.dropped = {'no_tf': 0, 'no_odom': 0, 'no_info': 0, 'projection': 0, 'score': 0}
+        self.dropped = {'no_tf': 0, 'no_odom': 0, 'no_info': 0, 'projection': 0, 'score': 0,
+                        'seg_format': 0, 'seg_no_odom': 0, 'seg_no_tf': 0}
+        self.last_line_points = 0
         self.updates = 0
         self.update_ms = deque(maxlen=50)
         self.last_feature_stamp = None
@@ -241,10 +298,45 @@ class FieldLocalizer(Node):
         self.last_stamp = msg.header.stamp
 
     def _odom_at(self, stamp_s):
+        """Odometry at stamp_s: interpolated between the bracketing entries when both are within
+        ODOM_MATCH_S, else the nearest entry within ODOM_MATCH_S (buffer edges), else None."""
         if not self.odom:
             return None
-        best = min(self.odom, key=lambda o: abs(o[0] - stamp_s))
-        return best if abs(best[0] - stamp_s) < 0.1 else None
+        stamps = [o[0] for o in self.odom]   # ascending: _on_odom drops out-of-order stamps
+        i = bisect.bisect_left(stamps, stamp_s)
+        if i < len(stamps) and stamps[i] == stamp_s:
+            return self.odom[i]
+        if 0 < i < len(stamps):
+            a, b = self.odom[i - 1], self.odom[i]
+            if stamp_s - a[0] < ODOM_MATCH_S and b[0] - stamp_s < ODOM_MATCH_S:
+                return interpolate_odom(a, b, stamp_s)
+        near = [self.odom[j] for j in (i - 1, i) if 0 <= j < len(stamps)]
+        best = min(near, key=lambda o: abs(o[0] - stamp_s))
+        return best if abs(best[0] - stamp_s) < ODOM_MATCH_S else None
+
+    def _update_dt(self, stamp_s: float) -> float:
+        """Time since the previous MCL update (landmarks and lines share one clock). The clock
+        only moves forward, so a late, older message neither rewinds it nor double counts time."""
+        if self._last_update_s is None:
+            dt = 1 / 15
+        else:
+            dt = max(stamp_s - self._last_update_s, 0.0)
+        if self._last_update_s is None or stamp_s > self._last_update_s:
+            self._last_update_s = stamp_s
+        return dt
+
+    def _level_from_cam(self, cam_frame: str, stamp_msg, then):
+        """4x4 camera optical -> level frame at the image stamp (head TF + base attitude), or None."""
+        try:
+            tf = self.tf_buffer.lookup_transform(self.p['base_frame'], cam_frame, Time.from_msg(stamp_msg),
+                                                 timeout=Duration(seconds=float(self.p['tf_timeout_s'])))
+        except TransformException:
+            return None
+        rq, tt = tf.transform.rotation, tf.transform.translation
+        base_from_cam = transform(quat_to_matrix((rq.w, rq.x, rq.y, rq.z)), (tt.x, tt.y, tt.z))
+        level = np.eye(4)
+        level[:3, :3] = level_from_base(then[4])
+        return level @ base_from_cam
 
     # -- camera --------------------------------------------------------------
     def _on_info(self, msg: CameraInfo):
@@ -312,17 +404,10 @@ class FieldLocalizer(Node):
             self.dropped['no_odom'] += 1
             return
         cam_frame = msg.header.frame_id or self.info.header.frame_id
-        try:
-            tf = self.tf_buffer.lookup_transform(self.p['base_frame'], cam_frame, Time.from_msg(msg.header.stamp),
-                                                 timeout=Duration(seconds=float(self.p['tf_timeout_s'])))
-        except TransformException:
+        level_from_cam = self._level_from_cam(cam_frame, msg.header.stamp, then)
+        if level_from_cam is None:
             self.dropped['no_tf'] += 1
             return
-        rq, tt = tf.transform.rotation, tf.transform.translation
-        base_from_cam = transform(quat_to_matrix((rq.w, rq.x, rq.y, rq.z)), (tt.x, tt.y, tt.z))
-        level = np.eye(4)
-        level[:3, :3] = level_from_base(then[4])
-        level_from_cam = level @ base_from_cam
         k = np.asarray(self.info.k, dtype=float).reshape(3, 3)
         w, h = int(self.info.width), int(self.info.height)
         depth_entry = self._nearest_depth(_stamp_ns(msg.header.stamp))
@@ -330,9 +415,7 @@ class FieldLocalizer(Node):
         if depth_entry is not None:
             depth, depth_frame = depth_entry
             depth_cal = self._depth_color_cal(k, w, h, cam_frame, depth, depth_frame)
-        # Observation at the image stamp -> current base frame (latency compensation).
-        c1, s1 = math.cos(then[3]), math.sin(then[3])
-        c0, s0 = math.cos(now[3]), math.sin(now[3])
+        in_network = bool(self.p['detections_in_network_coords'])
         observations = []
         for det in msg.detections:
             if not det.results:
@@ -348,7 +431,11 @@ class FieldLocalizer(Node):
                 self.dropped['score'] += 1
                 continue
             b = det.bbox
-            cx, cy, bw, bh = network_to_image(b.center.position.x, b.center.position.y, b.size_x, b.size_y, w, h)
+            if in_network:
+                cx, cy, bw, bh = network_to_image(b.center.position.x, b.center.position.y,
+                                                  b.size_x, b.size_y, w, h)
+            else:
+                cx, cy, bw, bh = b.center.position.x, b.center.position.y, b.size_x, b.size_y
             u, v = reference_pixel(cls, cx, cy, bw, bh)
             dm = None
             if depth is not None and depth_cal is not None:
@@ -370,21 +457,52 @@ class FieldLocalizer(Node):
             if obs is None:
                 self.dropped['projection'] += 1
                 continue
-            ox, oy = obs.xy
-            wx, wy = then[1] + c1 * ox - s1 * oy - now[1], then[2] + s1 * ox + c1 * oy - now[2]
-            lx, ly = c0 * wx + s0 * wy, -s0 * wx + c0 * wy
+            # Observation at the image stamp -> current base frame (latency compensation).
+            lx, ly = then_to_now(then, now, obs.xy)[0]
             obs.range_m, obs.bearing = math.hypot(lx, ly), math.atan2(ly, lx)
             observations.append(obs)
             self.counts[cls] += 1
             self.counts_window[cls] += 1
         if observations:
-            dt = 1 / 15 if self._last_update_s is None else max(stamp_s - self._last_update_s, 0.0)
-            self._last_update_s = stamp_s
+            dt = self._update_dt(stamp_s)
             self.mcl.update(observations, dt=dt)
             self.updates += 1
             self.last_feature_stamp = msg.header.stamp
             self.update_ms.append((time.perf_counter() - t0) * 1e3)
             self._publish_features(msg.header.stamp, observations)
+
+    def _on_seg_mask(self, msg: Image):
+        """Field-line points from the segmentation mask: an MCL update of its own, at the mask's
+        stamp (odometry + head TF at that stamp), compensated to the current base pose."""
+        if not bool(self.p['use_line_seg']) or self.info is None:
+            return
+        h_m, w_m, step = int(msg.height), int(msg.width), int(msg.step)
+        if msg.encoding != 'mono8' or h_m <= 0 or w_m <= 0 or step < w_m or len(msg.data) < h_m * step:
+            self.dropped['seg_format'] += 1
+            return
+        stamp_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        then, now = self._odom_at(stamp_s), (self.odom[-1] if self.odom else None)
+        if then is None or now is None:
+            self.dropped['seg_no_odom'] += 1
+            return
+        cam_frame = msg.header.frame_id or self.info.header.frame_id
+        level_from_cam = self._level_from_cam(cam_frame, msg.header.stamp, then)
+        if level_from_cam is None:
+            self.dropped['seg_no_tf'] += 1
+            return
+        mask = np.frombuffer(msg.data, dtype=np.uint8, count=h_m * step).reshape(h_m, step)[:, :w_m]
+        pts, sigmas = extract_line_points_from_seg_mask(
+            mask, np.asarray(self.info.k, dtype=float).reshape(3, 3), level_from_cam,
+            -float(self.p['base_height_m']), int(self.info.width), int(self.info.height),
+            max_points=int(self.p['max_line_points']), line_max_range_m=float(self.p['line_max_range_m']),
+            sandwich_radius=int(self.p['line_sandwich_radius']), grid_cell_m=float(self.p['line_grid_cell_m']),
+            config=self.proj)
+        self.last_line_points = len(pts)
+        if not len(pts):
+            return
+        pts_now = then_to_now(then, now, pts)
+        dt = self._update_dt(stamp_s)
+        self.mcl.update([], line_points=pts_now, line_sigmas=sigmas, dt=dt)
 
     def _publish_features(self, stamp, observations):
         out = PoseArray()
@@ -452,6 +570,10 @@ class FieldLocalizer(Node):
             'features_total': {str(c): n for c, n in self.counts.items() if n},
             'dropped': self.dropped,
             'update_ms_p50': round(float(np.median(self.update_ms)), 2) if self.update_ms else None,
+            'line_updates': int(self.mcl.line_updates),
+            'last_line_points': int(self.last_line_points),
+            'line_match_rate': round(float(self.mcl.line_match_rate), 3),
+            'last_landmark_age_s': round(float(self.mcl.last_landmark_age_s), 2),
         }
         self.counts_window = {c: 0 for c in LANDMARK_CLASSES}
         self.status_pub.publish(String(data=json.dumps(status)))

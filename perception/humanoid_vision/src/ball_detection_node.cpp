@@ -13,6 +13,10 @@
  *    target was not detected in this frame and the box is a short prediction.
  *  - /vision/target_velocity (Vector3Stamped): center velocity, pixels/second,
  *    in the image plane (includes head rotation); z unused.
+ *  - /vision/field_landmarks (Detection2DArray): Pass-1 goalpost and L/T/X/
+ *    penalty landmarks (classes 1, 3, 4, 5, 6) in raw optical pixels.
+ *  - /vision/field_seg_mask (Image, mono8, 0=bg 1=field 2=line): dual-head seg
+ *    mask in raw optical orientation, throttled to seg_publish_hz.
  */
 #include <algorithm>
 #include <chrono>
@@ -50,6 +54,7 @@
 #include <tf2_ros/transform_listener.h>
 
 #include "humanoid_vision/detection_postprocess.hpp"
+#include "humanoid_vision/field_segmentation.hpp"
 #include "humanoid_vision/roi_zoom.hpp"
 #include "humanoid_vision/target_3d_estimator.hpp"
 #include "humanoid_vision/target_tracker.hpp"
@@ -108,10 +113,10 @@ public:
     roi_zoom_enable_ = declare_parameter<bool>("roi_zoom_enable", true);
     roi_always_run_ = declare_parameter<bool>("roi_always_run", true);
     roi_zoom_scale_ = declare_parameter<double>("roi_zoom_scale", 1.6);
-    roi_crop_width_ = declare_parameter<int>("roi_crop_width", 0);
-    roi_crop_height_ = declare_parameter<int>("roi_crop_height", 0);
+    roi_crop_width_ = declare_parameter<int>("roi_crop_width", 480);
+    roi_crop_height_ = declare_parameter<int>("roi_crop_height", 360);
     roi_horizon_u_ratio_ = static_cast<float>(declare_parameter<double>("roi_horizon_u_ratio", 0.50));
-    roi_horizon_v_ratio_ = static_cast<float>(declare_parameter<double>("roi_horizon_v_ratio", 0.42));
+    roi_horizon_v_ratio_ = static_cast<float>(declare_parameter<double>("roi_horizon_v_ratio", 0.60));
     roi_nms_iou_ = static_cast<float>(declare_parameter<double>("roi_nms_iou", 0.45));
     roi_hint_timeout_s_ = declare_parameter<double>("roi_hint_timeout_s", 1.5);
     roi_probe_stride_ = std::max(1, static_cast<int>(declare_parameter<int>("roi_probe_stride", 2)));
@@ -132,6 +137,35 @@ public:
 
     // Use the face model to test the ball-position pipeline for now.
     detector_ = std::make_unique<YoloDetector>(model_path, config);
+
+    // Optional Detect-only engine for Pass-2 ROI so a dual-head seg model pays
+    // its seg head once per frame. Empty reuses the primary detector.
+    const std::string roi_model_path = declare_parameter<std::string>("roi_model_path", "");
+    if (!roi_model_path.empty()) {
+      roi_detector_ = std::make_unique<YoloDetector>(roi_model_path, config);
+      if (roi_detector_->has_segmentation()) {
+        RCLCPP_WARN(get_logger(), "roi_model_path %s has a seg output; Pass-2 never decodes it",
+                    roi_model_path.c_str());
+      }
+    }
+    const std::string seg_mask_topic = declare_parameter<std::string>(
+        "seg_mask_topic", "/vision/field_seg_mask");
+    const std::string landmarks_topic = declare_parameter<std::string>(
+        "landmarks_topic", "/vision/field_landmarks");
+    seg_publish_hz_ = declare_parameter<double>("seg_publish_hz", 15.0);
+    seg_cfg_.field_threshold = static_cast<float>(
+        declare_parameter<double>("seg_field_threshold", seg_cfg_.field_threshold));
+    seg_cfg_.line_threshold = static_cast<float>(
+        declare_parameter<double>("seg_line_threshold", seg_cfg_.line_threshold));
+    field_filter_enable_ = declare_parameter<bool>("field_filter_enable", false);
+    field_filter_margin_px_ = static_cast<float>(
+        declare_parameter<double>("field_filter_margin_px", 24.0));
+    field_filter_min_area_ratio_ = static_cast<float>(
+        declare_parameter<double>("field_filter_min_area_ratio", 0.02));
+    if (field_filter_enable_ && !detector_->has_segmentation()) {
+      RCLCPP_WARN(get_logger(), "field_filter_enable is set but %s has no seg output; "
+                  "field filtering stays fail-open", model_path.c_str());
+    }
 
     if (declare_parameter<bool>("track_target", true)) {
       TrackerConfig tracking;
@@ -189,6 +223,10 @@ public:
         "/vision/scene_objects", rclcpp::SensorDataQoS().keep_last(2));
     ball_detections_publisher_ = create_publisher<vision_msgs::msg::Detection2DArray>(
         "/vision/ball_detections", rclcpp::SensorDataQoS().keep_last(2));
+    landmarks_publisher_ = create_publisher<vision_msgs::msg::Detection2DArray>(
+        landmarks_topic, rclcpp::SensorDataQoS().keep_last(2));
+    seg_mask_publisher_ = create_publisher<sensor_msgs::msg::Image>(
+        seg_mask_topic, rclcpp::SensorDataQoS().keep_last(2));
     roi_hint_subscription_ = create_subscription<geometry_msgs::msg::PointStamped>(
         roi_hint_topic, rclcpp::SensorDataQoS().keep_last(1),
         [this](const geometry_msgs::msg::PointStamped::ConstSharedPtr message) {
@@ -218,11 +256,15 @@ public:
       }
     });
     RCLCPP_INFO(get_logger(), "Ball-position test node started; backend: %s; color topic: %s; "
-                "target class: %d (-1 = any); frame-to-frame tracking: %s; rotate_180: %s (gpu: %s); roi_zoom: %s",
+                "target class: %d (-1 = any); frame-to-frame tracking: %s; rotate_180: %s (gpu: %s); roi_zoom: %s; "
+                "seg head: %s; field_filter: %s; roi model: %s",
                 use_cuda ? "TensorRT CUDA FP16" : "OpenCV CPU", color_topic.c_str(),
                 target_class_id_, tracker_ ? "on" : "off", rotate_180_ ? "on" : "off",
                 (rotate_180_ && engine_rotates_180_) ? "on" : "off",
-                roi_zoom_enable_ ? "on" : "off");
+                roi_zoom_enable_ ? "on" : "off",
+                detector_->has_segmentation() ? "on" : "off",
+                field_filter_enable_ ? "on" : "off",
+                roi_detector_ ? roi_model_path.c_str() : "(primary)");
   }
 
   /** @brief Release the optional OpenCV GUI window when the node exits. */
@@ -264,30 +306,36 @@ private:
       }
     };
 
-    std::vector<Detection2D> detections = detector_->detect(infer_img);
+    // Pass 1: detections and (dual-head models) the seg mask share one letterbox;
+    // both come back in upright inference space.
+    YoloDetector::DetectAndSegResult pass1 = detector_->detect_with_seg(
+        infer_img, seg_cfg_, gpu_rot, detector_->has_segmentation());
+    std::vector<Detection2D> &detections = pass1.detections;
+    humanoid_vision::FieldBoundary boundary;
+    if (!pass1.seg_mask.empty()) {
+      boundary = humanoid_vision::extract_field_boundary(
+          pass1.seg_mask, field_filter_min_area_ratio_);
+    }
+    const bool field_filter = field_filter_enable_ && boundary.valid;
+    if (field_filter) {
+      // Pass-1 margin (1.0 x box height); also covers Pass-1 balls before merge.
+      detections = humanoid_vision::filter_detections_by_field(
+          detections, boundary, raw_bgr.cols, raw_bgr.rows, field_filter_margin_px_, false);
+    }
     to_raw_coords(detections);
 
+    // Landmarks for field localization, published before filter_target() strips them.
+    if (landmarks_publisher_->get_subscription_count() > 0) {
+      landmarks_publisher_->publish(make_detection_array(
+          message->header, detections,
+          [](int c) { return c == 1 || (c >= 3 && c <= 6); }));
+    }
     // Publish scene context objects (class 1 goalpost, class 2 robot) at zero extra GPU cost.
     if (scene_publisher_->get_subscription_count() > 0) {
-      vision_msgs::msg::Detection2DArray scene_msg;
-      scene_msg.header = message->header;
-      for (const auto &d : detections) {
-        if (d.class_id == 1 || d.class_id == 2) {
-          vision_msgs::msg::Detection2D item;
-          item.header = message->header;
-          item.bbox.center.position.x = d.box.x + d.box.width * 0.5F;
-          item.bbox.center.position.y = d.box.y + d.box.height * 0.5F;
-          item.bbox.size_x = d.box.width;
-          item.bbox.size_y = d.box.height;
-          vision_msgs::msg::ObjectHypothesisWithPose hyp;
-          hyp.hypothesis.class_id = std::to_string(d.class_id);
-          hyp.hypothesis.score = d.confidence;
-          item.results.push_back(hyp);
-          scene_msg.detections.push_back(item);
-        }
-      }
-      scene_publisher_->publish(scene_msg);
+      scene_publisher_->publish(make_detection_array(
+          message->header, detections, [](int c) { return c == 1 || c == 2; }));
     }
+    publish_seg_mask(pass1.seg_mask, *message, started);
 
     auto filter_target = [this](std::vector<Detection2D> &dets) {
       if (target_class_id_ < 0) {
@@ -335,9 +383,17 @@ private:
             roi_zoom_scale_, roi_crop_width_, roi_crop_height_,
             roi_horizon_u_ratio_, roi_horizon_v_ratio_, rotate_180_);
         cv::Mat crop = gpu_rot ? raw_bgr(plan.raw_rect) : infer_img(plan.infer_rect);
-        std::vector<Detection2D> roi_dets = detector_->detect(crop);
+        YoloDetector &roi_det = roi_detector_ ? *roi_detector_ : *detector_;
+        std::vector<Detection2D> roi_dets = roi_det.detect(crop, gpu_rot);
         filter_target(roi_dets);
         map_roi_detections_to_raw(roi_dets, plan, raw_bgr.cols, raw_bgr.rows, rotate_180_);
+        if (field_filter && !roi_dets.empty()) {
+          // 180-deg flip is an involution: raw -> upright -> filter (ROI margin) -> raw.
+          to_raw_coords(roi_dets);
+          roi_dets = humanoid_vision::filter_detections_by_field(
+              roi_dets, boundary, raw_bgr.cols, raw_bgr.rows, field_filter_margin_px_, true);
+          to_raw_coords(roi_dets);
+        }
         if (!roi_dets.empty()) {
           detections = merge_detections_nms(detections, roi_dets, roi_nms_iou_);
           ++roi_zoom_hits_;
@@ -539,6 +595,66 @@ private:
                   track->confidence, track->measured};
   }
 
+  template <typename Pred>
+  static vision_msgs::msg::Detection2DArray make_detection_array(
+      const std_msgs::msg::Header &header,
+      const std::vector<Detection2D> &detections,
+      Pred keep_class) {
+    vision_msgs::msg::Detection2DArray msg;
+    msg.header = header;
+    for (const auto &d : detections) {
+      if (!keep_class(d.class_id)) {
+        continue;
+      }
+      vision_msgs::msg::Detection2D item;
+      item.header = header;
+      item.bbox.center.position.x = d.box.x + d.box.width * 0.5F;
+      item.bbox.center.position.y = d.box.y + d.box.height * 0.5F;
+      item.bbox.size_x = d.box.width;
+      item.bbox.size_y = d.box.height;
+      vision_msgs::msg::ObjectHypothesisWithPose hyp;
+      hyp.hypothesis.class_id = std::to_string(d.class_id);
+      hyp.hypothesis.score = d.confidence;
+      item.results.push_back(hyp);
+      msg.detections.push_back(item);
+    }
+    return msg;
+  }
+
+  void publish_seg_mask(const cv::Mat &upright_mask,
+                        const sensor_msgs::msg::Image &src_msg,
+                        std::chrono::steady_clock::time_point now_tp) {
+    if (upright_mask.empty() || !seg_mask_publisher_ ||
+        seg_mask_publisher_->get_subscription_count() == 0) {
+      return;
+    }
+    if (seg_publish_hz_ > 0.0 && has_published_seg_) {
+      const double elapsed_s =
+          std::chrono::duration<double>(now_tp - last_seg_publish_time_).count();
+      if (elapsed_s < (1.0 / seg_publish_hz_)) {
+        return;
+      }
+    }
+    cv::Mat pub_mask;
+    if (rotate_180_) {
+      cv::rotate(upright_mask, pub_mask, cv::ROTATE_180);
+    } else {
+      pub_mask = upright_mask.isContinuous() ? upright_mask : upright_mask.clone();
+    }
+    sensor_msgs::msg::Image out;
+    out.header = src_msg.header;
+    out.height = static_cast<uint32_t>(pub_mask.rows);
+    out.width = static_cast<uint32_t>(pub_mask.cols);
+    out.encoding = sensor_msgs::image_encodings::MONO8;
+    out.is_bigendian = false;
+    out.step = static_cast<uint32_t>(pub_mask.cols);
+    out.data.assign(pub_mask.data,
+                    pub_mask.data + static_cast<size_t>(pub_mask.rows) * pub_mask.cols);
+    seg_mask_publisher_->publish(out);
+    last_seg_publish_time_ = now_tp;
+    has_published_seg_ = true;
+  }
+
   static constexpr const char *window_name_ = "3D Target Test";
 
   // Monotonic metrics timing is separate from ROS image-age diagnostics.
@@ -558,10 +674,10 @@ private:
   bool roi_zoom_enable_ = true;
   bool roi_always_run_ = true;
   double roi_zoom_scale_ = 1.6;
-  int roi_crop_width_ = 0;
-  int roi_crop_height_ = 0;
+  int roi_crop_width_ = 480;
+  int roi_crop_height_ = 360;
   float roi_horizon_u_ratio_ = 0.50F;
-  float roi_horizon_v_ratio_ = 0.42F;
+  float roi_horizon_v_ratio_ = 0.60F;
   float roi_nms_iou_ = 0.45F;
   double roi_hint_timeout_s_ = 1.5;
   int roi_probe_stride_ = 2;
@@ -573,6 +689,14 @@ private:
   geometry_msgs::msg::PointStamped::ConstSharedPtr latest_roi_hint_;
   std::chrono::steady_clock::time_point latest_roi_hint_time_{};
   std::unique_ptr<YoloDetector> detector_;
+  std::unique_ptr<YoloDetector> roi_detector_;
+  humanoid_vision::SegDecodeConfig seg_cfg_;
+  double seg_publish_hz_ = 15.0;
+  bool field_filter_enable_ = false;
+  float field_filter_margin_px_ = 24.0F;
+  float field_filter_min_area_ratio_ = 0.02F;
+  bool has_published_seg_ = false;
+  std::chrono::steady_clock::time_point last_seg_publish_time_{};
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   sensor_msgs::msg::Image::ConstSharedPtr latest_depth_;
@@ -593,6 +717,8 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr velocity_publisher_;
   rclcpp::Publisher<vision_msgs::msg::Detection2DArray>::SharedPtr scene_publisher_;
   rclcpp::Publisher<vision_msgs::msg::Detection2DArray>::SharedPtr ball_detections_publisher_;
+  rclcpp::Publisher<vision_msgs::msg::Detection2DArray>::SharedPtr landmarks_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr seg_mask_publisher_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr roi_hint_subscription_;
 };
 
