@@ -20,6 +20,9 @@
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>humanoid_safety</exec_depend>
+  <exec_depend>humanoid_vision</exec_depend>
+  <exec_depend>humanoid_bringup</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 

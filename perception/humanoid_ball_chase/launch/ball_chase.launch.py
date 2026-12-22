@@ -1,5 +1,7 @@
 """Physical-robot ball perception, world model, task BT and pursuit planning."""
 import os
+from pathlib import Path
+import yaml
 
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
@@ -15,7 +17,11 @@ from launch_ros.substitutions import FindPackageShare
 
 
 ROBOT_FORWARD = (
-    'log_level', 'platform', 'booster_dry_run', 'robot', 'motor_config_file', 'safety_config_file', 'model_path',
+    'log_level', 'platform', 'booster_dry_run', 'booster_sdk_backend',
+    'booster_network_interface', 'booster_use_soccer_mode', 'booster_estop_mode',
+    'booster_require_estop_mode', 'booster_caps_file', 'booster_restamp_imu',
+    'booster_topic_prefix', 'booster_imu_topic', 'booster_odom_topic', 'booster_safety_config_file', 'enable_safety',
+    'robot', 'motor_config_file', 'safety_config_file', 'model_path',
     'model_paths', 'can_backend', 'can_command_timeout_s', 'can_feedback_timeout_s',
     'can_tx_rt_priority', 'can_rx_rt_priority', 'cmd_timeout_s', 'pd_profile',
     'control_rate_hz', 'enable_policy', 'connect_policy', 'policy_output_lifetime_s',
@@ -211,6 +217,33 @@ def _resolve_auto_flag(requested: str, platform: str) -> bool:
     raise ValueError(f'Expected auto, true or false, got {requested!r}')
 
 
+def _load_platform_head_caps(platform: str) -> dict:
+    """Read head yaw/pitch limits from platform_caps YAML without importing platform packages."""
+    if platform not in ('booster_k1', 'booster_t1'):
+        return {}
+    suffix = 'k1' if platform == 'booster_k1' else 't1'
+    filename = f'platform_caps_{suffix}.yaml'
+    candidates = []
+    try:
+        candidates.append(
+            Path(get_package_share_directory('booster_platform_adapter')) / 'config' / filename
+        )
+    except PackageNotFoundError:
+        pass
+    here = Path(__file__).resolve()
+    for parent in (here.parent, *here.parents):
+        candidates.append(parent / 'platforms' / 'booster' / filename)
+    for path in candidates:
+        if path.is_file():
+            try:
+                data = yaml.safe_load(path.read_text(encoding='utf-8'))
+                if isinstance(data, dict) and isinstance(data.get('head'), dict):
+                    return data['head']
+            except Exception:
+                return {}
+    return {}
+
+
 def _build_platform_interface_actions(context):
     """Start generic GazeTrackerNode (P0) and ActionMuxNode (P1) when enabled.
 
@@ -236,30 +269,52 @@ def _build_platform_interface_actions(context):
     fallback_topic = raw_fallback if raw_fallback else (
         '/task_bt/head_yaw_rad' if (use_bt and bt_head_search) else '')
 
+    head_caps = _load_platform_head_caps(platform)
+    yaw_min = float(LaunchConfiguration('head_min_angle_rad').perform(context))
+    yaw_max = float(LaunchConfiguration('head_max_angle_rad').perform(context))
+    pitch_min = float(LaunchConfiguration('head_pitch_min_rad').perform(context))
+    pitch_max = float(LaunchConfiguration('head_pitch_max_rad').perform(context))
+    if platform != 'triton' and head_caps:
+        if head_caps.get('yaw_min_rad') is not None:
+            yaw_min = max(yaw_min, float(head_caps['yaw_min_rad']))
+        if head_caps.get('yaw_max_rad') is not None:
+            yaw_max = min(yaw_max, float(head_caps['yaw_max_rad']))
+        if head_caps.get('pitch_min_rad') is not None:
+            pitch_min = float(head_caps['pitch_min_rad'])
+        if head_caps.get('pitch_max_rad') is not None:
+            pitch_max = float(head_caps['pitch_max_rad'])
+
     actions = []
     if gaze_enabled:
+        gaze_imu_topic = '/imu/data_raw' if platform == 'triton' else '/imu/data'
+        gaze_cam_info = LaunchConfiguration('gaze_camera_info_topic').perform(context).strip()
+        gaze_params = {
+            'target_topic': target_topic,
+            'fallback_yaw_topic': fallback_topic,
+            'imu_topic': gaze_imu_topic,
+            'gaze_topic': '/platform/gaze_target',
+            'allow_off_image': world_model,
+            'enable_pitch': True,
+            'target_timeout_s': float(LaunchConfiguration('vision_target_timeout_s').perform(context)),
+            'vor_yaw_gain': float(LaunchConfiguration('head_vor_gain').perform(context)),
+            'vor_pitch_gain': float(LaunchConfiguration('head_pitch_vor_gain').perform(context)),
+            'yaw_min_rad': yaw_min,
+            'yaw_max_rad': yaw_max,
+            'pitch_min_rad': pitch_min,
+            'pitch_max_rad': pitch_max,
+            'max_yaw_speed_rad_s': float(LaunchConfiguration('head_max_speed_rad_s').perform(context)),
+            'max_yaw_accel_rad_s2': float(LaunchConfiguration('head_max_accel_rad_s2').perform(context)),
+            'max_pitch_speed_rad_s': float(LaunchConfiguration('head_pitch_max_speed_rad_s').perform(context)),
+            'max_pitch_accel_rad_s2': float(LaunchConfiguration('head_pitch_max_accel_rad_s2').perform(context)),
+        }
+        if gaze_cam_info:
+            gaze_params['camera_info_topic'] = gaze_cam_info
         actions.append(Node(
             package='humanoid_vision',
             executable='gaze_tracker_node',
             name='gaze_tracker_node',
             output='screen',
-            parameters=[{
-                'target_topic': target_topic,
-                'fallback_yaw_topic': fallback_topic,
-                'imu_topic': '/imu/data',
-                'gaze_topic': '/platform/gaze_target',
-                'allow_off_image': world_model,
-                'enable_pitch': True,
-                'target_timeout_s': float(LaunchConfiguration('vision_target_timeout_s').perform(context)),
-                'vor_yaw_gain': float(LaunchConfiguration('head_vor_gain').perform(context)),
-                'vor_pitch_gain': float(LaunchConfiguration('head_pitch_vor_gain').perform(context)),
-                'yaw_min_rad': float(LaunchConfiguration('head_min_angle_rad').perform(context)),
-                'yaw_max_rad': float(LaunchConfiguration('head_max_angle_rad').perform(context)),
-                'max_yaw_speed_rad_s': float(LaunchConfiguration('head_max_speed_rad_s').perform(context)),
-                'max_yaw_accel_rad_s2': float(LaunchConfiguration('head_max_accel_rad_s2').perform(context)),
-                'max_pitch_speed_rad_s': float(LaunchConfiguration('head_pitch_max_speed_rad_s').perform(context)),
-                'max_pitch_accel_rad_s2': float(LaunchConfiguration('head_pitch_max_accel_rad_s2').perform(context)),
-            }],
+            parameters=[gaze_params],
         ))
     if mux_enabled:
         actions.append(Node(
@@ -274,6 +329,7 @@ def _build_platform_interface_actions(context):
                 'walk_kick_topic': '/walk/kick',
                 'mode_request_topic': '/mode_manager/request',
                 'estop_topic': '/safety/estop',
+                'require_estop_signal': LaunchConfiguration('enable_safety').perform(context).strip().lower() == 'true',
                 'output_topic': '/platform/high_level_action',
             }],
         ))
@@ -302,7 +358,14 @@ def generate_launch_description():
 
     robot_defaults = [
         ('log_level', 'warn'), ('platform', 'triton'), ('booster_dry_run', 'true'),
-        ('robot', 'legs'), ('model_paths', '[]'),
+        ('booster_sdk_backend', 'auto'), ('booster_network_interface', ''),
+        ('booster_use_soccer_mode', 'false'), ('booster_estop_mode', 'kDamping'),
+        ('booster_require_estop_mode', 'auto'), ('booster_caps_file', ''),
+        ('booster_restamp_imu', 'false'), ('booster_topic_prefix', ''),
+        ('booster_imu_topic', 'rt/imu/data'),
+        ('booster_odom_topic', 'rt/odom'), ('booster_safety_config_file', ''),
+        ('enable_safety', 'true'),
+        ('robot', 'legs'), ('motor_config_file', ''), ('model_path', ''), ('model_paths', '[]'),
         ('can_backend', 'cpp'), ('can_command_timeout_s', '0.5'),
         ('can_feedback_timeout_s', '0.1'), ('can_tx_rt_priority', '20'),
         ('can_rx_rt_priority', '21'), ('cmd_timeout_s', '0.5'),
@@ -352,12 +415,11 @@ def generate_launch_description():
         ('head_pitch_vor_gain', '0.25'),
         ('head_pitch_min_rad', '-1.00'), ('head_pitch_max_rad', '0.75'),
         ('head_pitch_max_speed_rad_s', '0.6'), ('head_pitch_max_accel_rad_s2', '1.5'),
+        ('gaze_camera_info_topic', ''),
+        ('field_base_height_m', ''),
     ]
     paths = [
-        ('motor_config_file', [FindPackageShare('motor_control_hybrid'), 'config', 'motors.yaml']),
         ('safety_config_file', [FindPackageShare('humanoid_safety'), 'config', 'safety.yaml']),
-        ('model_path', [FindPackageShare('motor_control_hybrid'), 'models', '20260914_170827',
-                        '20260914_170827.onnx']),
     ]
 
     resolved_head_target = PythonExpression([
@@ -386,7 +448,11 @@ def generate_launch_description():
                           'initial_x': -2.0, 'initial_y': 0.0, 'initial_yaw': 0.0,
                           'base_frame': 'base_link',
                           'base_yaw_offset': 0.0,
-                          'base_height_m': 0.63,
+                          'base_height_m': ParameterValue(PythonExpression([
+                              "float('", arg('field_base_height_m'), "') if '", arg('field_base_height_m'),
+                              "' != '' else (0.50 if '", arg('platform'), "' == 'booster_k1' else "
+                              "(0.65 if '", arg('platform'), "' == 'booster_t1' else 0.63))"
+                          ]), value_type=float),
                           'align_depth': ParameterValue(arg('align_depth'), value_type=bool)}]),
         Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
              condition=IfCondition(PythonExpression([

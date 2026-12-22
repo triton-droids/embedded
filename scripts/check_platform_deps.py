@@ -22,7 +22,10 @@ FORBIDDEN_TOKENS: tuple[str, ...] = (
     'robstride',
     'encos',
     'motor_control_hybrid',
+    'motor_control_interfaces',
     'control_core',
+    'humanoid_leg_description',
+    'humanoid_full_body_description',
     'sts3215',
     'pico_head_bridge',
     'pico_head_stream_mpy',
@@ -87,6 +90,9 @@ GENERIC_PACKAGE_XMLS: tuple[str, ...] = (
 # (documented in docs/architecture/platform_layers.md).
 EXCLUDED_PLATFORM_HELPERS: frozenset[str] = frozenset({
     'evaluation/bt_jetson/tools/fake_motors_runner.py',  # Triton vcan RobStride bench emulator
+    'evaluation/bt_jetson/tools/startup_trace.py',       # Triton control_core startup tracer
+    'evaluation/bt_jetson/tools/system_monitor.py',      # Triton motor telemetry bench monitor
+    'evaluation/bt_jetson/tools/test_operator.py',       # Triton motor_control_interfaces test helper
 })
 
 _CPP_SUFFIXES = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx'}

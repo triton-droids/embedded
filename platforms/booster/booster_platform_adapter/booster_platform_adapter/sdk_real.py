@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional
 from .sdk_protocol import (
     GetUpVersion,
     LocoApiId,
+    RobotMode,
     TOPIC_KICK_REFERENCE,
     VisualKickVersion,
     build_change_mode_body,
@@ -103,7 +104,8 @@ class BoosterPythonSdkClient:
         self._visual_kick_version = visual_kick_version
         self._get_up_version = get_up_version
 
-        if sdk_module is None:
+        sdk_module_injected = sdk_module is not None
+        if not sdk_module_injected:
             try:
                 sdk_module = importlib.import_module('booster_robotics_sdk_python')
             except ImportError as exc:
@@ -115,7 +117,7 @@ class BoosterPythonSdkClient:
         self._sdk = sdk_module
 
         # Initialize FastDDS ChannelFactory once per process unless injected in unit tests.
-        if not _CHANNEL_FACTORY_INITIALIZED or sdk_module is not None:
+        if not _CHANNEL_FACTORY_INITIALIZED or sdk_module_injected:
             factory = self._sdk.ChannelFactory.Instance()
             if network_interface:
                 factory.Init(int(domain_id), str(network_interface))
@@ -203,6 +205,25 @@ class BoosterPythonSdkClient:
         self._warn(msg)
         return msg
 
+    def stop_visual_kick(self) -> str:
+        if hasattr(self._client, 'VisualKick'):
+            version_enum = getattr(self._sdk, 'VisualKickVersion', None)
+            if version_enum is not None:
+                ver = getattr(version_enum, self._visual_kick_version.name)
+                ret = self._client.VisualKick(False, ver)
+            else:
+                ret = self._client.VisualKick(False)
+            return self._check_ret('VisualKick(start=False)', ret)
+        if hasattr(self._client, 'SendApiRequest'):
+            api_enum = getattr(self._sdk, 'LocoApiId', None)
+            api_id = getattr(api_enum, 'kVisualKick', int(LocoApiId.kVisualKick))
+            ret = self._client.SendApiRequest(
+                api_id,
+                build_visual_kick_body(False, self._visual_kick_version),
+            )
+            return self._check_ret('SendApiRequest(kVisualKick, start=False)', ret)
+        return '[BOOSTER_SDK] VisualKick(start=False) skipped: API unavailable'
+
     def get_up(self) -> str:
         version_enum = getattr(self._sdk, 'GetUpVersion', None)
         if version_enum is not None and self._get_up_version != GetUpVersion.kV1:
@@ -221,6 +242,30 @@ class BoosterPythonSdkClient:
             sdk_mode = int(mode)
         ret = self._client.ChangeMode(sdk_mode)
         return self._check_ret(f'ChangeMode({mode.name})', ret)
+
+    def get_mode(self) -> Optional[RobotMode]:
+        """Query current RobotMode via B1LocoClient.GetMode when exposed by the SDK."""
+        if not hasattr(self._client, 'GetMode'):
+            return None
+        try:
+            resp_cls = getattr(self._sdk, 'GetModeResponse', None)
+            if resp_cls is not None:
+                resp = resp_cls()
+                ret = self._client.GetMode(resp)
+                if int(ret) != 0:
+                    return None
+                raw_mode = getattr(resp, 'mode', None)
+            else:
+                raw_mode = self._client.GetMode()
+            if raw_mode is None:
+                return None
+            if isinstance(raw_mode, RobotMode):
+                return raw_mode
+            if hasattr(raw_mode, 'name') and raw_mode.name in (m.name for m in RobotMode):
+                return RobotMode[raw_mode.name]
+            return RobotMode(int(raw_mode))
+        except Exception:
+            return None
 
 
 class BoosterRos2RpcClient:
@@ -300,9 +345,18 @@ class BoosterRos2RpcClient:
             build_visual_kick_body(True, self._visual_kick_version),
         )
 
+    def stop_visual_kick(self) -> str:
+        return self._send_rpc(
+            LocoApiId.kVisualKick,
+            build_visual_kick_body(False, self._visual_kick_version),
+        )
+
     def get_up(self) -> str:
         return self._send_rpc(LocoApiId.kGetUp, build_get_up_body(self._get_up_version))
 
     def change_mode(self, mode_name: str) -> str:
         mode = resolve_robot_mode(mode_name)
         return self._send_rpc(LocoApiId.kChangeMode, build_change_mode_body(mode))
+
+    def get_mode(self) -> Optional[RobotMode]:
+        return None

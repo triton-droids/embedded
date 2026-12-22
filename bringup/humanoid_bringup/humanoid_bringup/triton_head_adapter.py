@@ -80,10 +80,17 @@ class TritonHeadAdapterNode(Node):
             GazeTarget, str(self.get_parameter('gaze_topic').value), self._on_gaze, qos
         )
         self.dropped_expired = 0
+        self.dropped_invalid = 0
         self.forwarded = 0
 
     def _on_gaze(self, msg: GazeTarget) -> None:
         if msg.mode != GazeTarget.MODE_ANGLES:
+            return
+        raw_yaw = float(msg.gaze_yaw_rad)
+        raw_pitch = float(msg.gaze_pitch_rad)
+        if not (math.isfinite(raw_yaw) and math.isfinite(raw_pitch)):
+            # Drop non-finite commands instead of clamping NaN to 0.0 (which snaps head to center).
+            self.dropped_invalid += 1
             return
         now_ns = self.get_clock().now().nanoseconds
         if is_expired(msg.valid_until.sec, msg.valid_until.nanosec, now_ns):
@@ -91,12 +98,12 @@ class TritonHeadAdapterNode(Node):
             self.dropped_expired += 1
             return
         yaw_cmd = clamp(
-            self._yaw_sign * float(msg.gaze_yaw_rad) + self._yaw_offset,
+            self._yaw_sign * raw_yaw + self._yaw_offset,
             self._yaw_min,
             self._yaw_max,
         )
         pitch_cmd = clamp(
-            self._pitch_sign * float(msg.gaze_pitch_rad) + self._pitch_offset,
+            self._pitch_sign * raw_pitch + self._pitch_offset,
             self._pitch_min,
             self._pitch_max,
         )

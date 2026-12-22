@@ -103,6 +103,7 @@ class ActionMuxNode(Node):
         self.declare_parameter('walk_kick_topic', '/walk/kick')
         self.declare_parameter('mode_request_topic', '/mode_manager/request')
         self.declare_parameter('estop_topic', '/safety/estop')
+        self.declare_parameter('require_estop_signal', True)
         self.declare_parameter('output_topic', '/platform/high_level_action')
         self.declare_parameter('base_frame', 'base_footprint')
         self.declare_parameter('publish_rate_hz', 20.0)
@@ -113,6 +114,7 @@ class ActionMuxNode(Node):
         self.declare_parameter('request_timeout_s', 0.50)
 
         self._base_frame = str(self.get_parameter('base_frame').value)
+        self._require_estop_signal = bool(self.get_parameter('require_estop_signal').value)
         rate_hz = float(self.get_parameter('publish_rate_hz').value)
         self._action_lifetime_ns = int(float(self.get_parameter('action_lifetime_s').value) * 1e9)
         self._cmd_vel_timeout_ns = int(float(self.get_parameter('cmd_vel_timeout_s').value) * 1e9)
@@ -161,8 +163,10 @@ class ActionMuxNode(Node):
             Bool, str(self.get_parameter('estop_topic').value), self._on_estop, qos_estop
         )
 
-        # Latest cached inputs
-        self._estop: bool = False
+        # Latest cached inputs.
+        # _estop starts as None (unknown) and fails closed when require_estop_signal=True
+        # until an explicit /safety/estop=False message arrives.
+        self._estop: Optional[bool] = None
         self._cmd_vel: Optional[tuple[float, float, float]] = None
         self._cmd_vel_rx_ns: int = 0
         self._gaze: Optional[GazeTarget] = None
@@ -182,6 +186,13 @@ class ActionMuxNode(Node):
 
     def _now_ns(self) -> int:
         return int(self.get_clock().now().nanoseconds)
+
+    def _is_estopped(self) -> bool:
+        if self._estop is True:
+            return True
+        if self._estop is None and self._require_estop_signal:
+            return True
+        return False
 
     def _on_estop(self, msg: Bool) -> None:
         self._estop = bool(msg.data)
@@ -211,7 +222,7 @@ class ActionMuxNode(Node):
         self._fallback_yaw_rx_ns = self._now_ns()
 
     def _on_kick(self, msg: String) -> None:
-        if self._estop:
+        if self._is_estopped():
             return
         kick_type, kick_foot = map_kick_string(msg.data)
         if kick_type != HighLevelAction.KICK_NONE:
@@ -220,7 +231,7 @@ class ActionMuxNode(Node):
             self._pending_kick_rx_ns = self._now_ns()
 
     def _on_mode_req(self, msg: String) -> None:
-        if self._estop:
+        if self._is_estopped():
             return
         mode_req, (kick_type, kick_foot) = map_mode_request_string(msg.data)
         now_ns = self._now_ns()
@@ -242,7 +253,7 @@ class ActionMuxNode(Node):
         action.header.frame_id = self._base_frame
         action.valid_until = ns_to_time(deadline_ns)
 
-        if self._estop:
+        if self._is_estopped():
             action.velocity_valid = True
             action.vx = 0.0
             action.vy = 0.0
@@ -250,7 +261,14 @@ class ActionMuxNode(Node):
             action.gaze_valid = False
             action.kick_type = HighLevelAction.KICK_NONE
             action.kick_foot = HighLevelAction.FOOT_AUTO
-            action.mode_request = HighLevelAction.MODE_DAMPING
+            # Only request MODE_DAMPING on confirmed /safety/estop=True;
+            # while estop status is still unknown (None at startup), hold zero
+            # velocity without forcing a standing robot into limp damping mode.
+            action.mode_request = (
+                HighLevelAction.MODE_DAMPING
+                if self._estop is True
+                else HighLevelAction.MODE_NONE
+            )
             self._pending_kick_type = HighLevelAction.KICK_NONE
             self._pending_mode_req = HighLevelAction.MODE_NONE
             return action

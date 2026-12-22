@@ -1,27 +1,39 @@
 #!/usr/bin/env bash
 # Build only the universal layer and the selected robot platform's packages.
 #
+# Each platform target builds into its own isolated build/<target> and
+# install/<target> directories by default so Triton and Booster artifacts never
+# contaminate one another (use --shared to build into top-level build/install).
+#
 # Usage:
-#   scripts/build_platform.sh universal          # Universal packages only
-#   scripts/build_platform.sh booster            # Universal + Booster K1/T1 (skips Triton CAN/URDF)
-#   scripts/build_platform.sh triton             # Universal + Triton (skips Booster)
-#   scripts/build_platform.sh all                # All workspace packages
-#   scripts/build_platform.sh booster --dry-run  # Print colcon command without executing
-#   scripts/build_platform.sh booster -- --build-base /tmp/b --install-base /tmp/i
+#   scripts/build_platform.sh booster             # Isolated build/booster + install/booster
+#   scripts/build_platform.sh triton              # Isolated build/triton  + install/triton
+#   scripts/build_platform.sh universal           # Isolated build/universal + install/universal
+#   scripts/build_platform.sh all                 # Shared build/ + install/ (all packages)
+#   scripts/build_platform.sh booster --sequential # Low-RAM Jetson (-j1 sequential executor)
+#   scripts/build_platform.sh booster --shared    # Build into top-level build/ + install/
+#   scripts/build_platform.sh booster --dry-run   # Print colcon command without executing
+#   scripts/build_platform.sh booster -- --cmake-args -DCMAKE_BUILD_TYPE=Release
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/build_platform.sh <universal|triton|booster|booster_k1|booster_t1|all> [--dry-run] [--] [colcon args...]
+Usage: scripts/build_platform.sh <universal|triton|booster|booster_k1|booster_t1|all> [options] [--] [colcon args...]
 
 Targets:
-  universal            Build only cross-platform universal packages
-  triton               Build universal + Triton platform packages
+  universal            Build only cross-platform universal packages (build/universal, install/universal)
+  triton               Build universal + Triton platform packages (build/triton, install/triton)
   booster|booster_k1|booster_t1
-                       Build universal + Booster platform packages (no Triton CAN/URDF)
-  all                  Build universal + all platforms
+                       Build universal + Booster platform packages (build/booster, install/booster)
+  all                  Build universal + all platforms (top-level build/, install/)
+
+Options:
+  --isolated           Use per-platform build/<target> and install/<target> (default for non-all targets)
+  --shared             Build into shared top-level build/ and install/ directories
+  --sequential         Use colcon --executor sequential --parallel-workers 1 (recommended for 7 GB Jetson)
+  --dry-run            Print the exact colcon command without executing
 EOF
 }
 
@@ -34,11 +46,25 @@ TARGET="$1"
 shift
 
 DRY_RUN=false
+SHARED_MODE=false
+SEQUENTIAL=false
 EXTRA_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)
       DRY_RUN=true
+      shift
+      ;;
+    --isolated)
+      SHARED_MODE=false
+      shift
+      ;;
+    --shared)
+      SHARED_MODE=true
+      shift
+      ;;
+    --sequential)
+      SEQUENTIAL=true
       shift
       ;;
     --)
@@ -69,19 +95,24 @@ add_pkgs() {
   done < <(read_pkg_list "$1")
 }
 
+ISOLATED_NAME=""
 case "$TARGET" in
   universal)
+    ISOLATED_NAME="universal"
     add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
     ;;
   triton)
+    ISOLATED_NAME="triton"
     add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
     add_pkgs "$REPO_ROOT/platforms/triton/packages.txt"
     ;;
   booster|booster_k1|booster_t1)
+    ISOLATED_NAME="booster"
     add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
     add_pkgs "$REPO_ROOT/platforms/booster/packages.txt"
     ;;
   all)
+    SHARED_MODE=true
     add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
     for manifest in "$REPO_ROOT"/platforms/*/packages.txt; do
       [[ -f "$manifest" ]] && add_pkgs "$manifest"
@@ -94,11 +125,43 @@ case "$TARGET" in
     ;;
 esac
 
-CMD=(colcon build --symlink-install --packages-select "${PKGS[@]}" "${EXTRA_ARGS[@]}")
+CMD=(colcon build --symlink-install)
+INSTALL_BASE="install"
+if [[ "$SHARED_MODE" == "false" && -n "$ISOLATED_NAME" ]]; then
+  INSTALL_BASE="install/${ISOLATED_NAME}"
+  CMD+=(--build-base "build/${ISOLATED_NAME}" --install-base "$INSTALL_BASE")
+fi
+if [[ "$SEQUENTIAL" == "true" ]]; then
+  CMD+=(--executor sequential --parallel-workers 1)
+fi
+CMD+=(--packages-select "${PKGS[@]}")
+if [[ "$SEQUENTIAL" == "true" ]]; then
+  # Cap per-package C++ compile jobs and default to Release for 7 GB Jetson boards.
+  HAS_BUILD_TYPE=false
+  for arg in "${EXTRA_ARGS[@]}"; do
+    [[ "$arg" == *"CMAKE_BUILD_TYPE"* ]] && HAS_BUILD_TYPE=true
+  done
+  if [[ "$HAS_BUILD_TYPE" == "false" ]]; then
+    CMD+=(--cmake-args -DCMAKE_BUILD_TYPE=Release)
+  fi
+fi
+CMD+=("${EXTRA_ARGS[@]}")
+
 if [[ "$DRY_RUN" == "true" ]]; then
-  printf '%s\n' "${CMD[*]}"
+  if [[ "$SEQUENTIAL" == "true" ]]; then
+    printf 'MAKEFLAGS=-j1 CMAKE_BUILD_PARALLEL_LEVEL=1 %s\n' "${CMD[*]}"
+  else
+    printf '%s\n' "${CMD[*]}"
+  fi
   exit 0
 fi
 
 cd "$REPO_ROOT"
-exec "${CMD[@]}"
+if [[ "$SEQUENTIAL" == "true" ]]; then
+  MAKEFLAGS=-j1 CMAKE_BUILD_PARALLEL_LEVEL=1 "${CMD[@]}"
+else
+  "${CMD[@]}"
+fi
+echo ""
+echo "Build complete (${TARGET}). Source this isolated environment with:"
+echo "  source ${REPO_ROOT}/${INSTALL_BASE}/setup.bash"

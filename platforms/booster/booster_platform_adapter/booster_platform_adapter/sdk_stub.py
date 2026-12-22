@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol
 
+from .sdk_protocol import RobotMode
+
 
 @dataclass(frozen=True)
 class SdkCallRecord:
@@ -32,8 +34,10 @@ class BoosterSdkInterface(Protocol):
         direction_rad: float,
         ball_speed_m_s: float,
     ) -> str: ...
+    def stop_visual_kick(self) -> str: ...
     def get_up(self) -> str: ...
     def change_mode(self, mode_name: str) -> str: ...
+    def get_mode(self) -> Optional[RobotMode]: ...
 
 
 class BoosterSdkStub:
@@ -104,6 +108,10 @@ class BoosterSdkStub:
             msg,
         )
 
+    def stop_visual_kick(self) -> str:
+        msg = '[BOOSTER_SDK_STUB] B1LocoClient::VisualKick(start=False)'
+        return self._emit('StopVisualKick', {'start': False}, msg)
+
     def get_up(self) -> str:
         # TODO(booster_robotics_sdk): call B1LocoClient::GetUp()
         msg = '[BOOSTER_SDK_STUB] B1LocoClient::GetUp()'
@@ -113,3 +121,6 @@ class BoosterSdkStub:
         # TODO(booster_robotics_sdk): call B1LocoClient::ChangeMode(RobotMode::<mode_name>)
         msg = f'[BOOSTER_SDK_STUB] B1LocoClient::ChangeMode(mode={mode_name})'
         return self._emit('ChangeMode', {'mode': mode_name}, msg)
+
+    def get_mode(self) -> Optional[RobotMode]:
+        return None

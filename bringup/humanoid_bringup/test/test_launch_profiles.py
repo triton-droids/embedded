@@ -20,6 +20,7 @@ PACKAGE_ROOTS = {
     'humanoid_bringup': REPO_ROOT / 'bringup' / 'humanoid_bringup',
     'humanoid_ball_chase': REPO_ROOT / 'perception' / 'humanoid_ball_chase',
     'humanoid_vision': REPO_ROOT / 'perception' / 'humanoid_vision',
+    'booster_platform_adapter': REPO_ROOT / 'platforms' / 'booster' / 'booster_platform_adapter',
 }
 
 

@@ -1,0 +1,40 @@
+# Generic IMU safety configuration for Booster K1/T1.
+# Keeps universal fall, IMU freshness, and IMU stuck checks active while
+# disabling Triton-specific RobStride CAN/motor/joint checks so Booster runs
+# with zero Triton package dependencies.
+safety_node:
+  ros__parameters:
+    imu_topic: /imu/data
+    estop_topic: /safety/estop
+    status_topic: /safety/status
+    evaluation_rate_hz: 100.0
+    status_rate_hz: 1.0
+
+    fall_detection_enabled: true
+    fall_roll_deg: 40.0
+    fall_pitch_deg: 40.0
+    fall_confirm_samples: 3
+    reset_roll_deg: 30.0
+    reset_pitch_deg: 30.0
+    fall_glitch_jump_deg: 20.0
+    fall_glitch_max_gyro_rad_s: 0.5
+    fall_glitch_max_samples: 10
+
+    trip_on_imu_timeout: true
+    imu_timeout_s: 0.30
+    imu_future_tolerance_s: 0.01
+    startup_grace_s: 3.0
+
+    trip_on_imu_stuck: true
+    imu_stuck_samples: 50
+
+    # Triton-only motor/joint/CAN checks disabled on Booster platforms.
+    motor_config_file: ""
+    motor_temperature_enabled: false
+    motor_fault_enabled: false
+    motor_torque_enabled: false
+    motor_feedback_enabled: false
+    joint_position_enabled: false
+    joint_velocity_enabled: false
+    can_link_enabled: false
+    battery_enabled: false

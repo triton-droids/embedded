@@ -133,6 +133,17 @@ def test_triton_head_adapter_clamps_signs_and_drops_expired():
         assert len(yaws) == before_y
         assert adapter.dropped_expired >= 1
 
+        # 4. Non-finite (NaN) GazeTarget must be dropped instead of snapping head to 0.0
+        g_nan = GazeTarget()
+        g_nan.mode = GazeTarget.MODE_ANGLES
+        g_nan.valid_until = ns_to_time(now_ns + 1_000_000_000)
+        g_nan.gaze_yaw_rad = float('nan')
+        g_nan.gaze_pitch_rad = 0.1
+        pub.publish(g_nan)
+        _spin_for(executor, 0.15)
+        assert len(yaws) == before_y
+        assert adapter.dropped_invalid >= 1
+
         executor.shutdown()
         harness.destroy_node()
         adapter.destroy_node()
@@ -148,11 +159,29 @@ def test_action_mux_aggregates_tightens_and_fails_closed():
         mux = ActionMuxNode()
         t0 = mux._now_ns()
 
+        # 0. Before any /safety/estop message arrives, mux MUST fail closed with zero vel
+        #    and MODE_NONE (must NOT force MODE_DAMPING on a standing robot at startup!)
+        tw_init = TwistStamped()
+        tw_init.twist.linear.x = 0.30
+        mux._on_cmd_vel(tw_init)
+        mux._cmd_vel_rx_ns = t0
+        mux._on_kick(String(data='left_foot'))
+        a_uninit = mux.build_action(now_ns=t0)
+        assert a_uninit.vx == 0.0 and a_uninit.vy == 0.0 and a_uninit.wz == 0.0
+        assert a_uninit.gaze_valid is False
+        assert a_uninit.kick_type == HighLevelAction.KICK_NONE
+        assert a_uninit.mode_request == HighLevelAction.MODE_NONE
+
+        # Clear estop explicitly -> normal operation unlocks
+        mux._on_estop(Bool(data=False))
+        mux._cmd_vel = None
+
         # 1. Stale / absent cmd_vel -> fail-closed zero velocity
         a0 = mux.build_action(now_ns=t0)
         assert a0.velocity_valid is True
         assert a0.vx == 0.0 and a0.vy == 0.0 and a0.wz == 0.0
         assert a0.gaze_valid is False
+        assert a0.mode_request == HighLevelAction.MODE_NONE
 
         # 2. Fresh cmd_vel + GazeTarget with LOOSER valid_until -> tightened to mux deadline
         tw = TwistStamped()
@@ -279,10 +308,17 @@ def test_e2e_gaze_tracker_to_action_mux_to_booster_adapter():
             reliability=ReliabilityPolicy.BEST_EFFORT,
             durability=DurabilityPolicy.VOLATILE,
         )
+        qos_estop = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
         info_pub = harness.create_publisher(CameraInfo, '/camera/camera/color/camera_info', qos_sensor)
         tgt_pub = harness.create_publisher(PointStamped, '/ball_chase/head_target', qos_sensor)
         vel_pub = harness.create_publisher(TwistStamped, '/ball_chase/cmd_vel', qos_cmd)
         kick_pub = harness.create_publisher(String, '/walk/kick', qos_cmd)
+        estop_pub = harness.create_publisher(Bool, '/safety/estop', qos_estop)
+        estop_pub.publish(Bool(data=False))
 
         executor = SingleThreadedExecutor()
         executor.add_node(mux)

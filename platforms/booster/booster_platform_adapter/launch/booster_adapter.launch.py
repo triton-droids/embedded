@@ -40,6 +40,16 @@ def generate_launch_description():
             description='Use RobotMode::kSoccer instead of kWalking for STAND/WALK requests',
         ),
         DeclareLaunchArgument(
+            'estop_mode', default_value='kDamping',
+            choices=['kDamping', 'kPrepare'],
+            description='Booster RobotMode requested on /safety/estop=True',
+        ),
+        DeclareLaunchArgument(
+            'require_estop_mode', default_value='auto',
+            choices=['auto', 'true', 'false'],
+            description='Fail-closed before first /safety/estop (auto=true when dry_run:=false)',
+        ),
+        DeclareLaunchArgument(
             'caps_file', default_value='',
             description='Optional override path to platform_caps_*.yaml',
         ),
@@ -58,6 +68,8 @@ def generate_launch_description():
                 'network_interface': arg('network_interface'),
                 'robot_name': arg('robot_name'),
                 'use_soccer_mode': ParameterValue(arg('use_soccer_mode'), value_type=bool),
+                'estop_mode': arg('estop_mode'),
+                'require_estop_mode': arg('require_estop_mode'),
                 'caps_file': arg('caps_file'),
             }],
         ),

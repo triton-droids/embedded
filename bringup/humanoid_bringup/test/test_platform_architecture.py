@@ -138,6 +138,25 @@ def test_booster_dry_run_profiles_extend_soccer_dry_run():
     assert t1.args['platform'] == 'booster_t1'
     assert t1.args['booster_dry_run'] == 'true'
 
+    k1_base = resolve_profile('booster_k1_base', DEFAULT_JSON)
+    assert k1_base.package == 'booster_platform_adapter'
+    assert k1_base.launch_file == 'booster_robot.launch.py'
+    assert k1_base.args['platform_model'] == 'booster_k1'
+    assert k1_base.args['enable_safety'] == 'true'
+
+    k1_real = resolve_profile('booster_k1_real', DEFAULT_JSON)
+    assert k1_real.args['platform'] == 'booster_k1'
+    assert k1_real.args['booster_dry_run'] == 'false'
+    assert k1_real.args['localhost_only'] == '0'
+
+    k1_first = resolve_profile('booster_k1_first_boot', DEFAULT_JSON)
+    assert k1_first.args['booster_estop_mode'] == 'kPrepare'
+    assert k1_first.args['avoidance'] == 'off'
+    assert k1_first.args['kick'] == 'false'
+    assert k1_first.args['localhost_only'] == '0'
+    assert k1_first.args['booster_caps_file'] == 'platform_caps_k1_slow.yaml'
+    assert (REPO_ROOT / 'platforms' / 'booster' / 'booster_platform_adapter' / 'config' / k1_first.args['booster_caps_file']).is_file()
+
 
 # ------------------------------------------------------------------ 4. Launch dispatch
 def _eval_robot_launch(overrides: dict[str, str]):
@@ -189,16 +208,79 @@ def test_robot_launch_platform_dispatch():
     assert ('motor_control_hybrid', 'robstride_can_node') in triton_nodes
     assert ('booster_platform_adapter', 'booster_adapter_node') not in triton_nodes
 
-    # booster_k1 / booster_t1 start booster_adapter_node and skip Triton CAN/control nodes.
+    # booster_k1 / booster_t1 start booster_adapter_node + generic safety, skip Triton CAN/control.
     for plat in ('booster_k1', 'booster_t1'):
         actions, ctx = _eval_robot_launch({'platform': plat})
         nodes = _node_executables(actions, ctx)
         assert ('booster_platform_adapter', 'booster_adapter_node') in nodes
         assert ('motor_control_hybrid', 'cpp_control_node') not in nodes
         assert ('motor_control_hybrid', 'robstride_can_node') not in nodes
+        # Generic humanoid_safety supervisor must be included on Booster platforms!
+        from launch.actions import GroupAction
+        assert any(isinstance(a, GroupAction) for a in actions)
 
     with pytest.raises(ValueError, match='platform must be one of'):
         _eval_robot_launch({'platform': 'unknown_bot'})
+
+
+def test_booster_launches_succeed_without_any_triton_packages(monkeypatch):
+    """Simulate an isolated Booster-only install where Triton packages do not exist."""
+    try:
+        _import_ros_launch()
+        import launch_ros  # noqa: F401
+        import ament_index_python.packages as aip
+        from launch import LaunchContext
+        from launch.actions import DeclareLaunchArgument, OpaqueFunction
+    except ImportError as exc:
+        pytest.skip(f'ROS 2 launch unavailable: {exc}')
+
+    forbidden_triton = {
+        'motor_control_hybrid',
+        'motor_control_interfaces',
+        'humanoid_leg_description',
+        'humanoid_full_body_description',
+    }
+    real_get_share = aip.get_package_share_directory
+
+    def _blocked_get_share(pkg_name: str, *args, **kwargs):
+        if pkg_name in forbidden_triton:
+            raise aip.PackageNotFoundError(f'Triton package absent in isolated Booster env: {pkg_name}')
+        return real_get_share(pkg_name, *args, **kwargs)
+
+    monkeypatch.setattr(aip, 'get_package_share_directory', _blocked_get_share)
+
+    # 1. robot.launch.py platform:=booster_k1 evaluates cleanly with zero Triton packages
+    actions, ctx = _eval_robot_launch({'platform': 'booster_k1'})
+    assert ('booster_platform_adapter', 'booster_adapter_node') in _node_executables(actions, ctx)
+
+    # 2. ball_chase.launch.py platform:=booster_k1 DeclareLaunchArguments evaluate with zero Triton packages
+    bc_mod = _load_script_module(
+        'ball_chase_launch_isolated',
+        REPO_ROOT / 'perception' / 'humanoid_ball_chase' / 'launch' / 'ball_chase.launch.py',
+    )
+    bc_desc = bc_mod.generate_launch_description()
+    bc_ctx = LaunchContext()
+    for ent in bc_desc.entities:
+        if isinstance(ent, DeclareLaunchArgument):
+            ent.visit(bc_ctx)
+    bc_ctx.launch_configurations['platform'] = 'booster_k1'
+    bc_nodes = _node_executables(bc_mod._build_platform_interface_actions(bc_ctx), bc_ctx)
+    assert ('humanoid_vision', 'gaze_tracker_node') in bc_nodes
+    assert ('humanoid_bringup', 'action_mux_node') in bc_nodes
+
+    # 3. Standalone booster_robot.launch.py evaluates cleanly with zero Triton packages
+    br_mod = _load_script_module(
+        'booster_robot_launch_isolated',
+        REPO_ROOT / 'platforms' / 'booster' / 'booster_platform_adapter' / 'launch' / 'booster_robot.launch.py',
+    )
+    br_desc = br_mod.generate_launch_description()
+    br_ctx = LaunchContext()
+    for ent in br_desc.entities:
+        if isinstance(ent, DeclareLaunchArgument):
+            ent.visit(br_ctx)
+    br_opaques = [e for e in br_desc.entities if isinstance(e, OpaqueFunction)]
+    br_actions = br_opaques[-1].execute(br_ctx)
+    assert ('booster_platform_adapter', 'booster_adapter_node') in _node_executables(br_actions, br_ctx)
 
 
 def test_ball_chase_launch_platform_dispatch():
@@ -314,17 +396,35 @@ def test_build_platform_script_dry_run_selection():
 
     script = REPO_ROOT / 'scripts' / 'build_platform.sh'
     booster_cmd = subprocess.check_output([str(script), 'booster', '--dry-run'], text=True).strip()
+    assert '--build-base build/booster' in booster_cmd
+    assert '--install-base install/booster' in booster_cmd
     assert 'platform_interfaces' in booster_cmd
     assert 'booster_platform_adapter' in booster_cmd
     assert 'motor_control_hybrid' not in booster_cmd
     assert 'motor_control_interfaces' not in booster_cmd
     assert 'humanoid_leg_description' not in booster_cmd
 
+    booster_seq = subprocess.check_output(
+        [str(script), 'booster_k1', '--sequential', '--dry-run'], text=True
+    ).strip()
+    assert 'MAKEFLAGS=-j1' in booster_seq
+    assert '--build-base build/booster' in booster_seq
+    assert '--executor sequential --parallel-workers 1' in booster_seq
+    assert '-DCMAKE_BUILD_TYPE=Release' in booster_seq
+
+    booster_shared = subprocess.check_output(
+        [str(script), 'booster', '--shared', '--dry-run'], text=True
+    ).strip()
+    assert '--build-base' not in booster_shared
+
     triton_cmd = subprocess.check_output([str(script), 'triton', '--dry-run'], text=True).strip()
+    assert '--build-base build/triton' in triton_cmd
+    assert '--install-base install/triton' in triton_cmd
     assert 'motor_control_hybrid' in triton_cmd
     assert 'booster_platform_adapter' not in triton_cmd
 
     univ_cmd = subprocess.check_output([str(script), 'universal', '--dry-run'], text=True).strip()
+    assert '--build-base build/universal' in univ_cmd
     assert 'platform_interfaces' in univ_cmd
     assert 'motor_control_hybrid' not in univ_cmd
     assert 'booster_platform_adapter' not in univ_cmd

@@ -71,6 +71,10 @@ ROBOTS = ('legs', 'full_body_arms')
 
 def _booster_stack(context, platform):
     arg = LaunchConfiguration
+    enable_safety = flag(context, 'enable_safety')
+    req_estop = arg('booster_require_estop_mode').perform(context).strip().lower()
+    if not enable_safety and req_estop == 'auto':
+        req_estop = 'false'
     stack = [Node(
         package='booster_platform_adapter',
         executable='booster_adapter_node',
@@ -80,8 +84,35 @@ def _booster_stack(context, platform):
         parameters=[{
             'platform_model': platform,
             'dry_run': flag(context, 'booster_dry_run'),
+            'sdk_backend': arg('booster_sdk_backend').perform(context),
+            'network_interface': arg('booster_network_interface').perform(context),
+            'use_soccer_mode': flag(context, 'booster_use_soccer_mode'),
+            'estop_mode': arg('booster_estop_mode').perform(context),
+            'require_estop_mode': req_estop,
+            'caps_file': arg('booster_caps_file').perform(context),
+            'restamp_imu_to_local_clock': flag(context, 'booster_restamp_imu'),
+            'booster_topic_prefix': arg('booster_topic_prefix').perform(context),
+            'booster_imu_topic': arg('booster_imu_topic').perform(context),
+            'booster_odom_topic': arg('booster_odom_topic').perform(context),
         }],
     )]
+    if enable_safety:
+        booster_safety_cfg = arg('booster_safety_config_file').perform(context).strip()
+        if not booster_safety_cfg:
+            booster_safety_cfg = PathJoinSubstitution([
+                FindPackageShare('booster_platform_adapter'), 'config', 'safety_booster.yaml'])
+        stack.append(include('humanoid_safety', 'safety.launch.py', {
+            'mode': 'supervisor',
+            'log_level': arg('log_level'),
+            'safety_config': booster_safety_cfg,
+            'fall_detection_enabled': arg('fall_detection_enabled'),
+            'trip_on_imu_timeout': arg('trip_on_imu_timeout'),
+            'fall_predictor': arg('fall_predictor'),
+            'fall_predictor_log': arg('fall_predictor_log'),
+            'status_reliability': 'best_effort',
+            'ros_domain_id': arg('ros_domain_id'),
+            'supervisor_prefix': control_prefix(context) or '',
+        }))
     if flag(context, 'mode_manager'):
         stack.append(Node(
             package='humanoid_mode_manager', executable='mode_manager', name='mode_manager',
@@ -102,10 +133,23 @@ def _registry_path(robot, given):
         raise ValueError(f'robot must be one of {ROBOTS}, not {robot!r}')
     from ament_index_python.packages import get_package_share_directory
     default = os.path.join(get_package_share_directory('motor_control_hybrid'), 'config', 'motors.yaml')
-    if robot != 'full_body_arms' or os.path.realpath(given) != os.path.realpath(default):
-        return given
+    resolved_given = given.strip() if isinstance(given, str) else ''
+    if not resolved_given:
+        resolved_given = default
+    if robot != 'full_body_arms' or os.path.realpath(resolved_given) != os.path.realpath(default):
+        return resolved_given
     return os.path.join(get_package_share_directory('humanoid_full_body_description'),
                         'config', 'motors_full_body.yaml')
+
+
+def _default_triton_model_path(given):
+    resolved_given = given.strip() if isinstance(given, str) else ''
+    if resolved_given:
+        return resolved_given
+    from ament_index_python.packages import get_package_share_directory
+    return os.path.join(
+        get_package_share_directory('motor_control_hybrid'),
+        'models', '20260914_170827', '20260914_170827.onnx')
 
 
 def can_backend_nodes(context, registry_path):
@@ -267,6 +311,7 @@ def robot_stack(context):
         if connect_policy and not mode_manager_enabled else []))
 
     if flag(context, 'enable_policy'):
+        policy_model_path = _default_triton_model_path(arg('model_path').perform(context))
         policy_env, warning = dds_rt_env(context, int(arg('policy_rt_priority').perform(context)))
         if warning:
             stack.append(LogInfo(msg=f'WARNING: {warning}'))
@@ -275,7 +320,7 @@ def robot_stack(context):
             prefix=control_prefix(context), additional_env=policy_env,
             ros_arguments=['--log-level', arg('log_level')],
             parameters=[{
-                'model_path': arg('model_path'),
+                'model_path': policy_model_path,
                 'model_paths': ParameterValue(arg('model_paths'), value_type=List[str]),
                 'control_rate_hz': float(contract['control_hz']),
                 'motor_config_file': registry_path,
@@ -370,7 +415,21 @@ def generate_launch_description():
         ('log_level', 'warn', 'ROS log severity'),
         ('platform', 'triton', 'Target robot platform: triton, booster_k1 or booster_t1'),
         ('booster_dry_run', 'true', 'Run Booster adapter SDK stub (dry-run mode)'),
+        ('booster_sdk_backend', 'auto', 'Booster SDK backend when dry_run:=false (auto, python_sdk, ros2_rpc, stub)'),
+        ('booster_network_interface', '', 'Booster FastDDS network interface (e.g. eth0)'),
+        ('booster_use_soccer_mode', 'false', 'Use Booster RobotMode::kSoccer instead of kWalking'),
+        ('booster_estop_mode', 'kDamping', 'Booster RobotMode requested on /safety/estop=True (kDamping or kPrepare)'),
+        ('booster_require_estop_mode', 'auto', 'Booster adapter fail-closed before first /safety/estop (auto, true, false)'),
+        ('booster_caps_file', '', 'Optional path override for Booster platform_caps_*.yaml (e.g. platform_caps_k1_slow.yaml)'),
+        ('booster_restamp_imu', 'false', 'Re-stamp relayed Booster IMU to local ROS clock if host clocks differ'),
+        ('booster_topic_prefix', '', 'Optional prefix override for all native Booster topics (e.g. "/" rewrites rt/X -> /X)'),
+        ('booster_imu_topic', 'rt/imu/data', 'Booster native IMU topic name'),
+        ('booster_odom_topic', 'rt/odom', 'Booster native odometry topic name'),
+        ('booster_safety_config_file', '', 'Optional safety YAML override for Booster (defaults to safety_booster.yaml)'),
+        ('enable_safety', 'true', 'Start generic humanoid_safety supervisor on Booster platforms'),
         ('robot', 'legs', 'Triton internal robot registry: legs or full_body_arms'),
+        ('motor_config_file', '', 'Triton motor registry YAML (resolved lazily in Triton branch when empty)'),
+        ('model_path', '', 'Triton tracking policy ONNX model (resolved lazily in Triton branch when empty)'),
         ('model_paths', '[]', 'YAML list of extra preloaded tracking models'),
         ('can_backend', 'cpp', 'CAN owner: cpp, python or none'),
         ('can_command_timeout_s', '0.5', 'CAN command timeout; expiry disables motors'),
@@ -441,10 +500,7 @@ def generate_launch_description():
          'OpenBLAS thread count for launched processes'),
     ]
     paths = [
-        ('motor_config_file', [share('motor_control_hybrid'), 'config', 'motors.yaml']),
         ('safety_config_file', [share('humanoid_safety'), 'config', 'safety.yaml']),
-        ('model_path', [share('motor_control_hybrid'), 'models', '20260914_170827',
-                        '20260914_170827.onnx']),
     ]
     return LaunchDescription(
         [DeclareLaunchArgument(name, default_value=value, description=description)

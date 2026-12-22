@@ -163,6 +163,59 @@
       "args": {
         "platform": "booster_t1"
       }
+    },
+    "booster_k1_base": {
+      "description": "Standalone Booster K1 robot base stack (adapter + generic IMU safety supervisor, zero Triton deps).",
+      "package": "booster_platform_adapter",
+      "launch_file": "booster_robot.launch.py",
+      "args": {
+        "platform_model": "booster_k1",
+        "dry_run": false,
+        "sdk_backend": "auto",
+        "enable_safety": true,
+        "estop_mode": "kPrepare",
+        "require_estop_mode": "auto",
+        "localhost_only": 0
+      }
+    },
+    "booster_t1_base": {
+      "description": "Standalone Booster T1 robot base stack (adapter + generic IMU safety supervisor, zero Triton deps).",
+      "extends": "booster_k1_base",
+      "args": {
+        "platform_model": "booster_t1"
+      }
+    },
+    "booster_k1_first_boot": {
+      "description": "Safe first-boot Booster K1 profile for gantry testing (slow caps 0.3/0.1/0.5, estop->kPrepare, avoidance=off, kick=false, localhost_only=0).",
+      "extends": "booster_k1_dry_run",
+      "args": {
+        "booster_dry_run": false,
+        "booster_sdk_backend": "auto",
+        "booster_estop_mode": "kPrepare",
+        "booster_caps_file": "platform_caps_k1_slow.yaml",
+        "enable_safety": true,
+        "avoidance": "off",
+        "kick": false,
+        "vision_detector": "football_yolo",
+        "localhost_only": 0
+      }
+    },
+    "booster_k1_real": {
+      "description": "Full generic perception/BT/avoidance + safety + Booster K1 real SDK/RPC stack.",
+      "extends": "booster_k1_dry_run",
+      "args": {
+        "booster_dry_run": false,
+        "booster_sdk_backend": "auto",
+        "enable_safety": true,
+        "localhost_only": 0
+      }
+    },
+    "booster_t1_real": {
+      "description": "Full generic perception/BT/avoidance + safety + Booster T1 real SDK/RPC stack.",
+      "extends": "booster_k1_real",
+      "args": {
+        "platform": "booster_t1"
+      }
     }
   }
 }
