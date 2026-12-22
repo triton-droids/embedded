@@ -111,10 +111,20 @@ def _build_localization_actions(context):
     pkg = 'humanoid_localization_cpp' if backend == 'cpp' else 'humanoid_localization'
     actions = []
     if enable_vio:
+        attitude_source = LaunchConfiguration('vio_attitude_source').perform(context).strip().lower()
+        if attitude_source not in ('imu', 'vo'):
+            raise ValueError(
+                f'vio_attitude_source must be imu or vo, got {attitude_source!r}')
+        rig_frame = LaunchConfiguration('vio_rig_frame').perform(context).strip() or 'camera_link'
+        vo_topic = (
+            LaunchConfiguration('vio_vo_topic').perform(context).strip()
+            or '/visual_slam/tracking/odometry'
+        )
         actions.append(Node(
             package=pkg, executable='vio_localizer', output='screen',
-            parameters=[{'base_frame': 'base_link', 'rig_frame': 'camera_link',
-                         'odom_frame': 'odom', 'publish_tf': True,
+            parameters=[{'base_frame': 'base_link', 'rig_frame': rig_frame,
+                         'odom_frame': 'odom', 'attitude_source': attitude_source,
+                         'vo_topic': vo_topic, 'publish_tf': True,
                          'initial_x': 0.0, 'initial_y': 0.0, 'initial_yaw': 0.0}]))
     if enable_leg:
         actions.append(Node(
@@ -419,6 +429,8 @@ def generate_launch_description():
         ('blas_threads', EnvironmentVariable('OPENBLAS_NUM_THREADS', default_value='1')),
         ('enable_astar', 'false'), ('enable_field_loc', 'false'),
         ('field_loc_init', 'pose'), ('enable_vio', 'false'),
+        ('vio_attitude_source', 'imu'), ('vio_rig_frame', 'camera_link'),
+        ('vio_vo_topic', '/visual_slam/tracking/odometry'),
         ('enable_leg_odometry', 'true'), ('enable_pitch_tracking', 'true'),
         ('shoot', 'false'), ('shoot_goal_frame', 'world'),
         ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'),

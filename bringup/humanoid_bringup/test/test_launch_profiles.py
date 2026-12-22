@@ -81,3 +81,29 @@ def test_circular_inheritance_raises(tmp_path):
 def test_unknown_profile_raises():
     with pytest.raises(KeyError, match='Unknown launch profile'):
         resolve_profile('does_not_exist', DEFAULT_JSON)
+
+
+def test_booster_k1_profiles_configure_pure_vo():
+    dry = resolve_profile('booster_k1_dry_run', DEFAULT_JSON)
+    assert dry.args['enable_vio'] == 'false'
+    assert dry.args['vio_attitude_source'] == 'vo'
+    assert dry.args['vio_rig_frame'] == 'camera_link'
+    assert dry.args['vio_vo_topic'] == '/visual_slam/tracking/odometry'
+    assert dry.args['vision_rgb_topic'] == '/StereoNetNode/rectified_image'
+    assert dry.args['vision_depth_topic'] == '/StereoNetNode/stereonet_depth'
+    assert dry.args['vision_camera_info_topic'] == '/StereoNetNode/stereonet_depth/camera_info'
+    assert dry.args['gaze_camera_info_topic'] == '/StereoNetNode/stereonet_depth/camera_info'
+
+    real = resolve_profile('booster_k1_real', DEFAULT_JSON)
+    assert real.args['enable_vio'] == 'true'
+    assert real.args['vio_attitude_source'] == 'vo'
+    assert real.args['vio_rig_frame'] == 'camera_link'
+    assert real.args['vio_vo_topic'] == '/visual_slam/tracking/odometry'
+    assert real.args['vision_rgb_topic'] == '/StereoNetNode/rectified_image'
+
+    t1_real = resolve_profile('booster_t1_real', DEFAULT_JSON)
+    assert t1_real.args['enable_vio'] == 'true'
+    assert t1_real.args['vio_attitude_source'] == 'vo'
+    assert t1_real.args['vision_rgb_topic'] == ''
+    assert t1_real.args['vision_depth_topic'] == ''
+    assert t1_real.args['gaze_camera_info_topic'] == ''

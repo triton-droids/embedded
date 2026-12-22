@@ -72,10 +72,14 @@ def _parse_profile(profile: str, name: str) -> tuple[int, int, int]:
 
 
 def _resolve_cuvslam_params(explicit: str) -> str:
-    """Pick the physical-D435 cuVSLAM parameter YAML."""
-    if explicit.strip():
-        return explicit
-    filename = "cuvslam_d435.yaml"
+    """Pick the cuVSLAM parameter YAML (full path, bare config filename, or default D435)."""
+    candidate = explicit.strip()
+    if candidate:
+        if os.path.isabs(candidate) or os.sep in candidate:
+            return candidate
+        filename = candidate
+    else:
+        filename = "cuvslam_d435.yaml"
     container_path = os.path.join(_CONTAINER_LOCALIZATION_CONFIG, filename)
     if os.path.exists(container_path):
         return container_path
@@ -284,20 +288,34 @@ def _build_actions(context):
     if with_cuvslam:
         cuvslam_params = _resolve_cuvslam_params(val('cuvslam_params'))
         slam_remappings = [
-            ('visual_slam/image_0', '/camera/camera/infra1/image_rect_raw'),
-            ('visual_slam/camera_info_0', '/camera/camera/infra1/camera_info'),
-            ('visual_slam/image_1', '/camera/camera/infra2/image_rect_raw'),
-            ('visual_slam/camera_info_1', '/camera/camera/infra2/camera_info'),
-            ('visual_slam/imu', '/head/imu'),
+            ('visual_slam/image_0', val('cuvslam_image_0_topic')),
+            ('visual_slam/camera_info_0', val('cuvslam_camera_info_0_topic')),
+            ('visual_slam/image_1', val('cuvslam_image_1_topic')),
+            ('visual_slam/camera_info_1', val('cuvslam_camera_info_1_topic')),
         ]
+        if imu_fusion:
+            slam_remappings.append(('visual_slam/imu', val('cuvslam_imu_topic')))
+        slam_overrides = {
+            'enable_imu_fusion': imu_fusion,                # Isaac ROS 3.2
+            'tracking_mode': 1 if imu_fusion else 0,        # Isaac ROS 4.6
+        }
+        cuvslam_base_frame = val('cuvslam_base_frame').strip()
+        if cuvslam_base_frame:
+            slam_overrides['base_frame'] = cuvslam_base_frame
+        optical_frames_raw = val('cuvslam_camera_optical_frames').strip()
+        if optical_frames_raw:
+            optical_frames = [f.strip() for f in optical_frames_raw.split(',') if f.strip()]
+            if len(optical_frames) != 2:
+                raise ValueError(
+                    'cuvslam_camera_optical_frames must contain exactly 2 comma-separated '
+                    f'frames, got {optical_frames_raw!r}'
+                )
+            slam_overrides['camera_optical_frames'] = optical_frames
         composable_nodes.append(ComposableNode(
             package='isaac_ros_visual_slam',
             plugin='nvidia::isaac_ros::visual_slam::VisualSlamNode',
             name='visual_slam_node',
-            parameters=[cuvslam_params, {
-                'enable_imu_fusion': imu_fusion,                # Isaac ROS 3.2
-                'tracking_mode': 1 if imu_fusion else 0,        # Isaac ROS 4.6
-            }],
+            parameters=[cuvslam_params, slam_overrides],
             remappings=slam_remappings,
         ))
 
@@ -462,7 +480,28 @@ def generate_launch_description():
             description='Reset the D435 USB device on startup'),
         DeclareLaunchArgument(
             'cuvslam_params', default_value='',
-            description='Optional cuVSLAM YAML override (auto: cuvslam_d435.yaml)'),
+            description='Optional cuVSLAM YAML override (full path or filename under humanoid_localization/config, default: cuvslam_d435.yaml)'),
+        DeclareLaunchArgument(
+            'cuvslam_image_0_topic', default_value='/camera/camera/infra1/image_rect_raw',
+            description='Left rectified stereo image topic for cuVSLAM'),
+        DeclareLaunchArgument(
+            'cuvslam_camera_info_0_topic', default_value='/camera/camera/infra1/camera_info',
+            description='Left stereo CameraInfo topic for cuVSLAM'),
+        DeclareLaunchArgument(
+            'cuvslam_image_1_topic', default_value='/camera/camera/infra2/image_rect_raw',
+            description='Right rectified stereo image topic for cuVSLAM'),
+        DeclareLaunchArgument(
+            'cuvslam_camera_info_1_topic', default_value='/camera/camera/infra2/camera_info',
+            description='Right stereo CameraInfo topic for cuVSLAM'),
+        DeclareLaunchArgument(
+            'cuvslam_imu_topic', default_value='/head/imu',
+            description='IMU topic for cuVSLAM (only remapped when imu_fusion:=true)'),
+        DeclareLaunchArgument(
+            'cuvslam_base_frame', default_value='',
+            description='Optional cuVSLAM base_frame override (empty keeps YAML base_frame)'),
+        DeclareLaunchArgument(
+            'cuvslam_camera_optical_frames', default_value='',
+            description='Optional comma-separated pair of cuVSLAM camera_optical_frames (empty keeps YAML)'),
         DeclareLaunchArgument(
             'with_stvl', default_value='false',
             description='Also run Nav2 STVL local_costmap_2d consuming /obstacles/depth_points'),

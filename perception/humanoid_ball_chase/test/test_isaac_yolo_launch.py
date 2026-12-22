@@ -261,3 +261,54 @@ def test_with_stvl_spawns_nav2_costmap_and_lifecycle_manager():
     assert _param_files(costmap._Node__parameters, context)[0].endswith(
         'perception/humanoid_ball_chase/config/stvl_local_costmap.yaml')
     assert _resolve_params(costmap._Node__parameters, context)['use_sim_time'] is False
+
+
+def test_cuvslam_pure_vo_booster_k1_custom_topics_and_frames():
+    container, _encoder, context = _evaluate({
+        'with_cuvslam': 'true',
+        'imu_fusion': 'false',
+        'cuvslam_params': 'cuvslam_booster_k1.yaml',
+        'cuvslam_image_0_topic': '/booster/stereo/left/image_rect',
+        'cuvslam_camera_info_0_topic': '/booster/stereo/left/camera_info',
+        'cuvslam_image_1_topic': '/booster/stereo/right/image_rect',
+        'cuvslam_camera_info_1_topic': '/booster/stereo/right/camera_info',
+        'cuvslam_base_frame': 'camera_color_optical_frame',
+        'cuvslam_camera_optical_frames': 'left_optical_frame,right_optical_frame',
+    })
+    nodes = _nodes_by_plugin(container, context)
+    slam = nodes['nvidia::isaac_ros::visual_slam::VisualSlamNode']
+    assert _param_files(slam._ComposableNode__parameters, context)[0].endswith(
+        'perception/humanoid_localization/config/cuvslam_booster_k1.yaml'
+    )
+    slam_params = _resolve_params(slam._ComposableNode__parameters, context)
+    assert slam_params['enable_imu_fusion'] is False
+    assert slam_params['tracking_mode'] == 0
+    import yaml
+    assert yaml.safe_load(_render(slam_params['base_frame'], context)) == 'camera_color_optical_frame'
+    assert [yaml.safe_load(_render(item, context)) for item in slam_params['camera_optical_frames']] == [
+        'left_optical_frame', 'right_optical_frame'
+    ]
+    remaps = {_render(src, context): _render(dst, context) for src, dst in slam._ComposableNode__remappings}
+    assert remaps['visual_slam/image_0'] == '/booster/stereo/left/image_rect'
+    assert remaps['visual_slam/camera_info_0'] == '/booster/stereo/left/camera_info'
+    assert remaps['visual_slam/image_1'] == '/booster/stereo/right/image_rect'
+    assert remaps['visual_slam/camera_info_1'] == '/booster/stereo/right/camera_info'
+    assert 'visual_slam/imu' not in remaps
+
+
+def test_cuvslam_imu_fusion_remaps_imu_and_invalid_optical_frames_raises():
+    container, _encoder, context = _evaluate({
+        'with_cuvslam': 'true',
+        'imu_fusion': 'true',
+        'cuvslam_imu_topic': '/custom/imu',
+    })
+    nodes = _nodes_by_plugin(container, context)
+    slam = nodes['nvidia::isaac_ros::visual_slam::VisualSlamNode']
+    remaps = {_render(src, context): _render(dst, context) for src, dst in slam._ComposableNode__remappings}
+    assert remaps['visual_slam/imu'] == '/custom/imu'
+
+    with pytest.raises(ValueError, match='exactly 2'):
+        _evaluate({
+            'with_cuvslam': 'true',
+            'cuvslam_camera_optical_frames': 'only_one_frame',
+        })

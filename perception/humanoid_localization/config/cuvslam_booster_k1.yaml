@@ -1,0 +1,29 @@
+# cuVSLAM (isaac_ros_visual_slam, Isaac ROS 3.2/4.6) pure stereo VO for Booster K1.
+# Booster K1 stock head camera is the D-Robotics X5 wide-angle MIPI stereo module
+# (CAMERA_Model_BOOSTER_MIPI, 544x488@30, FOV 105x94 deg, StereoNetNode), which has
+# NO head/camera IMU — pure stereo VO (tracking_mode: 0 / enable_imu_fusion: false)
+# is mandatory.
+#
+# Pair with vio_localizer attitude_source:=vo and matching vio_rig_frame.
+# Pass the active rectified left/right stereo topics & optical frames via
+# isaac_yolo.launch.py (cuvslam_image_0/1_topic, cuvslam_camera_info_0/1_topic,
+# cuvslam_base_frame, cuvslam_camera_optical_frames) to match the K1 firmware
+# (e.g. /StereoNetNode/rectify_left_image + rectify_right_image or
+# /booster_camera_bridge/image_left_raw + image_right_raw).
+visual_slam_node:
+  ros__parameters:
+    num_cameras: 2
+    rectified_images: true
+    tracking_mode: 0                # Isaac ROS 4.6: 0=pure stereo VO (no head IMU)
+    enable_imu_fusion: false        # Isaac ROS 3.2 (JetPack 6) equivalent
+    base_frame: camera_link
+    camera_optical_frames: [camera_infra1_optical_frame, camera_infra2_optical_frame]
+    # vio_localizer owns world -> odom (or world -> base_link); keep TF tree loop-free.
+    publish_odom_to_base_tf: false
+    publish_map_to_odom_tf: false
+    enable_localization_n_mapping: false
+    enable_slam_visualization: false
+    enable_landmarks_view: false
+    enable_observations_view: false
+    # Allow 15 Hz or 30 Hz stereo without false jitter drops.
+    image_jitter_threshold_ms: 100.0
