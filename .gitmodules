@@ -1,0 +1,4 @@
+[submodule "booster/booster_deploy"]
+	path = booster/booster_deploy
+	url = https://github.com/triton-droids/booster_deploy
+	branch = k1-kick

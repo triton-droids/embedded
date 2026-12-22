@@ -16,6 +16,10 @@ train a kick from it.
 | `k1_mjlab/` | The K1 as an mjlab training environment, and critic training for `k1_walk.pt` | ours |
 | `motions/*.pt` | Retargeted K1 kick clips (50 Hz), made from our own videos | ours, `~/UCSD/droid/models` (`kick.sh`) |
 | `tests/` | Checks that `k1_mjlab` matches the contract and `k1_walk.py` | ours |
+| `booster_deploy/` | Submodule: our fork of Booster's deployment code, runs policies on the robot | `triton-droids/booster_deploy` (Apache-2.0), forked at `7bb1462`, our work on branch `k1-kick` |
+
+After cloning, fetch the submodule with `git submodule update --init booster/booster_deploy`.
+`git submodule update --remote booster/booster_deploy` moves it to the latest `k1-kick`.
 
 The files copied from Booster are unchanged. Each folder's `UPSTREAM.txt` names
 the upstream commit, so later changes upstream can be compared with `git diff`.
