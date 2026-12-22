@@ -15,6 +15,9 @@ That work lives in [triton-droids/robocup-simulations](https://github.com/triton
   stands. Read it before planning RoboCup work.
 - Its `CLAUDE.md` holds the rules that shape the RoboCup code.
 
+New computer, or K1 work: follow that repository's `docs/new-machine-setup.md` (clone, mjlab
+environment, checks, connecting to and deploying on the K1).
+
 Don't add K1 or RoboCup code here; it goes to that repository. Its history up to the move is
 also in this branch's history (`booster/`, until the commit that removed it).
 
