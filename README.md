@@ -1,8 +1,9 @@
 # Full-body humanoid URDF
 
 > **RoboCup 2027:** the team's goal is to qualify for the Humanoid Soccer League with the Booster K1.
-> Deadlines, application materials and where the K1 stands: [docs/robocup-2027-qualification.md](docs/robocup-2027-qualification.md).
-> The K1 work is in [`booster/`](booster/README.md).
+> The K1 work (training, policies, deployment) and the qualification checklist are in
+> [triton-droids/robocup-simulations](https://github.com/triton-droids/robocup-simulations)
+> (`booster/`, `docs/robocup-2027-qualification.md`).
 
 The full-body humanoid as two URDFs, a light **simplified** model and the original **detailed** CAD meshes.
 Both have the same kinematics and mass properties; only the meshes differ. Each folder is a self-contained ROS 2 package,
