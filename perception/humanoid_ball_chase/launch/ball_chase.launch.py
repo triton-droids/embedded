@@ -313,6 +313,8 @@ def _build_platform_interface_actions(context):
             'enable_pitch': True,
             'kp_yaw': float(LaunchConfiguration('gaze_kp_yaw').perform(context)),
             'kp_pitch': float(LaunchConfiguration('gaze_kp_pitch').perform(context)),
+            'delay_compensation_s': float(
+                LaunchConfiguration('gaze_delay_compensation_s').perform(context)),
             'target_timeout_s': float(LaunchConfiguration('vision_target_timeout_s').perform(context)),
             'vor_yaw_gain': float(LaunchConfiguration('head_vor_gain').perform(context)),
             'vor_pitch_gain': float(LaunchConfiguration('head_pitch_vor_gain').perform(context)),
@@ -457,7 +459,7 @@ def generate_launch_description():
         ('head_pitch_vor_gain', '0.25'),
         ('head_pitch_min_rad', '-1.00'), ('head_pitch_max_rad', '0.75'),
         ('head_pitch_max_speed_rad_s', '0.6'), ('head_pitch_max_accel_rad_s2', '1.5'),
-        ('gaze_camera_info_topic', ''), ('gaze_kp_yaw', '1.0'), ('gaze_kp_pitch', '1.0'),
+        ('gaze_camera_info_topic', ''), ('gaze_delay_compensation_s', '-1.0'), ('gaze_kp_yaw', '1.0'), ('gaze_kp_pitch', '1.0'),
         ('field_base_height_m', ''),
     ]
     paths = [

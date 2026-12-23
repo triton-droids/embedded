@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -52,6 +53,11 @@ public:
     command_lifetime_s_ = declare_parameter<double>("command_lifetime_s", 0.25);
     vor_yaw_gain_ = declare_parameter<double>("vor_yaw_gain", 0.8);
     vor_pitch_gain_ = declare_parameter<double>("vor_pitch_gain", 0.25);
+    // >= 0: aim at the head angle commanded this long before the image stamp plus the image
+    // error, so the head's motion since that image is not corrected twice. The value covers
+    // the head's own lag and the camera's delay before the stamp. < 0: off, the error alone
+    // sets the speed.
+    delay_compensation_s_ = declare_parameter<double>("delay_compensation_s", -1.0);
     allow_off_image_ = declare_parameter<bool>("allow_off_image", true);
     enable_pitch_ = declare_parameter<bool>("enable_pitch", true);
     base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
@@ -72,7 +78,8 @@ public:
                      pitch_min_, pitch_max_, yaw_, pitch_,
                      max_yaw_speed_, max_yaw_accel_, max_pitch_speed_, max_pitch_accel_,
                      target_timeout_s_, fallback_timeout_s_, imu_timeout_s_,
-                     command_lifetime_s_, vor_yaw_gain_, vor_pitch_gain_, rate}) {
+                     command_lifetime_s_, vor_yaw_gain_, vor_pitch_gain_,
+                     delay_compensation_s_, rate}) {
       if (!std::isfinite(v)) {
         throw std::invalid_argument("Non-finite gaze_tracker_node parameter");
       }
@@ -188,8 +195,36 @@ private:
     pitch_err_ = std::abs(msg.point.y - v_center) <= deadband_px_ ? 0.0 :
         (std::atan2(msg.point.y - cy, fy) - std::atan2(v_center - cy, fy));
     target_stamp_ = msg.header.stamp;
+    if (delay_compensation_s_ >= 0.0) {
+      const Pose seen = pose_at(
+          rclcpp::Time(msg.header.stamp, get_clock()->get_clock_type()) -
+          rclcpp::Duration::from_seconds(delay_compensation_s_));
+      yaw_goal_ = std::clamp(seen.yaw + yaw_err_, yaw_min_, yaw_max_);
+      pitch_goal_ = std::clamp(seen.pitch + pitch_err_, pitch_min_, pitch_max_);
+    }
     received_at_ = now();
     target_valid_ = true;
+  }
+
+  struct Pose {
+    rclcpp::Time at;
+    double yaw, pitch;
+  };
+
+  // The angles commanded at time t (the oldest kept, or the present ones, outside the history).
+  Pose pose_at(const rclcpp::Time &t) const {
+    for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
+      if (it->at <= t) return *it;
+    }
+    return history_.empty() ? Pose{t, yaw_, pitch_} : history_.front();
+  }
+
+  void remember(const rclcpp::Time &t) {
+    if (delay_compensation_s_ < 0.0) return;
+    if (!history_.empty() && t < history_.back().at) history_.clear();  // the clock went back
+    history_.push_back({t, yaw_, pitch_});
+    const double keep = target_timeout_s_ + delay_compensation_s_ + 0.5;
+    while ((t - history_.front().at).seconds() > keep) history_.pop_front();
   }
 
   static double slew_to_target(double current, double target, double max_speed, double max_accel) {
@@ -203,6 +238,7 @@ private:
     const rclcpp::Time current = now();
     const double dt = (current - last_tick_).seconds();
     last_tick_ = current;
+    remember(current);
     const bool stalled = dt <= 0.0 || dt > target_timeout_s_;
     const bool target_fresh = target_valid_ && !stalled &&
         (current - received_at_).seconds() <= target_timeout_s_ && fresh_stamp(target_stamp_);
@@ -234,10 +270,13 @@ private:
           imu_valid_ = false;
         }
       }
-      wanted_yaw_v = std::clamp(kp_yaw_ * yaw_err_ + vor_yaw, -max_yaw_speed_, max_yaw_speed_);
+      const bool compensate = delay_compensation_s_ >= 0.0;
+      const double yaw_err = compensate ? yaw_goal_ - yaw_ : yaw_err_;
+      const double pitch_err = compensate ? pitch_goal_ - pitch_ : pitch_err_;
+      wanted_yaw_v = std::clamp(kp_yaw_ * yaw_err + vor_yaw, -max_yaw_speed_, max_yaw_speed_);
       if (enable_pitch_) {
         wanted_pitch_v = std::clamp(
-            kp_pitch_ * pitch_err_ + vor_pitch, -max_pitch_speed_, max_pitch_speed_);
+            kp_pitch_ * pitch_err + vor_pitch, -max_pitch_speed_, max_pitch_speed_);
       }
     } else {
       wanted_yaw_v = slew_to_target(yaw_, fallback_yaw_, max_yaw_speed_, max_yaw_accel_);
@@ -284,6 +323,8 @@ private:
   double vor_yaw_gain_, vor_pitch_gain_;
   bool allow_off_image_ = true, enable_pitch_ = true;
   double yaw_err_ = 0.0, pitch_err_ = 0.0;
+  double delay_compensation_s_ = -1.0, yaw_goal_ = 0.0, pitch_goal_ = 0.0;
+  std::deque<Pose> history_;
   double imu_wx_ = 0.0, imu_wy_ = 0.0, imu_wz_ = 0.0;
   double fallback_yaw_ = 0.0;
   bool target_valid_ = false, fallback_seen_ = false, imu_valid_ = false;

@@ -1,6 +1,7 @@
 """Unit and end-to-end integration tests for P0 (GazeTarget) and P1 (ActionMux)."""
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import time
@@ -401,3 +402,58 @@ def test_e2e_gaze_tracker_to_action_mux_to_booster_adapter():
             proc.kill()
         if rclpy.ok():
             rclpy.shutdown()
+
+
+# ------------------------------------------------------------------ gaze_tracker_node with a slow detector
+def test_gaze_delay_compensation_settles_on_a_still_target():
+    """Images every 0.5 s, reported 0.6 s late: with compensation the head settles without swinging past."""
+    gaze_bin = Path(os.environ.get('GAZE_TRACKER_BIN', REPO_ROOT / 'install' / 'humanoid_vision' / 'lib'
+                                   / 'humanoid_vision' / 'gaze_tracker_node'))
+    if not gaze_bin.is_file():
+        pytest.skip(f'gaze_tracker_node binary not built yet: {gaze_bin}')
+    if b'delay_compensation_s' not in gaze_bin.read_bytes():
+        pytest.skip('gaze_tracker_node was built before delay_compensation_s')
+    env = {**os.environ, 'ROS_DOMAIN_ID': '96', 'ROS_LOCALHOST_ONLY': '1'}
+    os.environ.update(ROS_DOMAIN_ID='96', ROS_LOCALHOST_ONLY='1')
+    params = {'vor_yaw_gain': 0.0, 'vor_pitch_gain': 0.0, 'target_timeout_s': 2.0, 'kp_yaw': 1.0,
+              'max_yaw_speed_rad_s': 0.5, 'delay_compensation_s': 0.0}
+    proc = subprocess.Popen([str(gaze_bin), '--ros-args'] + [
+        a for k, v in params.items() for a in ('-p', f'{k}:={v}')], env=env)
+    rclpy.init()
+    try:
+        node = rclpy.create_node('test_gaze_delay')
+        qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
+        info_pub = node.create_publisher(CameraInfo, '/camera/camera/color/camera_info', qos)
+        target_pub = node.create_publisher(PointStamped, '/ball_chase/head_target', qos)
+        yaw = [0.0]
+        node.create_subscription(GazeTarget, '/platform/gaze_target',
+                                 lambda m: yaw.__setitem__(0, m.gaze_yaw_rad), qos)
+        info = CameraInfo(width=640, height=480)
+        info.header.frame_id = 'cam'
+        info.k = [400.0, 0.0, 320.0, 0.0, 400.0, 240.0, 0.0, 0.0, 1.0]
+        deadline = time.monotonic() + 5.0
+        while info_pub.get_subscription_count() == 0 or target_pub.get_subscription_count() == 0:
+            assert time.monotonic() < deadline, 'gaze_tracker_node did not start'
+            rclpy.spin_once(node, timeout_sec=0.02)
+        ball, late, seen, peak = 0.5, [], 0.0, 0.0
+        start = time.monotonic()
+        while (t := time.monotonic() - start) < 7.0:
+            rclpy.spin_once(node, timeout_sec=0.01)
+            peak = max(peak, yaw[0])
+            if t >= seen:
+                seen += 0.5
+                info_pub.publish(info)
+                msg = PointStamped()
+                msg.header.frame_id = 'cam'
+                msg.header.stamp = node.get_clock().now().to_msg()
+                msg.point.x, msg.point.y = 320.0 - 400.0 * math.tan(ball - yaw[0]), 240.0
+                late.append((t + 0.6, msg))
+            while late and late[0][0] <= t:
+                target_pub.publish(late.pop(0)[1])
+        assert yaw[0] == pytest.approx(ball, abs=0.04)
+        assert peak < 1.1 * ball
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()
+        proc.terminate()
+        proc.wait(timeout=5)
