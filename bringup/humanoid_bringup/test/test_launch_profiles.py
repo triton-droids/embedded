@@ -105,12 +105,23 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
     for k1 in (dry, real, first):
         assert k1.args['vision_model_path'] == 'td-perception-vio.onnx'
         assert k1.args['vision_confidence'] == '0.45'
+        assert k1.args['booster_odom_tf_max_rate_hz'] == '50.0'
+        # About 1 s of image delay: the default gain of 1.0 would overshoot.
+        assert (k1.args['gaze_kp_yaw'], k1.args['gaze_kp_pitch']) == ('0.3', '0.3')
+        assert k1.args.get('booster_head_only', 'false') == 'false'
         # The K1's CPU detects about every 0.7 s: two hits never fit the 0.6 s default.
         assert (k1.args['vision_confirm_window_s'], k1.args['vision_tentative_timeout_s']) == ('2.0', '1.5')
+    head = resolve_profile('booster_k1_head_only', DEFAULT_JSON)
+    assert head.args['booster_head_only'] == 'true'
+    assert head.args['booster_dry_run'] == 'false'
+    assert head.args['booster_caps_file'] == 'platform_caps_k1_slow.yaml'
+
     for name in ('booster_t1_dry_run', 'booster_t1_real'):  # a different camera: unchanged
         t1 = resolve_profile(name, DEFAULT_JSON)
         assert (t1.args['vision_model_path'], t1.args['vision_confidence']) == ('', '0.3')
         assert (t1.args['vision_confirm_window_s'], t1.args['vision_tentative_timeout_s']) == ('0.6', '0.4')
+        assert (t1.args['gaze_kp_yaw'], t1.args['gaze_kp_pitch']) == ('1.0', '1.0')
+        assert t1.args['booster_odom_tf_max_rate_hz'] == '0.0'
 
     t1_real = resolve_profile('booster_t1_real', DEFAULT_JSON)
     assert t1_real.args['enable_vio'] == 'true'

@@ -96,6 +96,9 @@ def _booster_stack(context, platform):
             'booster_topic_prefix': arg('booster_topic_prefix').perform(context),
             'booster_imu_topic': arg('booster_imu_topic').perform(context),
             'booster_odom_topic': arg('booster_odom_topic').perform(context),
+            'odom_tf_max_rate_hz': float(arg('booster_odom_tf_max_rate_hz').perform(context)),
+            'head_only': flag(context, 'booster_head_only'),
+            'gaze_point_tf': False,  # this stack only sends gaze angles
         }],
     )]
     if platform == 'booster_k1':
@@ -434,6 +437,8 @@ def generate_launch_description():
         ('booster_topic_prefix', '', 'Optional prefix override for all native Booster topics (e.g. "/" rewrites rt/X -> /X)'),
         ('booster_imu_topic', 'rt/imu/data', 'Booster native IMU topic name'),
         ('booster_odom_topic', 'rt/odom', 'Booster native odometry topic name'),
+        ('booster_odom_tf_max_rate_hz', '0.0', 'Max odom TF broadcast rate from native /odom (<= 0: every message, ~450 Hz on the K1)'),
+        ('booster_head_only', 'false', 'Forward only RotateHead to the Booster SDK: the legs are never commanded, not even on e-stop'),
         ('booster_safety_config_file', '', 'Optional safety YAML override for Booster (defaults to safety_booster.yaml)'),
         ('enable_safety', 'true', 'Start generic humanoid_safety supervisor on Booster platforms'),
         ('robot', 'legs', 'Triton internal robot registry: legs or full_body_arms'),

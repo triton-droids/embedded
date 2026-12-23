@@ -163,6 +163,9 @@
         "vision_confidence": 0.45,
         "vision_confirm_window_s": 2.0,
         "vision_tentative_timeout_s": 1.5,
+        "booster_odom_tf_max_rate_hz": 50.0,
+        "gaze_kp_yaw": 0.3,
+        "gaze_kp_pitch": 0.3,
         "vision_device": "auto",
         "vision_target_timeout_s": 2.0,
         "align_depth": true,
@@ -190,6 +193,9 @@
         "vision_confidence": 0.3,
         "vision_confirm_window_s": 0.6,
         "vision_tentative_timeout_s": 0.4,
+        "booster_odom_tf_max_rate_hz": 0.0,
+        "gaze_kp_yaw": 1.0,
+        "gaze_kp_pitch": 1.0,
         "vision_rgb_topic": "",
         "vision_depth_topic": "",
         "vision_camera_info_topic": "",
@@ -238,6 +244,15 @@
         "localhost_only": 0
       }
     },
+    "booster_k1_head_only": {
+      "description": "K1 head-tracking test: the head follows the ball at reduced speed; the adapter sends RotateHead only, so walking, kicks and mode changes (e-stop included) never reach the robot.",
+      "extends": "booster_k1_first_boot",
+      "args": {
+        "booster_head_only": true,
+        "head_max_speed_rad_s": 0.6,
+        "head_pitch_max_speed_rad_s": 0.3
+      }
+    },
     "booster_k1_real": {
       "description": "Full generic perception/BT/avoidance + native /odom + safety + Booster K1 real SDK/RPC stack (cuVSLAM/VIO disabled on Qualcomm K1).",
       "extends": "booster_k1_dry_run",
@@ -260,6 +275,9 @@
         "vision_confidence": 0.3,
         "vision_confirm_window_s": 0.6,
         "vision_tentative_timeout_s": 0.4,
+        "booster_odom_tf_max_rate_hz": 0.0,
+        "gaze_kp_yaw": 1.0,
+        "gaze_kp_pitch": 1.0,
         "vision_rgb_topic": "",
         "vision_depth_topic": "",
         "vision_camera_info_topic": "",
