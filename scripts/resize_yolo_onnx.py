@@ -4,7 +4,7 @@
 The weights stay as they are: only the shapes, anchor points and strides the
 export fixed for 640x640 are replaced. Height and width are multiples of 32.
 
-    python3 scripts/resize_yolo_onnx.py in.onnx out-448x544.onnx 448 544
+    python3 scripts/resize_yolo_onnx.py in.onnx out-544x640.onnx 544 640
 """
 import sys
 

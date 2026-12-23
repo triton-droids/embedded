@@ -103,7 +103,7 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
     assert first.args['booster_topic_prefix'] == '/'
 
     for k1 in (dry, real, first):
-        assert k1.args['vision_model_path'] == 'td-perception-vio-448x544.onnx'
+        assert k1.args['vision_model_path'] == 'td-perception-vio-544x640.onnx'
         assert k1.args['vision_near_model_path'] == 'td-perception-vio-320x320.onnx'
         assert k1.args['vision_max_rate_hz'] == '5.0'
         assert k1.args['vision_confidence'] == '0.45'
