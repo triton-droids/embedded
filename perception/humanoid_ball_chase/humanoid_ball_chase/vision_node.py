@@ -141,9 +141,13 @@ class BallChaseVision(Node):
         self.declare_parameter("roi_zoom_scale", 2.0)
         # isaac: keep the instance nearest the previous target; re-pick the nearest one after this gap.
         self.declare_parameter("target_reacquire_s", 1.0)
-        self.declare_parameter("model_path", "")
+        self.declare_parameter("model_path", "")  # empty: default; bare file name: bundled in assets/
+        self.declare_parameter("confidence", 0.30)
         self.declare_parameter("device", "cpu")  # cpu: ONNX Runtime; gpu: TensorRT engine
         self.declare_parameter('target_timeout_s', 0.35)
+        # No new camera frame for this long: command zero at once. target_timeout_s and the
+        # tracker's coasting allow for slow inference and missed balls, not for a dead camera.
+        self.declare_parameter('image_timeout_s', 0.5)
         # Ball world model: track the ball in odom_frame (needs odom -> base TF),
         # keep chasing a briefly unseen ball, chase a moving ball slightly ahead.
         # false = the stateless per-frame chase.
@@ -228,6 +232,10 @@ class BallChaseVision(Node):
         self.TARGET_TIMEOUT_S = float(self.get_parameter('target_timeout_s').value)
         if not math.isfinite(self.TARGET_TIMEOUT_S) or not 0 < self.TARGET_TIMEOUT_S <= 2.0:
             raise ValueError('target_timeout_s must be in (0, 2] seconds')
+        self._image_timeout = float(self.get_parameter('image_timeout_s').value)
+        if not math.isfinite(self._image_timeout) or self._image_timeout <= 0:
+            raise ValueError('image_timeout_s must be positive')
+        self._last_image_rx = None  # receipt (monotonic) of the newest camera frame
         self._detector = None
         detector = self.get_parameter('detector').value
         from .depth_projection import MonocularDepthConfig
@@ -244,6 +252,7 @@ class BallChaseVision(Node):
         if detector == 'football_yolo':
             from .football_detector import FootballDetector
             self._detector = FootballDetector(self.get_parameter('model_path').value or None,
+                                              confidence=float(self.get_parameter('confidence').value),
                                               device=str(self.get_parameter('device').value),
                                               mono_size_cfg=mono_cfg,
                                               ball_radius_m=self.ball_radius)
@@ -401,9 +410,10 @@ class BallChaseVision(Node):
             # and pair the newest cached depth frame if fresh; otherwise fall back to mono sizing.
             if self._depth_topic:
                 self.create_subscription(Image, self._depth_topic, self._on_optional_depth, sensor_qos)
-            self._synchronizer = TimeSynchronizer(
+            self._synchronizer = ApproximateTimeSynchronizer(
                 [self._color_subscriber, self._info_subscriber],
-                queue_size=10)
+                queue_size=10,
+                slop=max(self._depth_sync_slop_s, 0.05))
             self._synchronizer.registerCallback(self._on_rgb_info_frame)
 
         self._foot_geometry = None
@@ -465,7 +475,8 @@ class BallChaseVision(Node):
                   info_msg: CameraInfo) -> None:
         receipt_ros_stamp = self.get_clock().now().to_msg() if self._restamp_image else None
         with self._pending_lock:
-            self._pending = (color_msg, depth_msg, info_msg, self._clock_s(), receipt_ros_stamp)
+            self._last_image_rx = self._clock_s()
+            self._pending = (color_msg, depth_msg, info_msg, self._last_image_rx, receipt_ros_stamp)
             self._frame_ready.set()
 
     def _inference_loop(self):
@@ -824,7 +835,11 @@ class BallChaseVision(Node):
         if any(stamp is None or stamp <= 0 for stamp in (color_stamp, info_stamp)):
             raise _FrameRejected("invalid_image_stamp", False)
         if color_stamp != info_stamp:
-            raise _FrameRejected("timestamp_mismatch", False)
+            if self._require_depth:
+                raise _FrameRejected("timestamp_mismatch", False)
+            max_info_skew_ns = int(round(max(self._depth_sync_slop_s, 0.05) * 1e9))
+            if abs(color_stamp - info_stamp) > max_info_skew_ns:
+                raise _FrameRejected("timestamp_mismatch", False)
 
         frame_id = color_msg.header.frame_id
         if not frame_id or not frame_id.strip():
@@ -912,6 +927,16 @@ class BallChaseVision(Node):
         """Decode one color image as HxWx3 uint8 RGB."""
         if msg.width <= 0 or msg.height <= 0:
             raise _FrameRejected("invalid_rgb_dimensions", False)
+        if str(msg.encoding).lower() == "nv12":
+            import cv2
+            arr = np.frombuffer(msg.data, dtype=np.uint8)
+            if arr.size != msg.width * msg.height * 3 // 2:
+                raise _FrameRejected("invalid_nv12_buffer", False)
+            rgb = cv2.cvtColor(
+                arr.reshape(msg.height * 3 // 2, msg.width),
+                cv2.COLOR_YUV2RGB_NV12,
+            )
+            return rgb
         try:
             rgb = np.asarray(
                 self._bridge.imgmsg_to_cv2(msg, desired_encoding="rgb8"))
@@ -1213,8 +1238,12 @@ class BallChaseVision(Node):
         now = self.get_clock().now()
         now_ros = now.nanoseconds * 1e-9
         now_monotonic = self._clock_s()
+        image_stalled = (self._last_image_rx is not None
+                         and now_monotonic - self._last_image_rx > self._image_timeout)
 
         with self._lock:
+            if image_stalled and self._valid:
+                self._invalidate_locked("image_stream_stalled", False)
             if self._valid and self._target is not None:
                 target = self._target
                 source_age = now_ros - target.stamp_sec
@@ -1231,7 +1260,10 @@ class BallChaseVision(Node):
         world = None
         if self.world_model:
             # TF lookup outside the lock: the inference worker must not wait on it.
-            vx, wz, chase, reason = self._world_command(out, now_ros)
+            if image_stalled:  # no coasting and no kick request on a dead camera
+                vx, wz, chase, reason = 0.0, 0.0, world_model.NONE, "image_stream_stalled"
+            else:
+                vx, wz, chase, reason = self._world_command(out, now_ros)
             world = self._world_status(out, chase, reason, now_ros)
         with self._lock:
             if self.world_model:

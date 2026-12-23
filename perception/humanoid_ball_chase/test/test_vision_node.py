@@ -196,6 +196,26 @@ def test_world_model_confirms_then_coasts_through_misses(wm_node):
     assert n._world_command(n._tracker.peek(t),t)[:2]==(0.0,0.0)
 
 
+@pytest.mark.parametrize('fixture', ['node', 'wm_node'])
+def test_camera_stall_stops_before_target_timeout_and_coasting(fixture, request):
+    n=request.getfixturevalue(fixture)
+    n.TARGET_TIMEOUT_S=2.0  # the K1 profile
+    for _ in range(3):
+        n._process_frame(*frame(n))
+        time.sleep(0.05)
+    n._command_publisher=Mock()
+    def forward():
+        n._control_tick()
+        return n._command_publisher.publish.call_args.args[0].twist.linear.x
+    n._last_image_rx=time.monotonic()
+    assert forward()>0
+    n._last_image_rx=time.monotonic()-0.6
+    assert forward()==0
+    n._last_image_rx=time.monotonic()  # frames are back
+    n._process_frame(*frame(n))
+    assert forward()>0
+
+
 def test_world_model_status_and_missing_odom_tf(wm_node):
     n=wm_node
     for _ in range(2):

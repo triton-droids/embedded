@@ -167,6 +167,9 @@ target, with confidence >= 0.30 and NMS IoU 0.45. Input is letterboxed RGB
 640x640. `assets/MODEL_SOURCE.json` records its source, SHA256 and the model
 metadata's AGPL-3.0 license declaration. The orange HSV detector remains an
 explicit `orange_test` unit-test mode; it is not an automatic fallback.
+`vision_model_path` takes a path or the bare name of a bundled model, and
+`vision_confidence` the threshold. The Booster K1 profiles use
+`td-perception-vio.onnx` at 0.45, the threshold its source record recommends.
 
 The six-class `nubot-yolo.onnx` (same YOLO11n format, class 0 = ball; source in
 `assets/NUBOT_MODEL_SOURCE.json`) is bundled as a non-default alternative:
@@ -480,6 +483,9 @@ versus about 0.12 s in the earlier lighter-load run. The camera acquires at
 The detector executable itself retains a 0.35 s default outside this launch.
 The launch argument bounds accepted image and receipt age; it can be reduced
 on a faster host. Slow detections are rejected rather than restamped.
+
+Separately, `image_timeout_s` (0.5 s, node parameter) commands zero as soon as the
+camera stops delivering frames, whatever the target timeout or the tracker's coasting.
 
 This change increases how long the host can reuse an old visual observation:
 up to 1 s from its original image timestamp. On explicit detection failure,

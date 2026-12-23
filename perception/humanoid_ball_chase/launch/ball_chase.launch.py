@@ -359,6 +359,7 @@ def generate_launch_description():
     vision_params = [{
         'target_timeout_s': ParameterValue(arg('vision_target_timeout_s'), value_type=float),
         'model_path': ParameterValue(arg('vision_model_path'), value_type=str),
+        'confidence': ParameterValue(arg('vision_confidence'), value_type=float),
         'device': ParameterValue(arg('vision_device'), value_type=str),
         'detector': ParameterValue(arg('vision_detector'), value_type=str),
         'target_class_id': ParameterValue(arg('vision_target_class'), value_type=int),
@@ -436,7 +437,7 @@ def generate_launch_description():
         ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'),
         ('vision_target_timeout_s', '1.0'), ('vision_detector', 'football_yolo'),
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
-        ('vision_model_path', ''), ('align_depth', 'false'),
+        ('vision_model_path', ''), ('vision_confidence', '0.30'), ('align_depth', 'false'),
         ('vision_require_depth', 'true'), ('vision_restamp_image', 'false'),
         ('vision_rgb_topic', ''), ('vision_depth_topic', ''),
         ('vision_camera_info_topic', ''), ('vision_depth_camera_info_topic', ''),
@@ -478,6 +479,21 @@ def generate_launch_description():
              condition=IfCondition(arg('enable_field_loc')),
              parameters=[{'initial_mode': arg('field_loc_init'),
                           'initial_x': -2.0, 'initial_y': 0.0, 'initial_yaw': 0.0,
+                          'odom_topic': PythonExpression([
+                              "'/localization/odom' if '", arg('enable_vio'), "' == 'true' else '/odom'"
+                          ]),
+                          'odom_frame': PythonExpression([
+                              "'world' if '", arg('enable_vio'), "' == 'true' else 'odom'"
+                          ]),
+                          'depth_topic': arg('vision_depth_topic'),
+                          'camera_info_topic': PythonExpression([
+                              "'", arg('vision_camera_info_topic'), "' if '",
+                              arg('vision_camera_info_topic'), "' != '' else '/camera/camera/color/camera_info'"
+                          ]),
+                          'depth_camera_info_topic': PythonExpression([
+                              "'", arg('vision_depth_camera_info_topic'), "' if '",
+                              arg('vision_depth_camera_info_topic'), "' != '' else '/camera/camera/depth/camera_info'"
+                          ]),
                           'base_frame': 'base_link',
                           'base_yaw_offset': 0.0,
                           'base_height_m': ParameterValue(PythonExpression([

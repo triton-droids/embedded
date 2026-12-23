@@ -147,24 +147,30 @@
       }
     },
     "booster_k1_dry_run": {
-      "description": "Generic perception/BT/avoidance stack + Booster K1 dry-run adapter skeleton (D-Robotics X5 StereoNetNode camera, pure VO without IMU).",
+      "description": "Generic perception/BT/avoidance stack + Booster K1 dry-run adapter skeleton (Qualcomm K1 /boostercamera/head/* 544x448, native /odom; cuVSLAM/VIO disabled).",
       "extends": "soccer_dry_run",
       "args": {
         "platform": "booster_k1",
         "booster_dry_run": true,
+        "booster_topic_prefix": "/",
+        "localhost_only": 0,
         "enable_head_tracking": false,
         "enable_pitch_tracking": false,
         "enable_leg_odometry": false,
+        "enable_vio": false,
         "vision_detector": "football_yolo",
+        "vision_model_path": "td-perception-vio.onnx",
+        "vision_confidence": 0.45,
         "vision_device": "auto",
+        "vision_target_timeout_s": 2.0,
         "align_depth": true,
         "vision_require_depth": false,
         "vision_restamp_image": true,
-        "vision_rgb_topic": "/StereoNetNode/rectified_image",
-        "vision_depth_topic": "/StereoNetNode/stereonet_depth",
-        "vision_camera_info_topic": "/StereoNetNode/stereonet_depth/camera_info",
-        "vision_depth_camera_info_topic": "/StereoNetNode/stereonet_depth/camera_info",
-        "gaze_camera_info_topic": "/StereoNetNode/stereonet_depth/camera_info",
+        "vision_rgb_topic": "/boostercamera/head/raw/rgb",
+        "vision_depth_topic": "/boostercamera/head/depth",
+        "vision_camera_info_topic": "/boostercamera/head/raw/rgb/camera_info",
+        "vision_depth_camera_info_topic": "/boostercamera/head/depth/camera_info",
+        "gaze_camera_info_topic": "/boostercamera/head/raw/rgb/camera_info",
         "vision_ball_diameter_m": 0.19,
         "vision_ball_radius_m": 0.095,
         "vio_attitude_source": "vo",
@@ -177,6 +183,9 @@
       "extends": "booster_k1_dry_run",
       "args": {
         "platform": "booster_t1",
+        "booster_topic_prefix": "",
+        "vision_model_path": "",
+        "vision_confidence": 0.3,
         "vision_rgb_topic": "",
         "vision_depth_topic": "",
         "vision_camera_info_topic": "",
@@ -192,6 +201,7 @@
         "platform_model": "booster_k1",
         "dry_run": false,
         "sdk_backend": "auto",
+        "booster_topic_prefix": "/",
         "enable_safety": true,
         "estop_mode": "kPrepare",
         "require_estop_mode": "auto",
@@ -202,11 +212,12 @@
       "description": "Standalone Booster T1 robot base stack (adapter + generic IMU safety supervisor, zero Triton deps).",
       "extends": "booster_k1_base",
       "args": {
-        "platform_model": "booster_t1"
+        "platform_model": "booster_t1",
+        "booster_topic_prefix": ""
       }
     },
     "booster_k1_first_boot": {
-      "description": "Safe first-boot Booster K1 profile for gantry testing (slow caps 0.3/0.1/0.5, estop->kPrepare, avoidance=off, kick=false, localhost_only=0).",
+      "description": "Safe first-boot Booster K1 profile for gantry testing (slow caps 0.3/0.1/0.5, estop->kPrepare, avoidance=off, kick=false, enable_vio=false, localhost_only=0).",
       "extends": "booster_k1_dry_run",
       "args": {
         "booster_dry_run": false,
@@ -214,21 +225,23 @@
         "booster_estop_mode": "kPrepare",
         "booster_caps_file": "platform_caps_k1_slow.yaml",
         "enable_safety": true,
+        "enable_vio": false,
         "avoidance": "off",
         "kick": false,
         "vision_detector": "football_yolo",
         "vision_device": "auto",
+        "vision_target_timeout_s": 2.0,
         "localhost_only": 0
       }
     },
     "booster_k1_real": {
-      "description": "Full generic perception/BT/avoidance + pure VO + safety + Booster K1 real SDK/RPC stack.",
+      "description": "Full generic perception/BT/avoidance + native /odom + safety + Booster K1 real SDK/RPC stack (cuVSLAM/VIO disabled on Qualcomm K1).",
       "extends": "booster_k1_dry_run",
       "args": {
         "booster_dry_run": false,
         "booster_sdk_backend": "auto",
         "enable_safety": true,
-        "enable_vio": true,
+        "enable_vio": false,
         "localhost_only": 0
       }
     },
@@ -237,6 +250,10 @@
       "extends": "booster_k1_real",
       "args": {
         "platform": "booster_t1",
+        "booster_topic_prefix": "",
+        "enable_vio": true,
+        "vision_model_path": "",
+        "vision_confidence": 0.3,
         "vision_rgb_topic": "",
         "vision_depth_topic": "",
         "vision_camera_info_topic": "",

@@ -83,23 +83,31 @@ def test_unknown_profile_raises():
         resolve_profile('does_not_exist', DEFAULT_JSON)
 
 
-def test_booster_k1_profiles_configure_pure_vo():
+def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
     dry = resolve_profile('booster_k1_dry_run', DEFAULT_JSON)
     assert dry.args['enable_vio'] == 'false'
-    assert dry.args['vio_attitude_source'] == 'vo'
-    assert dry.args['vio_rig_frame'] == 'camera_link'
-    assert dry.args['vio_vo_topic'] == '/visual_slam/tracking/odometry'
-    assert dry.args['vision_rgb_topic'] == '/StereoNetNode/rectified_image'
-    assert dry.args['vision_depth_topic'] == '/StereoNetNode/stereonet_depth'
-    assert dry.args['vision_camera_info_topic'] == '/StereoNetNode/stereonet_depth/camera_info'
-    assert dry.args['gaze_camera_info_topic'] == '/StereoNetNode/stereonet_depth/camera_info'
+    assert dry.args['booster_topic_prefix'] == '/'
+    assert dry.args['vision_rgb_topic'] == '/boostercamera/head/raw/rgb'
+    assert dry.args['vision_depth_topic'] == '/boostercamera/head/depth'
+    assert dry.args['vision_camera_info_topic'] == '/boostercamera/head/raw/rgb/camera_info'
+    assert dry.args['vision_depth_camera_info_topic'] == '/boostercamera/head/depth/camera_info'
+    assert dry.args['gaze_camera_info_topic'] == '/boostercamera/head/raw/rgb/camera_info'
 
     real = resolve_profile('booster_k1_real', DEFAULT_JSON)
-    assert real.args['enable_vio'] == 'true'
-    assert real.args['vio_attitude_source'] == 'vo'
-    assert real.args['vio_rig_frame'] == 'camera_link'
-    assert real.args['vio_vo_topic'] == '/visual_slam/tracking/odometry'
-    assert real.args['vision_rgb_topic'] == '/StereoNetNode/rectified_image'
+    assert real.args['enable_vio'] == 'false'
+    assert real.args['booster_topic_prefix'] == '/'
+    assert real.args['vision_rgb_topic'] == '/boostercamera/head/raw/rgb'
+
+    first = resolve_profile('booster_k1_first_boot', DEFAULT_JSON)
+    assert first.args['enable_vio'] == 'false'
+    assert first.args['booster_topic_prefix'] == '/'
+
+    for k1 in (dry, real, first):
+        assert k1.args['vision_model_path'] == 'td-perception-vio.onnx'
+        assert k1.args['vision_confidence'] == '0.45'
+    for name in ('booster_t1_dry_run', 'booster_t1_real'):  # a different camera: unchanged
+        t1 = resolve_profile(name, DEFAULT_JSON)
+        assert (t1.args['vision_model_path'], t1.args['vision_confidence']) == ('', '0.3')
 
     t1_real = resolve_profile('booster_t1_real', DEFAULT_JSON)
     assert t1_real.args['enable_vio'] == 'true'

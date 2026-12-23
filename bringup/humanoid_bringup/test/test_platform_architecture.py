@@ -220,6 +220,8 @@ def test_robot_launch_platform_dispatch():
         # Generic humanoid_safety supervisor must be included on Booster platforms!
         from launch.actions import GroupAction
         assert any(isinstance(a, GroupAction) for a in actions)
+        # Only the K1 firmware uses `default_cam`, a camera frame its own /tf lacks.
+        assert (('tf2_ros', 'static_transform_publisher') in nodes) == (plat == 'booster_k1')
 
     with pytest.raises(ValueError, match='platform must be one of'):
         _eval_robot_launch({'platform': 'unknown_bot'})

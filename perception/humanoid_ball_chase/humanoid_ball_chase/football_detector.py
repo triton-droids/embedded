@@ -233,7 +233,11 @@ class FootballDetector:
                  mono_size_cfg=None, ball_radius_m=None):
         cv2.setNumThreads(1)
         from .assets import assets_directory
-        path=Path(model_path) if model_path else assets_directory()/'td-perception.onnx'
+        if not 0.0 < confidence <= 1.0:
+            raise ValueError('confidence must be in (0, 1]')
+        path=Path(model_path or 'td-perception.onnx')
+        if path.name == str(path):  # a bare file name is a bundled model
+            path=assets_directory()/path
         if device not in ('cpu', 'gpu', 'auto'):
             raise ValueError("device must be 'cpu', 'gpu', or 'auto'")
         import onnxruntime as ort

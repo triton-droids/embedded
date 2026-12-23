@@ -98,6 +98,13 @@ def _booster_stack(context, platform):
             'booster_odom_topic': arg('booster_odom_topic').perform(context),
         }],
     )]
+    if platform == 'booster_k1':
+        # The K1 firmware stamps raw/rgb `default_cam`, a frame missing from its /tf. It is the
+        # left stereo lens (measured baseline 0.070 m = 2 x this link's URDF y offset, 0.035 m).
+        stack.append(Node(
+            package='tf2_ros', executable='static_transform_publisher', name='k1_camera_frame_tf',
+            arguments=['--frame-id', 'head_booster_stereo_rgb_link', '--child-frame-id', 'default_cam'],
+        ))
     if enable_safety:
         booster_safety_cfg = arg('booster_safety_config_file').perform(context).strip()
         if not booster_safety_cfg:
