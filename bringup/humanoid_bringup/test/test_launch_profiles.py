@@ -114,6 +114,8 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
         assert (k1.args['vision_confirm_window_s'], k1.args['vision_tentative_timeout_s']) == ('2.0', '1.5')
         assert k1.args['vision_odom_tf_max_lag_s'] == '0.3'
         assert k1.args['vision_sensor_thread'] == 'true'
+        # Same clock as the camera: place the ball with the head's pose when the image was taken.
+        assert k1.args['vision_restamp_image'] == 'false'
     head = resolve_profile('booster_k1_head_only', DEFAULT_JSON)
     assert head.args['booster_head_only'] == 'true'
     assert head.args['booster_dry_run'] == 'false'

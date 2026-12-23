@@ -174,7 +174,7 @@
         "vision_target_timeout_s": 2.0,
         "align_depth": true,
         "vision_require_depth": false,
-        "vision_restamp_image": true,
+        "vision_restamp_image": false,
         "vision_rgb_topic": "/boostercamera/head/raw/rgb",
         "vision_depth_topic": "/boostercamera/head/depth",
         "vision_camera_info_topic": "/boostercamera/head/raw/rgb/camera_info",

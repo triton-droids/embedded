@@ -347,6 +347,23 @@ def test_restamp_image_to_local_clock_accepts_skewed_stamp():
             rclpy.shutdown()
 
 
+@pytest.mark.parametrize('restamp', [False, True])
+def test_camera_pose_when_the_image_was_taken(node, restamp):
+    """The head turned after the image: only a restamped image takes the newer pose."""
+    node._restamp_image = restamp
+    now = node.get_clock().now().nanoseconds
+    for age_s, x in ((0.6, 1.0), (0.4, 1.0), (0.1, 3.0), (0.0, 3.0)):
+        t = TransformStamped()
+        t.header.frame_id, t.child_frame_id = node.base_frame, 'cam_moving'
+        t.header.stamp.sec, t.header.stamp.nanosec = divmod(now - int(age_s * 1e9), 10**9)
+        t.transform.translation.x, t.transform.rotation.w = x, 1.0
+        node._tf_buffer.set_transform(t, 'test')
+    stamp = type(t.header.stamp)()
+    stamp.sec, stamp.nanosec = divmod(now - int(0.5e9), 10**9)
+    _, position = node._lookup_camera_transform('cam_moving', stamp)
+    assert position[0] == pytest.approx(3.0 if restamp else 1.0)
+
+
 @pytest.mark.parametrize('lag_s,max_lag_s,used', [
     (0.2, 0.3, True), (0.2, 0.0, False), (0.6, 0.3, False), (-0.2, 0.3, False)])
 def test_late_odom_transform(wm_node, lag_s, max_lag_s, used):
