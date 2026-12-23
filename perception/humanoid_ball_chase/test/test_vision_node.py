@@ -345,3 +345,29 @@ def test_restamp_image_to_local_clock_accepts_skewed_stamp():
     finally:
         if rclpy.ok():
             rclpy.shutdown()
+
+
+@pytest.mark.parametrize('lag_s,max_lag_s,used', [
+    (0.2, 0.3, True), (0.2, 0.0, False), (0.6, 0.3, False), (-0.2, 0.3, False)])
+def test_late_odom_transform(wm_node, lag_s, max_lag_s, used):
+    """A slightly late odom TF is used when allowed; the head is aimed either way."""
+    from humanoid_ball_chase.vision_node import _FrameRejected
+    n = wm_node
+    n.TF_TIMEOUT_S = 0.01
+    n._odom_tf_max_lag_s = max_lag_s
+    n.odom_frame = 'odom_live'
+    now = n.get_clock().now()
+    t = TransformStamped()
+    t.header.frame_id, t.child_frame_id = 'odom_live', 'cam_live'
+    t.header.stamp.sec, t.header.stamp.nanosec = divmod(now.nanoseconds - int(lag_s*1e9), 10**9)
+    t.transform.translation.x, t.transform.rotation.w = 0.5, 1.0
+    n._tf_buffer.set_transform(t, 'test')
+    n._head_publisher = Mock()
+    hit = lambda: n._world_hit(now.nanoseconds*1e-9, 'cam_live', now.to_msg(), (0., 0., 2.), 80., 60.)
+    if used:
+        hit()
+        assert n._tracker.kf is not None
+    else:
+        with pytest.raises(_FrameRejected):
+            hit()
+    n._head_publisher.publish.assert_called_once()

@@ -130,6 +130,9 @@ class BallChaseVision(Node):
         self.declare_parameter("align_depth", False)
         self.declare_parameter("require_depth", True)
         self.declare_parameter("restamp_image_to_local_clock", False)
+        # An odom transform up to this much older than the image is used as is, instead of
+        # dropping the frame (s). 0: the transform must reach the image stamp.
+        self.declare_parameter("odom_tf_max_lag_s", 0.0)
         self.declare_parameter("rgb_topic", self.RGB_TOPIC)
         self.declare_parameter("depth_topic", "")
         self.declare_parameter("camera_info_topic", self.CAMERA_INFO_TOPIC)
@@ -304,6 +307,7 @@ class BallChaseVision(Node):
         self._align_depth = bool(self.get_parameter("align_depth").value)
         self._require_depth = bool(self.get_parameter("require_depth").value)
         self._restamp_image = bool(self.get_parameter("restamp_image_to_local_clock").value)
+        self._odom_tf_max_lag_s = max(0.0, float(self.get_parameter("odom_tf_max_lag_s").value))
         self._depth_sync_slop_s = max(0.0, float(self.get_parameter("depth_sync_slop_s").value))
         self._roi_zoom_enable = bool(self.get_parameter("roi_zoom_enable").value)
         self._roi_zoom_scale = float(self.get_parameter("roi_zoom_scale").value)
@@ -624,7 +628,10 @@ class BallChaseVision(Node):
     def _world_hit(self, stamp_sec: float, frame_id: str, stamp,
                    center_optical, u: float, v: float) -> None:
         """Feed one detection (ball center, camera optical) to the odom tracker."""
-        rotation, position = self._lookup_transform(self.odom_frame, frame_id, stamp, "odom_tf")
+        # The head aims at the pixel and needs no transform: aim even when odom is late.
+        self._publish_head_target(stamp, frame_id, u, v)
+        self._publish_roi_hint(stamp, frame_id, u, v)
+        rotation, position = self._lookup_odom_transform(self.odom_frame, frame_id, stamp)
         center = np.asarray(center_optical, dtype=np.float64)
         point_odom = rotation @ center + position
         score = self._detector.last_confidence if self._detector is not None else 1.0
@@ -649,8 +656,6 @@ class BallChaseVision(Node):
                 sigma = math.sqrt(max(float(meas.R[0, 0]), float(meas.R[1, 1]), 0.0))
                 self._last_ball.observe(stamp_sec, point_odom[:2], sigma,
                                         1.0 if score is None else float(score))
-        self._publish_head_target(stamp, frame_id, u, v)
-        self._publish_roi_hint(stamp, frame_id, u, v)
 
     def _world_miss(self, stamp_sec: float, frame_id: str, stamp, k: np.ndarray) -> None:
         """A good frame without the ball: let the tracker coast and aim the head at the prediction."""
@@ -662,7 +667,7 @@ class BallChaseVision(Node):
         if last_xy is None and (out is None or out.status != COASTING):
             return
         try:
-            rotation, position = self._lookup_transform(frame_id, self.odom_frame, stamp, "odom_tf")
+            rotation, position = self._lookup_odom_transform(frame_id, self.odom_frame, stamp)
         except _FrameRejected:
             return
         xy = last_xy if last_xy is not None else out.x[:2]
@@ -1062,6 +1067,31 @@ class BallChaseVision(Node):
         if self._restamp_image:
             return self._lookup_transform(self.base_frame, camera_frame, None, "tf")
         return self._lookup_transform(self.base_frame, camera_frame, stamp, "tf")
+
+    def _lookup_odom_transform(self, target: str, source: str, stamp
+                               ) -> Tuple[np.ndarray, np.ndarray]:
+        """The transform at the image stamp or, when it is late, the latest one no more
+        than odom_tf_max_lag_s older than the image."""
+        try:
+            return self._lookup_transform(target, source, stamp, "odom_tf")
+        except _FrameRejected:
+            if self._odom_tf_max_lag_s <= 0.0:
+                raise
+            try:
+                latest = self._tf_buffer.lookup_transform(target, source, Time())
+            except Exception:
+                latest = None
+            latest_ns = None if latest is None else self._stamp_ns(latest.header.stamp)
+            stamp_ns = self._stamp_ns(stamp)
+            if latest_ns is None or stamp_ns is None:
+                raise
+            lag_s = (stamp_ns - latest_ns) * 1e-9
+            if not 0.0 <= lag_s <= self._odom_tf_max_lag_s:
+                self.get_logger().warning(
+                    f"{target} <- {source} is {lag_s:.2f} s behind the image; frame dropped",
+                    throttle_duration_sec=2.0)
+                raise
+            return self._lookup_transform(target, source, latest.header.stamp, "odom_tf")
 
     def _lookup_transform(self, target: str, source: str, stamp, name: str
                           ) -> Tuple[np.ndarray, np.ndarray]:
