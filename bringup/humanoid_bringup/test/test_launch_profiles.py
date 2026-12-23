@@ -140,3 +140,21 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
     assert t1_real.args['vision_rgb_topic'] == ''
     assert t1_real.args['vision_depth_topic'] == ''
     assert t1_real.args['gaze_camera_info_topic'] == ''
+
+
+def test_k1_profiles_run_the_mode_manager_without_letting_it_act():
+    for name in ('booster_k1_dry_run', 'booster_k1_first_boot', 'booster_k1_real'):
+        args = resolve_profile(name, DEFAULT_JSON).args
+        assert args['mode_manager'] == 'true' and args['mode_manager_dry_run'] == 'true', name
+        assert args.get('enable_safety', 'true') == 'true', name  # The mode manager needs it.
+    for name in ('booster_k1_head_only', 'booster_k1_rl_soccer', 'booster_t1_dry_run', 'booster_t1_real'):
+        assert resolve_profile(name, DEFAULT_JSON).args['mode_manager'] == 'false', name
+
+
+def test_k1_rl_soccer_kicks_with_booster_deploy_only():
+    args = resolve_profile('booster_k1_rl_soccer', DEFAULT_JSON).args
+    # The adapter may not touch the legs: deploy.py drives them in Custom mode.
+    assert args['booster_head_only'] == args['enable_safety'] == args['use_bt'] == 'true'
+    assert args['kick'] == args['kick_walk_in'] == 'true'
+    for name in ('booster_k1_first_boot', 'booster_k1_head_only', 'booster_k1_real', 'soccer_real'):
+        assert resolve_profile(name, DEFAULT_JSON).args.get('kick_walk_in', 'false') == 'false', name

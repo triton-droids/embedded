@@ -69,6 +69,8 @@ GENERIC_SOURCE_PATHS: tuple[str, ...] = (
     'safety/humanoid_safety/humanoid_safety/checks/supervisor.py',
     'safety/humanoid_safety/humanoid_safety/checks/imu.py',
     'safety/humanoid_safety/humanoid_safety/checks/power.py',
+    'safety/humanoid_safety_cpp/src',
+    'safety/humanoid_safety_cpp/include',
     'scripts/cyber_hud',
     'evaluation/bt_jetson/tools',
 )
@@ -84,6 +86,7 @@ GENERIC_PACKAGE_XMLS: tuple[str, ...] = (
     'perception/humanoid_obstacle_cpp/package.xml',
     'perception/humanoid_vision/package.xml',
     'safety/humanoid_safety/package.xml',
+    'safety/humanoid_safety_cpp/package.xml',
     'bringup/humanoid_bringup/package.xml',
 )
 

@@ -77,6 +77,12 @@ public:
     cfg.kick_keep_pos_std = declare_parameter<double>("kick_keep_pos_std", cfg.kick_keep_pos_std);
     cfg.kick_enter_m = declare_parameter<double>("kick_enter_m", cfg.kick_enter_m);
     cfg.kick_exit_m = declare_parameter<double>("kick_exit_m", cfg.kick_exit_m);
+    cfg.kick_cooldown_s = declare_parameter<double>("kick_cooldown_s", cfg.kick_cooldown_s);
+    cfg.kick_walk_in = declare_parameter<bool>("kick_walk_in", cfg.kick_walk_in);
+    cfg.walk_in_distance_m = declare_parameter<double>("walk_in_distance_m", cfg.walk_in_distance_m);
+    cfg.walk_in_bearing_rad =
+        declare_parameter<double>("walk_in_bearing_rad", cfg.walk_in_bearing_rad);
+    cfg.walk_in_pos_std = declare_parameter<double>("walk_in_pos_std", cfg.walk_in_pos_std);
     cfg.shoot_range_m = declare_parameter<double>("shoot_range_m", cfg.shoot_range_m);
     cfg.dribble_enter_m = declare_parameter<double>("dribble_enter_m", cfg.dribble_enter_m);
     cfg.dribble_exit_m = declare_parameter<double>("dribble_exit_m", cfg.dribble_exit_m);
@@ -182,8 +188,10 @@ public:
         });
 
     const double tick_hz = std::max(1.0, get_parameter("tick_hz").as_double());
+    // The steady clock, except in simulated time: the system clock may jump, and a ROS-time
+    // timer stands still after it was set back.
     timer_ = rclcpp::create_timer(
-        this, get_clock(),
+        this, get_clock()->ros_time_is_active() ? get_clock() : steady_clock_,
         rclcpp::Duration::from_seconds(1.0 / tick_hz),
         [this]() { onTick(); });
 
@@ -192,9 +200,13 @@ public:
   }
 
 private:
+  const rclcpp::Clock::SharedPtr steady_clock_{std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME)};
+
+  // For ages and durations, never for message stamps.
   double nowSec()
   {
-    return get_clock()->now().seconds();
+    return get_clock()->ros_time_is_active() ? get_clock()->now().seconds()
+                                             : steady_clock_->now().seconds();
   }
 
   void onReloadTree(std_srvs::srv::Trigger::Response& res)
@@ -481,7 +493,7 @@ private:
     if (publish_tree_snapshot_) {
       auto snap = nlohmann::json::parse(snapshot_raw, nullptr, false);
       if (!snap.is_discarded()) {
-        snap["stamp"] = now;
+        snap["stamp"] = get_clock()->now().seconds();
         snap["ages"] = ages;
         snap["tree_xml_path"] = tree_xml_path_;
         snap["nodes_model_xml"] = nodes_model_xml_;

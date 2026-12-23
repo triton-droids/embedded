@@ -62,6 +62,14 @@ struct SoccerBTConfig
   double kick_max_wz{0.25};
   double kick_timeout_s{3.0};
   double kick_cooldown_s{1.0};
+  // A kick that walks its last steps to the ball by itself (Booster K1: k1_bhuman_soccer_bt in
+  // booster_deploy) needs the ball near and ahead, not lined up in front of a foot, and starts
+  // while walking. The limits stay inside that policy's own; on the K1 a ball lying still has a
+  // std of 0.35-0.75 m, because detections are old when they arrive.
+  bool kick_walk_in{false};
+  double walk_in_distance_m{0.65};
+  double walk_in_bearing_rad{0.30};
+  double walk_in_pos_std{0.9};
 
   // Dribble state thresholds
   bool dribble_enabled{true};

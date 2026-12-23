@@ -9,4 +9,5 @@ humanoid_localization_cpp
 humanoid_ball_chase
 humanoid_mode_manager
 humanoid_safety
+humanoid_safety_cpp
 humanoid_bringup

@@ -9,6 +9,13 @@ are queued with request() and consumed on the next step. Priority on every step:
   3. the current mode's transitions
 
 The machine never clears an estop by itself and never commands motion; it only selects who does.
+
+With controller 'platform' the robot walks, falls and balances by itself (Booster K1/T1): there is no
+motor lifecycle. DISABLED means standing by: the task layer may not move the robot. An operator's
+'enable' leads to STAND once safety is clear and the platform is ready; 'stop' goes back to
+standing by without touching the platform's mode. A fault also only takes the motion away: damping
+drops a standing robot, so it is sent on request only ('disable', 'damping'). A robot that went
+limp (an estop) stands up again on 'prepare', in DISABLED; only then is 'enable' accepted.
 """
 from __future__ import annotations
 
@@ -17,12 +24,15 @@ from dataclasses import dataclass
 import itertools
 from typing import List, Optional
 
-from .actions import (Action, Damp, Kick, ResetController, ResetLocalization, ResetSafety,
-                      SelectSource, SubmitCommand, SwitchModel)
+from .actions import (Action, Damp, Kick, RequestPlatformMode, ResetController, ResetLocalization,
+                      ResetSafety, SelectSource, SubmitCommand, SwitchModel)
 from .observation import Observation
 from .states import ACTIVE_MODES, MOTION_ALLOWED, Mode, NavMode
 
 REQUESTS = frozenset({'enable', 'disable', 'reset', 'release', 'kick_left', 'kick_right', 'squat'})
+PLATFORM_REQUESTS = frozenset({'stop', 'damping', 'prepare'})  # Only with controller 'platform'.
+PLATFORM_UP = frozenset({'stand', 'walk', 'kick'})   # States in which it stands by itself.
+PLATFORM_READY_S = 1.0
 DONE_STAGES = frozenset({'completed'})
 FAILED_STAGES = frozenset({'failed', 'cancelled', 'rejected'})
 ACTIVE_STAGES = frozenset({'idle', 'decelerating', 'settling', 'waiting_backend', 'waiting_rebind', 'resuming'})
@@ -30,7 +40,7 @@ ACTIVE_STAGES = frozenset({'idle', 'decelerating', 'settling', 'waiting_backend'
 
 @dataclass
 class MachineParams:
-    controller: str = 'policy'          # Command source: 'walk' or 'policy'.
+    controller: str = 'policy'          # Command source: 'walk', 'policy' or 'platform'.
     home_on_enable: bool = True         # ENABLING -> HOMING; False goes straight to GANTRY.
     getup: str = 'none'                # 'walking_controller', 'policy' or 'none'.
     getup_model: str = ''               # getup == 'policy': model name for /policy/switch_model.
@@ -61,13 +71,16 @@ class MachineParams:
 
 class ModeMachine:
     def __init__(self, params: MachineParams, request_prefix: str = 'mode_manager') -> None:
-        if params.controller not in ('walk', 'policy'):
-            raise ValueError("controller must be 'walk' or 'policy'")
+        if params.controller not in ('walk', 'policy', 'platform'):
+            raise ValueError("controller must be 'walk', 'policy' or 'platform'")
+        if params.controller == 'platform' and params.getup != 'none':
+            raise ValueError("controller 'platform' supports getup 'none' only")
         if params.getup not in ('walking_controller', 'policy', 'none'):
             raise ValueError("getup must be 'walking_controller', 'policy' or 'none'")
         if params.getup == 'policy' and not params.getup_model:
             raise ValueError("getup 'policy' needs getup_model")
         self.p = params
+        self._platform = params.controller == 'platform'
         self.mode = Mode.BOOT
         self.previous: Optional[Mode] = None
         self.reason = 'starting'
@@ -91,7 +104,7 @@ class ModeMachine:
     # ------------------------------------------------------------------ public
     def request(self, name: str) -> bool:
         """Queue an operator / task request; returns False for an unknown name."""
-        if name not in REQUESTS:
+        if name not in REQUESTS and not (self._platform and name in PLATFORM_REQUESTS):
             return False
         self._requests.append(name)
         return True
@@ -120,7 +133,10 @@ class ModeMachine:
         # 1. Safety estop, from any mode.
         if obs.estop and self.mode != Mode.ESTOP:
             self._go(Mode.ESTOP, obs, 'safety estop', actions)
-            actions.append(SelectSource('none'))
+            if not self._platform:  # The platform adapter follows /safety/estop itself.
+                actions.append(SelectSource('none'))
+            return actions
+        if self._platform and self._platform_stop(obs, requests, actions):
             return actions
         # 2. Own faults while a controller owns the motors.
         if self.mode in ACTIVE_MODES:
@@ -135,6 +151,24 @@ class ModeMachine:
         handler = getattr(self, '_on_' + self.mode.value)
         handler(obs, requests, actions)
         return actions
+
+    # ------------------------------------------------------------------ controller 'platform'
+    def _platform_stop(self, obs: Observation, requests: List[str], actions: List[Action]) -> bool:
+        """Faults and operator stops, which end in DISABLED or FAULT without a DAMPING phase."""
+        for name in ('disable', 'damping'):
+            if name in requests:  # Honoured in every mode: it is how an operator lets go.
+                actions.append(RequestPlatformMode(name))
+        if self.mode == Mode.ESTOP:
+            return False
+        stop = next((name for name in ('disable', 'damping', 'stop') if name in requests), None)
+        moving = self.mode in ACTIVE_MODES or self.mode == Mode.ENABLING
+        fault = self._active_fault(obs) if moving else ''
+        if fault:
+            self.fault_reason = fault
+            self._go(Mode.FAULT, obs, fault, actions)
+        elif stop is not None and moving:
+            self._go(Mode.DISABLED, obs, f'{stop} requested', actions)
+        return bool(fault) or stop is not None
 
     # ------------------------------------------------------------------ helpers
     def _go(self, mode: Mode, obs: Observation, why: str, actions: List[Action]) -> None:
@@ -171,6 +205,10 @@ class ModeMachine:
             return 'stale inputs: ' + ', '.join(obs.stale_inputs or ('unknown',))
         if obs.supervisor_ok is False:
             return 'supervisor unhealthy: ' + obs.supervisor_reason
+        if self._platform and self.mode != Mode.ENABLING and not self._falling(obs) \
+                and (obs.platform is None or obs.platform.state not in PLATFORM_UP):
+            state = 'unknown' if obs.platform is None else obs.platform.state
+            return f'platform is in {state}' + (f': {obs.platform.fault}' if state == 'fault' else '')
         c = obs.controller
         # A controller fault during a fall belongs to the fall handling, not to FAULT.
         if c is not None and c.fault and self.mode not in (Mode.FALLING, Mode.FALLEN, Mode.GETUP) \
@@ -179,6 +217,9 @@ class ModeMachine:
         return ''
 
     def _falling(self, obs: Observation) -> bool:
+        if self._platform:
+            p = obs.platform
+            return p is not None and (p.fallen or p.state in ('falling', 'fallen', 'getup'))
         if obs.tilt_rad is not None and obs.tilt_rad > self.p.fall_tilt_rad:
             return True
         if self.p.use_fall_warning and obs.fall_warning:
@@ -188,9 +229,14 @@ class ModeMachine:
         return c is not None and c.recovery in ('rise', 'straight')
 
     def _upright(self, obs: Observation) -> bool:
+        if self._platform:
+            return obs.platform is not None and obs.platform.state in PLATFORM_UP \
+                and not obs.platform.fallen
         return obs.tilt_rad is not None and obs.tilt_rad < self.p.upright_tilt_rad
 
     def _at_rest(self, obs: Observation) -> bool:
+        if self._platform:
+            return obs.platform is not None and obs.platform.state == 'fallen'
         return obs.angular_speed is not None and obs.angular_speed < self.p.rest_angular_speed
 
     def _update_nav(self, obs: Observation) -> None:
@@ -214,6 +260,12 @@ class ModeMachine:
 
     # ------------------------------------------------------------------ entry actions
     def _on_enter(self, mode: Mode, obs: Observation, actions: List[Action]) -> None:
+        if self._platform:
+            if mode == Mode.ENABLING:
+                actions.append(RequestPlatformMode('walk'))
+            elif mode == Mode.FALLEN:
+                actions.append(ResetLocalization())
+            return
         if mode == Mode.DISABLED:
             if self.p.external_enable and self.previous == Mode.BOOT:
                 # Another node or operator owns the first enable: do not disable or
@@ -259,23 +311,29 @@ class ModeMachine:
 
     def _on_fault(self, obs, requests, actions) -> None:
         if 'reset' in requests:
-            actions.append(ResetController(self.p.controller))
+            if not self._platform:
+                actions.append(ResetController(self.p.controller))
             self.fault_reason = ''
             self._go(Mode.DISABLED, obs, 'operator reset', actions)
 
     def _on_boot(self, obs, requests, actions) -> None:
-        if obs.inputs_fresh and obs.estop is not None and obs.controller is not None:
+        source = obs.platform if self._platform else obs.controller
+        if obs.inputs_fresh and obs.estop is not None and source is not None:
             self._go(Mode.DISABLED, obs, 'inputs ready', actions)
         elif self._elapsed(obs) > self.p.boot_timeout_s:
             self.fault_reason = 'boot timeout: ' + ', '.join(obs.stale_inputs or ('missing inputs',))
             self._go(Mode.FAULT, obs, self.fault_reason, actions)
 
     def _on_disabled(self, obs, requests, actions) -> None:
-        if (self.p.external_enable and 'release' in requests and obs.estop is False
+        if (self.p.external_enable and not self._platform and 'release' in requests and obs.estop is False
                 and obs.inputs_fresh and self.previous == Mode.BOOT):
             # Only from the first DISABLED: after a fault or estop the motors are off again.
             self._release_pending = True
             self._go(Mode.GANTRY, obs, 'enabled externally', actions)
+            return
+        if self._platform and 'prepare' in requests and obs.estop is False and not self._falling(obs):
+            actions.append(RequestPlatformMode('prepare'))
+            self.reason = 'prepare requested'
             return
         if 'enable' in requests:
             self._queued_enable = True
@@ -297,9 +355,22 @@ class ModeMachine:
             if not obs.inputs_fresh or obs.estop is not False or obs.supervisor_warn or obs.supervisor_ok is not True:
                 self.reason = 'enable refused: inputs stale, estop or supervisor unhealthy/unseen'
                 return
+            if self._platform and self._falling(obs):
+                self.reason = 'enable refused: the robot is down'
+                return
+            if self._platform and obs.platform.state in ('unknown', 'damping'):
+                self.reason = f"enable refused: platform is in {obs.platform.state}, request 'prepare' first"
+                return
             self._go(Mode.ENABLING, obs, 'enable requested', actions)
 
     def _on_enabling(self, obs, requests, actions) -> None:
+        if self._platform:
+            # The adapter reports a mode as soon as it asks for it: give the robot time to change.
+            if self._held_for('ready', self._upright(obs) and obs.platform.ready, obs) >= PLATFORM_READY_S:
+                self._go(Mode.STAND, obs, 'platform ready', actions)
+            elif self._elapsed(obs) > self.p.command_timeout_s:
+                self._go(Mode.DISABLED, obs, f'platform not ready ({obs.platform.state})', actions)
+            return
         stage = self._command_stage(obs)
         if stage in DONE_STAGES:
             self._go(Mode.HOMING if self.p.home_on_enable else Mode.GANTRY, obs, 'enabled', actions)
@@ -330,6 +401,8 @@ class ModeMachine:
             self._go(Mode.FALLING, obs, 'fall detected', actions)
         elif 'kick_left' in requests or 'kick_right' in requests:
             self._start_kick(obs, requests, actions)
+        elif self._platform and obs.platform.state == 'kick':
+            self._go(Mode.KICK, obs, 'the platform is kicking', actions)
         elif 'squat' in requests:
             self._go(Mode.SQUAT, obs, 'squat requested', actions)
         elif obs.cmd_vel_active:
@@ -343,23 +416,29 @@ class ModeMachine:
             self._go(Mode.FALLING, obs, 'fall detected', actions)
         elif 'kick_left' in requests or 'kick_right' in requests:
             self._start_kick(obs, requests, actions)
+        elif self._platform and obs.platform.state == 'kick':
+            self._go(Mode.KICK, obs, 'the platform is kicking', actions)
         elif idle:
             self._go(Mode.STAND, obs, 'no velocity command', actions)
 
     def _start_kick(self, obs, requests, actions) -> None:
-        if self.p.controller != 'walk':
-            self.reason = 'kick refused: only the walking controller kicks'
+        if self.p.controller == 'policy':
+            self.reason = 'kick refused: the policy controller cannot kick'
             return
         foot = 'left_foot' if 'kick_left' in requests else 'right_foot'
         actions.append(Kick(foot))
         self._go(Mode.KICK, obs, f'kick {foot}', actions)
 
+    def _kick_idle(self, obs) -> bool:
+        if self._platform:
+            return obs.platform is not None and obs.platform.state != 'kick'
+        return obs.controller is not None and obs.controller.kick is None
+
     def _on_kick(self, obs, requests, actions) -> None:
-        c = obs.controller
         if self._falling(obs):
             self._go(Mode.FALLING, obs, 'fall during kick', actions)
         # The status reports the kick after a 0.5 s period at the latest; wait for it to clear.
-        elif self._held_for('kick_idle', c is not None and c.kick is None, obs) >= 1.0:
+        elif self._held_for('kick_idle', self._kick_idle(obs), obs) >= 1.0:
             self._go(Mode.WALK if obs.cmd_vel_active else Mode.STAND, obs, 'kick done', actions)
         elif self._elapsed(obs) > self.p.kick_timeout_s:
             self._go(Mode.STAND, obs, 'kick timed out', actions)
@@ -382,7 +461,9 @@ class ModeMachine:
             self._go(Mode.STAND, obs, 'caught itself', actions)
 
     def _on_fallen(self, obs, requests, actions) -> None:
-        if self.p.getup == 'none':
+        if self._platform:
+            self._go(Mode.DISABLED, obs, 'fallen, no get-up configured', actions)
+        elif self.p.getup == 'none':
             self._start_damping(obs, 'fallen, no get-up configured', Mode.DISABLED, actions)
         elif self.getup_attempts >= self.p.max_getup_attempts:
             self._start_damping(obs, f'fallen after {self.getup_attempts} get-up attempts',

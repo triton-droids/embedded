@@ -152,6 +152,8 @@
       "args": {
         "platform": "booster_k1",
         "booster_dry_run": true,
+        "mode_manager": true,
+        "mode_manager_dry_run": true,
         "booster_topic_prefix": "/",
         "localhost_only": 0,
         "enable_head_tracking": false,
@@ -194,6 +196,7 @@
       "extends": "booster_k1_dry_run",
       "args": {
         "platform": "booster_t1",
+        "mode_manager": false,
         "booster_topic_prefix": "",
         "vision_model_path": "",
         "vision_confidence": 0.3,
@@ -261,8 +264,17 @@
       "extends": "booster_k1_first_boot",
       "args": {
         "booster_head_only": true,
+        "mode_manager": false,
         "head_max_speed_rad_s": 0.6,
         "head_pitch_max_speed_rad_s": 0.3
+      }
+    },
+    "booster_k1_rl_soccer": {
+      "description": "The K1 plays with booster_deploy's own walk and kick (deploy.py --task k1_bhuman_soccer_bt): the behavior tree chases and decides when to kick; the adapter never commands the robot's body.",
+      "extends": "booster_k1_head_only",
+      "args": {
+        "kick": true,
+        "kick_walk_in": true
       }
     },
     "booster_k1_real": {
@@ -281,6 +293,7 @@
       "extends": "booster_k1_real",
       "args": {
         "platform": "booster_t1",
+        "mode_manager": false,
         "booster_topic_prefix": "",
         "enable_vio": true,
         "vision_model_path": "",

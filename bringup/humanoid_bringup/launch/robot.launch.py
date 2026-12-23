@@ -99,6 +99,8 @@ def _booster_stack(context, platform):
             'odom_tf_max_rate_hz': float(arg('booster_odom_tf_max_rate_hz').perform(context)),
             'head_only': flag(context, 'booster_head_only'),
             'gaze_point_tf': False,  # this stack only sends gaze angles
+            # One publisher of /mode_manager/state: the mode manager when it runs.
+            'publish_mode_state': not flag(context, 'mode_manager'),
         }],
     )]
     if platform == 'booster_k1':
@@ -126,15 +128,18 @@ def _booster_stack(context, platform):
             'supervisor_prefix': control_prefix(context) or '',
         }))
     if flag(context, 'mode_manager'):
+        if not enable_safety:
+            raise ValueError('mode_manager:=true needs enable_safety:=true: without /safety/estop '
+                             'and /safety/status it never leaves boot')
         stack.append(Node(
             package='humanoid_mode_manager', executable='mode_manager', name='mode_manager',
             output='screen', ros_arguments=['--log-level', arg('log_level')],
             parameters=[PathJoinSubstitution([
                 FindPackageShare('humanoid_mode_manager'), 'config', 'mode_manager.yaml']), {
                     'dry_run': flag(context, 'mode_manager_dry_run'),
-                    'controller': 'policy',
+                    'controller': 'platform',
+                    'rate_hz': 20.0,  # The rate of action_mux_node, which carries its requests.
                     'gate_cmd_vel': flag(context, 'mode_manager_gate_cmd_vel'),
-                    'use_fall_warning': flag(context, 'fall_predictor'),
                     'getup': 'none',
                 }]))
     return stack
@@ -430,7 +435,8 @@ def generate_launch_description():
         ('booster_sdk_backend', 'auto', 'Booster SDK backend when dry_run:=false (auto, python_sdk, ros2_rpc, stub)'),
         ('booster_network_interface', '', 'Booster FastDDS network interface (e.g. eth0)'),
         ('booster_use_soccer_mode', 'false', 'Use Booster RobotMode::kSoccer instead of kWalking'),
-        ('booster_estop_mode', 'kDamping', 'Booster RobotMode requested on /safety/estop=True (kDamping or kPrepare)'),
+        ('booster_estop_mode', 'kDamping', 'Booster RobotMode requested on /safety/estop=True: kDamping (limp) or '
+         'kPrepare (stays up; action_mux_node still damps a robot that falls)'),
         ('booster_require_estop_mode', 'auto', 'Booster adapter fail-closed before first /safety/estop (auto, true, false)'),
         ('booster_caps_file', '', 'Optional path override for Booster platform_caps_*.yaml (e.g. platform_caps_k1_slow.yaml)'),
         ('booster_restamp_imu', 'false', 'Re-stamp relayed Booster IMU to local ROS clock if host clocks differ'),

@@ -12,7 +12,9 @@ import pytest
 rclpy = pytest.importorskip('rclpy')
 platform_msgs = pytest.importorskip('platform_interfaces.msg')
 
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import PointStamped, TwistStamped
+from rclpy.clock import ClockType
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo
@@ -173,6 +175,7 @@ def test_action_mux_aggregates_tightens_and_fails_closed():
     rclpy.init()
     try:
         mux = ActionMuxNode()
+        mux._ros_now_ns = mux._now_ns  # one time base for the deadlines checked below
         t0 = mux._now_ns()
 
         # 0. Before any /safety/estop message arrives, mux MUST fail closed with zero vel
@@ -271,6 +274,67 @@ def test_action_mux_aggregates_tightens_and_fails_closed():
         assert a_estop.kick_type == HighLevelAction.KICK_NONE
         assert a_estop.mode_request == HighLevelAction.MODE_DAMPING
 
+        mux.destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def test_action_mux_ages_ignore_system_clock_jumps():
+    rclpy.init()
+    try:
+        mux = ActionMuxNode()
+        assert mux._timer.clock.clock_type == ClockType.STEADY_TIME
+        mux._on_estop(Bool(data=False))
+        ros_now, steady_now = mux._ros_now_ns, mux._now_ns
+        tw = TwistStamped()
+        tw.twist.linear.x = 0.2
+        for jump_s in (-3.0, 3.0):
+            mux._on_cmd_vel(tw)
+            mux._ros_now_ns = lambda: ros_now() + int(jump_s * 1e9)
+            assert mux.build_action().vx == pytest.approx(0.2), 'fresh stays fresh'
+            mux._now_ns = lambda: steady_now() + 400_000_000
+            action = mux.build_action()
+            assert action.vx == 0.0, 'stale turns stale'
+            assert abs(time_to_ns(action.header.stamp) - mux._ros_now_ns()) < 100_000_000
+            mux._ros_now_ns, mux._now_ns = ros_now, steady_now
+        mux.destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+def _fall_status(active: bool, healthy: bool) -> DiagnosticArray:
+    values = [KeyValue(key='active', value=str(active)), KeyValue(key='healthy', value=str(healthy))]
+    return DiagnosticArray(status=[DiagnosticStatus(name='humanoid_safety/fall_detection', values=values)])
+
+
+def test_action_mux_keeps_the_robot_up_in_an_estop_until_it_falls():
+    rclpy.init(args=['--ros-args', '-p', 'estop_damping:=on_fall'])
+    try:
+        mux = ActionMuxNode()
+
+        def mode():
+            action = mux.build_action()
+            assert action.velocity_valid and (action.vx, action.vy, action.wz) == (0.0, 0.0, 0.0)
+            return action.mode_request
+
+        fallen = platform_msgs.PlatformStatus(fallen=True)
+        for fall in (lambda: mux._on_safety_status(_fall_status(True, True)),
+                     lambda: mux._on_platform_status(fallen),
+                     lambda: mux._on_mode_req(String(data='damping')),
+                     lambda: mux._on_mode_req(String(data='disable'))):
+            mux._on_estop(Bool(data=True))
+            mux._on_safety_status(_fall_status(True, False))  # Invalid orientation: no fall seen.
+            mux._on_mode_req(String(data='walk'))
+            assert mode() == mode() == HighLevelAction.MODE_NONE
+            fall()
+            assert mode() == HighLevelAction.MODE_DAMPING
+            mux._on_safety_status(_fall_status(False, True))
+            mux._on_platform_status(platform_msgs.PlatformStatus())
+            assert mode() == HighLevelAction.MODE_DAMPING, 'limp until the estop is released'
+            mux._on_estop(Bool(data=False))
+            assert mode() == HighLevelAction.MODE_NONE
         mux.destroy_node()
     finally:
         if rclpy.ok():

@@ -347,13 +347,26 @@ def _build_platform_interface_actions(context):
                 'gaze_topic': '/platform/gaze_target',
                 'head_yaw_fallback_topic': fallback_topic,
                 'walk_kick_topic': '/walk/kick',
-                'mode_request_topic': '/mode_manager/request',
+                # A live mode manager decides which requests reach the platform; in dry run the
+                # operator's requests still go straight to the mux.
+                'mode_request_topic': ('/platform/mode_request' if _mode_manager_live(context)
+                                       else '/mode_manager/request'),
                 'estop_topic': '/safety/estop',
                 'require_estop_signal': LaunchConfiguration('enable_safety').perform(context).strip().lower() == 'true',
+                # booster_estop_mode kPrepare holds the robot up; damping it here would drop it.
+                'estop_damping': ('on_fall' if LaunchConfiguration('booster_estop_mode').perform(context)
+                                  .strip() == 'kPrepare' else 'always'),
                 'output_topic': '/platform/high_level_action',
             }],
         ))
     return actions
+
+
+def _mode_manager_live(context):
+    """Whether humanoid_mode_manager executes its actions on a platform behind action_mux_node."""
+    value = lambda name: LaunchConfiguration(name).perform(context).strip().lower()  # noqa: E731
+    return (value('platform') != 'triton' and value('mode_manager') == 'true'
+            and value('mode_manager_dry_run') == 'false')
 
 
 def generate_launch_description():
@@ -447,7 +460,7 @@ def generate_launch_description():
         ('vio_vo_topic', '/visual_slam/tracking/odometry'),
         ('enable_leg_odometry', 'true'), ('enable_pitch_tracking', 'true'),
         ('shoot', 'false'), ('shoot_goal_frame', 'world'),
-        ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'),
+        ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'), ('kick_walk_in', 'false'),
         ('vision_target_timeout_s', '1.0'), ('vision_detector', 'football_yolo'),
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
         ('vision_model_path', ''), ('vision_confidence', '0.30'), ('align_depth', 'false'),
@@ -544,9 +557,17 @@ def generate_launch_description():
                  'head_yaw_topic': '/task_bt/head_yaw_rad',
                  'walk_kick_topic': '/walk/kick',
                  'publish_walk_kick': ParameterValue(arg('kick'), value_type=bool),
-                 'publish_mode_requests': False,
+                 # Kicks go through a live mode manager on platforms that kick by themselves.
+                 'publish_mode_requests': ParameterValue(PythonExpression([
+                     "'", arg('platform'), "' != 'triton' and '", arg('kick'), "'.lower() == 'true' and '",
+                     arg('mode_manager'), "'.lower() == 'true' and '",
+                     arg('mode_manager_dry_run'), "'.lower() == 'false'"]), value_type=bool),
                  'require_mode_manager': ParameterValue(arg('mode_manager'), value_type=bool),
                  'kick_enabled': ParameterValue(arg('kick'), value_type=bool),
+                 # booster_deploy's kick walks to the ball by itself, for up to 5 s in all.
+                 'kick_walk_in': ParameterValue(arg('kick_walk_in'), value_type=bool),
+                 'kick_cooldown_s': ParameterValue(PythonExpression([
+                     "4.0 if '", arg('kick_walk_in'), "'.lower() == 'true' else 1.0"]), value_type=float),
                  'has_goal': ParameterValue(arg('shoot'), value_type=bool),
                  'goal_frame': ParameterValue(arg('shoot_goal_frame'), value_type=str),
                  'goal_x_m': ParameterValue(arg('shoot_goal_x_m'), value_type=float),

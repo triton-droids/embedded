@@ -13,7 +13,7 @@ Validated as a dry run in simulation only (see [docs/testing.md](docs/testing.md
 | [`humanoid_mode_manager/ros/node.py`](humanoid_mode_manager/ros/node.py) | ROS 2 node: fills an `Observation` from the topics, executes the actions, publishes `/mode_manager/state` |
 | [`config/mode_manager.yaml`](config/mode_manager.yaml) | Every parameter with its default |
 | [`launch/mode_manager.launch.py`](launch/mode_manager.launch.py) | The node alone; in the sim use `sim.launch.py mode_manager:=true` |
-| [`test/test_machine.py`](test/test_machine.py) | Unit tests of the machine |
+| [`test/test_machine.py`](test/test_machine.py), [`test/test_platform_machine.py`](test/test_platform_machine.py) | Unit tests of the machine; the second for `controller: platform` |
 | [`tools/`](tools) | `run_scenario.sh` (full-body scenario video), `record_scenario.py`, `render_scenario.py` |
 | [`docs/state_machine.png`](docs/state_machine.png) | Diagram of every mode and get-up phase, edges labelled with their trigger conditions (source: `state_machine.dot`) |
 | [`docs/states.md`](docs/states.md) | Entry condition of every mode, with the parameter behind each threshold |
@@ -88,6 +88,29 @@ ros2 service call /mode_manager/enable std_srvs/srv/Trigger
 ```
 
 `mode_manager_dry_run:=false` lets it enable the motors itself, so `auto_start` must stay false.
+
+## Booster K1 / T1: `controller: platform`
+
+`robot.launch.py platform:=booster_k1 mode_manager:=true` selects it. The robot balances and falls by itself,
+so there is no enable/home/gantry sequence. The node reads `/platform/status`, `/safety/estop`,
+`/safety/status` and the task velocity, not the IMU. It needs `enable_safety:=true`.
+
+- `disabled` means standing by: the behaviour tree may not move the robot. Starting up sends nothing.
+- `enable` (safety released, robot on its feet) asks for walking mode and leads to `stand` after a second.
+- `stop` goes back to `disabled` and leaves the robot standing. **`disable` and `damping` make it go limp.**
+- An estop, a fall or a fault also ends the motion; `reset` clears `estop` and `fault`, then `enable` again.
+  After an estop with damping the robot is limp: `prepare` first (someone holding it), then `enable`.
+  With `booster_estop_mode:=kPrepare` it stays up through an estop unless it falls; `damping` still lets go.
+- A get-up is not requested (`getup: none` only).
+
+```bash
+ros2 topic pub --once /mode_manager/request std_msgs/msg/String "{data: enable}"
+```
+
+In dry run (the K1 profiles) the mode still gates the behaviour tree, but the node sends nothing: kicks go
+from the tree to `action_mux_node`, which also takes `prepare`, `walk`, `damping` and `disable` straight from
+`/mode_manager/request`. After an estop send `prepare`, then `walk`, then `enable`. With
+`mode_manager_dry_run:=false` kicks and mode requests pass through this node (`/platform/mode_request`).
 
 ## Runtime action interfaces
 

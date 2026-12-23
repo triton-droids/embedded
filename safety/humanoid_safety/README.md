@@ -395,6 +395,15 @@ samples under load. Use `ros2 topic echo /safety/status --qos-reliability best_e
 when observing that mode. This parameter never changes the reliable,
 transient-local `/safety/estop` channel or any safety threshold.
 
+### C++ supervisor
+
+[`humanoid_safety_cpp`](../humanoid_safety_cpp) has the same `safety_node` in C++: same node name, parameters,
+topics, QoS, reason texts and latch, for hosts where the 500 Hz IMU costs the Python node too much CPU.
+`safety.launch.py safety_backend:=auto` (default) starts it when it is installed, `python` or `cpp` force one.
+It differs in two ways: `imu_queue_depth` (default 20) keeps samples through a short stall, and on SIGINT or
+SIGTERM it still delivers the latched estop before it exits. Change a check in both: `test_parity.py` replays
+random inputs through the two and compares every result.
+
 ### Diagnostic process isolation
 
 Rendering and publishing the `DiagnosticArray` costs a Python publish call, and

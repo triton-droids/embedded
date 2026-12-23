@@ -21,6 +21,15 @@ class ControllerStatus:
 
 
 @dataclass(frozen=True)
+class PlatformObservation:
+    """/platform/status: what a robot with its own locomotion (Booster K1/T1) reports."""
+    state: str = 'unknown'           # Lower-case PlatformStatus.STATE_* name.
+    fallen: bool = False
+    ready: bool = False              # ready_for_commands
+    fault: str = ''                  # fault_reason, only meaningful in state 'fault'.
+
+
+@dataclass(frozen=True)
 class Observation:
     now: float                                  # Seconds, the node's clock.
     estop: Optional[bool] = None                # /safety/estop
@@ -36,6 +45,7 @@ class Observation:
     cmd_vel_active: bool = False                # A fresh, non-zero task-layer velocity command.
     command_stages: Mapping[str, str] = field(default_factory=dict)  # control_core request_id -> stage.
     localization: Optional[Mapping] = None      # Parsed /localization/status.
+    platform: Optional[PlatformObservation] = None   # controller 'platform' only.
 
 
 def _load(text: str) -> Optional[dict]:

@@ -314,6 +314,19 @@ BT::NodeStatus CanAttemptKick::tick()
     ctx_->blockKick(cfg.kick_enabled ? "ball_not_tracked" : "kick_disabled");
     return BT::NodeStatus::FAILURE;
   }
+  if (cfg.kick_walk_in) {
+    const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
+    ctx_->last_ball_bearing_rad = bearing;
+    ctx_->kick_ball.reset();
+    const char* why = obs.ball_pos_std > cfg.walk_in_pos_std ? "ball_uncertain"
+        : dist > cfg.walk_in_distance_m ? "outside_kick_zone"
+        : std::abs(bearing) > cfg.walk_in_bearing_rad ? "ball_not_ahead" : nullptr;
+    if (why != nullptr) {
+      ctx_->blockKick(why);
+      return BT::NodeStatus::FAILURE;
+    }
+    return BT::NodeStatus::SUCCESS;
+  }
   const bool engaged = ctx_->hysteresis["kick_zone"];
   const double max_speed = engaged ? cfg.kick_keep_ball_speed : cfg.kick_max_ball_speed;
   const double max_std = engaged ? cfg.kick_keep_pos_std : cfg.kick_max_pos_std;
@@ -382,6 +395,10 @@ BT::PortsList InKickWindow::providedPorts()
 
 BT::NodeStatus InKickWindow::tick()
 {
+  if (ctx_->cfg.kick_walk_in) {
+    setOutput("foot", chooseFoot(*ctx_));
+    return BT::NodeStatus::SUCCESS;
+  }
   const auto err = computeFootErrors(*ctx_);
   const auto& cfg = ctx_->cfg;
   const double scale = ctx_->hysteresis["kick_window"] ? cfg.settle_exit_scale : 1.0;
@@ -429,6 +446,9 @@ BT::PortsList StandingSettled::providedPorts()
 
 BT::NodeStatus StandingSettled::tick()
 {
+  if (ctx_->cfg.kick_walk_in) {
+    return BT::NodeStatus::SUCCESS;
+  }
   const auto& obs = ctx_->obs;
   if (!obs.standing) {
     ctx_->standing_since.reset();

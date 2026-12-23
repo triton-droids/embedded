@@ -27,6 +27,10 @@ Outputs
   walk_reset_service                      std_srvs/Trigger
   localization_reset_service              std_srvs/Trigger
 
+With controller 'platform' (Booster K1/T1) the inputs are /platform/status, /safety/estop,
+/safety/status and cmd_vel only, the extra requests are 'stop', 'damping' and 'prepare', and the outputs are
+/platform/mode_request (std_msgs/String, for action_mux_node) and /walk/kick.
+
 With dry_run (the default) the node computes and publishes the mode but executes no action
 that reaches the motors or other nodes' state: every action is logged and listed in the
 state JSON. With dry_run false, actions are dispatched through the ROS interfaces above.
@@ -37,9 +41,11 @@ from collections import deque
 import json
 import os
 import math
+import time
 import uuid
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import TwistStamped
@@ -66,10 +72,15 @@ try:  # Safe source-tree fallback until generated interfaces have been built.
 except ImportError:  # pragma: no cover - depends on the built interfaces
     DampControl = SelectControlSource = None
 
-from ..core.actions import (Damp, Kick, ResetController, ResetLocalization, ResetSafety, SelectSource,
+try:  # PlatformStatus: controller 'platform' only.
+    from platform_interfaces.msg import PlatformStatus
+except ImportError:  # pragma: no cover - depends on the built interfaces
+    PlatformStatus = None
+
+from ..core.actions import (Damp, Kick, RequestPlatformMode, ResetController, ResetLocalization, ResetSafety, SelectSource,
                       SubmitCommand, SwitchModel)
 from ..core.machine import MachineParams, ModeMachine
-from ..core.observation import (Observation, parse_controller_status,
+from ..core.observation import (Observation, PlatformObservation, parse_controller_status,
                           parse_localization_status, tilt_from_quaternion)
 
 OPERATIONS = ({'enable': AbstractCommand.ENABLE, 'disable': AbstractCommand.DISABLE,
@@ -81,6 +92,9 @@ STAGES = ({AbstractCommandStatus.IDLE: 'idle', AbstractCommandStatus.DECELERATIN
            AbstractCommandStatus.COMPLETED: 'completed', AbstractCommandStatus.FAILED: 'failed',
            AbstractCommandStatus.CANCELLED: 'cancelled', AbstractCommandStatus.REJECTED: 'rejected'}
           if AbstractCommandStatus is not None else {})
+PLATFORM_STATES = ({getattr(PlatformStatus, 'STATE_' + name.upper()): name for name in (
+    'unknown', 'damping', 'prepare', 'stand', 'walk', 'kick', 'falling', 'fallen', 'getup', 'fault',
+    'estop')} if PlatformStatus is not None else {})
 SUPERVISOR = 'humanoid_safety/supervisor'
 ENABLE_PRECONDITION_REFUSAL = 'Enable requires fresh complete feedback, healthy released safety and no active operation'
 ENABLE_RETRY_PERIOD_S = 0.2
@@ -89,9 +103,12 @@ LATCHED = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE,
 BEST_EFFORT = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 
-def _level(status: DiagnosticStatus) -> int:
-    level = status.level
+def _level(level) -> int:
+    """A diagnostic level as an int: rclpy gives both the field and the constants as bytes."""
     return level[0] if isinstance(level, (bytes, bytearray)) else int(level)
+
+
+ERROR, WARN = _level(DiagnosticStatus.ERROR), _level(DiagnosticStatus.WARN)
 
 
 class ModeManagerNode(Node):
@@ -116,6 +133,9 @@ class ModeManagerNode(Node):
             'gate_cmd_vel': False,
             'walk_reset_service': '/walk/reset',
             'localization_reset_service': '/localization/reset',
+            'platform_status_topic': '/platform/status',         # Controller 'platform' only.
+            'platform_mode_request_topic': '/platform/mode_request',
+            'platform_timeout_s': 1.0,
         }
         for name, value in node_params.items():
             self.declare_parameter(name, value)
@@ -127,12 +147,17 @@ class ModeManagerNode(Node):
                                    request_prefix='mode_manager_' + uuid.uuid4().hex[:8])
         self.dry_run = bool(get('dry_run'))
         self.cfg = {n: get(n) for n in node_params}
-        status_topic = self.cfg['controller_status_topic'] or (
+        self.on_platform = self.machine.p.controller == 'platform'
+        if self.on_platform and PlatformStatus is None:
+            raise RuntimeError("controller 'platform' needs platform_interfaces: build it first")
+        status_topic = self.cfg['platform_status_topic'] if self.on_platform else self.cfg['controller_status_topic'] or (
             '/walk/status' if self.machine.p.controller == 'walk' else '/policy/status')
 
-        # Latest inputs: value plus receipt time on the node clock.
+        # Latest inputs: value plus receipt time on the host's steady clock.
         self.estop = None
         self.supervisor = (None, '', False)
+        self.supervisor_at = self.platform_at = None
+        self.platform = None
         self.joints_at = self.imu_at = self.status_at = self.cmd_vel_at = None
         self.tilt = self.angular_speed = None
         self.controller = None
@@ -145,22 +170,27 @@ class ModeManagerNode(Node):
 
         self.create_subscription(Bool, '/safety/estop', self._on_estop, LATCHED)
         self.create_subscription(DiagnosticArray, '/safety/status', self._on_supervisor, BEST_EFFORT)
-        self.create_subscription(JointState, '/joint_states', self._on_joints, qos_profile_sensor_data)
-        self.create_subscription(Imu, '/imu/data_raw', self._on_imu, qos_profile_sensor_data)
-        self.create_subscription(String, status_topic, self._on_controller, BEST_EFFORT)
+        if self.on_platform:  # Its status covers balance and falls: no 500 Hz IMU here.
+            self.create_subscription(PlatformStatus, status_topic, self._on_platform, BEST_EFFORT)
+        else:
+            self.create_subscription(JointState, '/joint_states', self._on_joints, qos_profile_sensor_data)
+            self.create_subscription(Imu, '/imu/data_raw', self._on_imu, qos_profile_sensor_data)
+            self.create_subscription(String, status_topic, self._on_controller, BEST_EFFORT)
         self.create_subscription(Bool, '/safety/fall_warning', self._on_fall_warning, LATCHED)
         self.create_subscription(TwistStamped, self.cfg['cmd_vel_in_topic'], self._on_cmd_vel, BEST_EFFORT)
-        if AbstractCommandStatus is not None:
+        if AbstractCommandStatus is not None and not self.on_platform:
             self.create_subscription(AbstractCommandStatus, '/control_core/abstract_command_status',
                                      self._on_command_status, LATCHED)
         self.create_subscription(String, '/localization/status', self._on_localization, 10)
         self.create_subscription(String, '/mode_manager/request', self._on_request, 10)
-        for name in ('enable', 'disable', 'reset', 'release'):
+        for name in ('enable', 'disable', 'reset', 'stop' if self.on_platform else 'release'):
             self.create_service(Trigger, f'/mode_manager/{name}',
                                 lambda req, res, name=name: self._on_trigger(name, res))
 
         self.state_pub = self.create_publisher(String, '/mode_manager/state', LATCHED)
         self.kick_pub = self.create_publisher(String, '/walk/kick', 10)
+        self.platform_mode_pub = (self.create_publisher(String, self.cfg['platform_mode_request_topic'], 2)
+                                  if self.on_platform else None)
         self.cmd_vel_pub = (self.create_publisher(TwistStamped, self.cfg['cmd_vel_out_topic'], 2)
                             if self.cfg['gate_cmd_vel'] else None)
         self.command_client = (self.create_client(SubmitAbstractCommand, '/control_core/submit_abstract_command')
@@ -175,15 +205,18 @@ class ModeManagerNode(Node):
         self.switch_client = (self.create_client(SwitchPolicyModel, '/policy/switch_model')
                               if SwitchPolicyModel is not None else None)
 
-        self.create_timer(1.0 / float(self.cfg['rate_hz']), self._tick)
-        self.create_timer(0.2, self._publish_state)
+        # Steady timers: ROS-time ones stand still when the system clock is set back.
+        self._steady = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(1.0 / float(self.cfg['rate_hz']), self._tick, clock=self._steady)
+        self.create_timer(0.2, self._publish_state, clock=self._steady)
         self.get_logger().warn(
             f'Mode manager ({"DRY RUN: no actions executed" if self.dry_run else "LIVE"}), '
             f'controller {self.machine.p.controller}, status {status_topic}')
 
     # ------------------------------------------------------------------ inputs
     def _now(self) -> float:
-        return self.get_clock().now().nanoseconds * 1e-9
+        # Host time: when NTP sets the wall clock, inputs must neither look stale nor stay fresh.
+        return time.monotonic()
 
     def _on_estop(self, msg):
         self.estop = bool(msg.data)
@@ -192,9 +225,16 @@ class ModeManagerNode(Node):
         for status in msg.status:
             if status.name == SUPERVISOR:
                 # ERROR: latched (the estop follows); WARN: a check initializing or unhealthy.
-                level = _level(status)
-                self.supervisor = (level != DiagnosticStatus.ERROR, status.message,
-                                   level == DiagnosticStatus.WARN)
+                level = _level(status.level)
+                self.supervisor_at = self._now()
+                self.supervisor = (level != ERROR, status.message,
+                                   level == WARN)
+
+    def _on_platform(self, msg):
+        self.platform = PlatformObservation(
+            state=PLATFORM_STATES.get(msg.state, 'unknown'), fallen=bool(msg.fallen),
+            ready=bool(msg.ready_for_commands), fault=msg.fault_reason)
+        self.platform_at = self._now()
 
     def _on_joints(self, msg):
         self.joints_at = self._now()
@@ -229,6 +269,8 @@ class ModeManagerNode(Node):
 
     def _on_request(self, msg):
         if not self.machine.request(msg.data.strip()):
+            if self.dry_run and self.on_platform:
+                return  # The mux hears this topic too, with tokens of its own ('walk').
             self.get_logger().warn(f'Unknown request {msg.data!r}')
 
     def _on_trigger(self, name, response):
@@ -240,16 +282,11 @@ class ModeManagerNode(Node):
         now = self._now()
         def fresh(at, timeout):
             return at is not None and now - at <= timeout
-        checks = {'joint_states': fresh(self.joints_at, self.cfg['joint_timeout_s']),
-                  'imu': fresh(self.imu_at, self.cfg['imu_timeout_s']),
-                  'controller_status': fresh(self.status_at, self.cfg['status_timeout_s'])}
-        if not self.dry_run and self.machine.mode.value == 'boot':
-            checks['control_core'] = (
-                self.command_client is not None
-                and self.command_client.service_is_ready()
-                and (self.select_source_client is None or self.select_source_client.service_is_ready())
-                and (self.damp_client is None or self.damp_client.service_is_ready())
-            )
+        if self.on_platform:
+            checks = {'platform_status': fresh(self.platform_at, self.cfg['platform_timeout_s']),
+                      'safety_status': fresh(self.supervisor_at, self.cfg['status_timeout_s'])}
+        else:
+            checks = self._triton_checks(fresh)
         stale = tuple(name for name, ok in checks.items() if not ok)
         moving = False
         if self.cmd_vel is not None and fresh(self.cmd_vel_at, self.cfg['cmd_vel_timeout_s']):
@@ -260,7 +297,21 @@ class ModeManagerNode(Node):
             supervisor_reason=self.supervisor[1], supervisor_warn=self.supervisor[2], inputs_fresh=not stale, stale_inputs=stale,
             controller=self.controller, tilt_rad=self.tilt,
             angular_speed=self.angular_speed, fall_warning=self.fall_warning, cmd_vel_active=moving,
-            command_stages=dict(self.command_stages), localization=self.localization)
+            command_stages=dict(self.command_stages), localization=self.localization,
+            platform=self.platform)
+
+    def _triton_checks(self, fresh) -> dict:
+        checks = {'joint_states': fresh(self.joints_at, self.cfg['joint_timeout_s']),
+                  'imu': fresh(self.imu_at, self.cfg['imu_timeout_s']),
+                  'controller_status': fresh(self.status_at, self.cfg['status_timeout_s'])}
+        if not self.dry_run and self.machine.mode.value == 'boot':
+            checks['control_core'] = (
+                self.command_client is not None
+                and self.command_client.service_is_ready()
+                and (self.select_source_client is None or self.select_source_client.service_is_ready())
+                and (self.damp_client is None or self.damp_client.service_is_ready())
+            )
+        return checks
 
     # ------------------------------------------------------------------ tick
     def _tick(self):
@@ -312,6 +363,8 @@ class ModeManagerNode(Node):
             request = DampControl.Request()
             request.duration_s, request.kd = action.duration_s, 0.0
             self._call(self.damp_client, '/control_core/damp', request)
+        elif isinstance(action, RequestPlatformMode):
+            self.platform_mode_pub.publish(String(data=action.mode))
         elif isinstance(action, Kick):
             self.kick_pub.publish(String(data=action.foot))
         elif isinstance(action, ResetSafety):
@@ -344,7 +397,7 @@ class ModeManagerNode(Node):
                     and self.supervisor[0] is True
                     and not self.supervisor[2]):
                 self._submit(action)
-        self._enable_retry_timer = self.create_timer(ENABLE_RETRY_PERIOD_S, retry)
+        self._enable_retry_timer = self.create_timer(ENABLE_RETRY_PERIOD_S, retry, clock=self._steady)
 
     def _retry_transient_enable(self, action: SubmitCommand, result) -> bool:
         message = str(getattr(result, 'message', '') or '')

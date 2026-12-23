@@ -11,6 +11,7 @@
   <exec_depend>humanoid_mode_manager</exec_depend>
   <exec_depend>humanoid_vision</exec_depend>
   <exec_depend>platform_interfaces</exec_depend>
+  <exec_depend>diagnostic_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>tf2_ros</exec_depend>

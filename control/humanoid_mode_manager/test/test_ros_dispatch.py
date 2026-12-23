@@ -48,7 +48,7 @@ def test_task_c_actions_dispatch_to_their_ros_services():
 def test_transient_enable_refusal_retries_instead_of_marking_rejected():
     scheduled = []
 
-    def fake_create_timer(_period, cb):
+    def fake_create_timer(_period, cb, clock=None):
         timer = Mock()
         scheduled.append((timer, cb))
         return timer
@@ -59,6 +59,7 @@ def test_transient_enable_refusal_retries_instead_of_marking_rejected():
         supervisor=(True, '', False),
         command_stages={},
         _enable_retry_timer=None,
+        _steady=None,
         create_timer=fake_create_timer,
         destroy_timer=Mock(),
         get_logger=Mock(return_value=Mock()),
@@ -100,3 +101,19 @@ def test_transient_enable_refusal_retries_instead_of_marking_rejected():
     obj.machine.mode = Mode.FAULT
     cb2()
     obj._submit.assert_not_called()
+
+
+@pytest.mark.parametrize('level, ok, warn', [('OK', True, False), ('WARN', True, True),
+                                             ('ERROR', False, False)])
+def test_supervisor_level_is_read_from_real_messages(level, ok, warn):
+    # Levels are bytes in rclpy: compared with an int, an ERROR passed for healthy.
+    status = ros_node.DiagnosticStatus(name=ros_node.SUPERVISOR, message='m',
+                                       level=getattr(ros_node.DiagnosticStatus, level))
+    obj = SimpleNamespace(_now=lambda: 1.0)
+    ros_node.ModeManagerNode._on_supervisor(obj, ros_node.DiagnosticArray(status=[status]))
+    assert obj.supervisor == (ok, 'm', warn)
+
+
+def test_input_ages_do_not_follow_the_wall_clock(monkeypatch):
+    monkeypatch.setattr(ros_node.time, 'monotonic', lambda: 12.5)
+    assert ros_node.ModeManagerNode._now(SimpleNamespace(get_clock=Mock(side_effect=AssertionError))) == 12.5

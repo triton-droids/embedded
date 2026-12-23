@@ -287,6 +287,48 @@ TEST(SoccerBT, KickWindowHoldsZeroToSettleBeforeStriking)
   EXPECT_EQ(intent.kick_foot, "left_foot");
 }
 
+TEST(SoccerBT, WalkInKickNeedsOnlyANearBallAhead)
+{
+  Observation obs;
+  obs.now = 1.0;
+  obs.robot_mode = "walk";
+  obs.standing = false;
+  obs.ball_state = "coasting";
+  obs.ball_base_xy = Point2D{0.6, 0.1};
+  obs.ball_pos_std = 0.6;  // what the K1 reports for a ball lying still
+
+  SoccerBehaviorTree lined_up(defaultXmlPath(), SoccerBTConfig{});
+  EXPECT_TRUE(lined_up.tick(obs).kick_foot.empty());
+
+  SoccerBTConfig cfg;
+  cfg.kick_walk_in = true;
+  const auto refuses = [&](Observation o) {
+    SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+    return bt.tick(o).kick_foot.empty() ? bt.kickBlock() : std::string("kicked");
+  };
+  Observation bad = obs;
+  bad.ball_base_xy = Point2D{0.8, 0.0};
+  EXPECT_EQ(refuses(bad), "outside_kick_zone");
+  bad.ball_base_xy = Point2D{0.4, 0.3};
+  EXPECT_EQ(refuses(bad), "ball_not_ahead");
+  bad = obs;
+  bad.ball_pos_std = 1.0;
+  EXPECT_EQ(refuses(bad), "ball_uncertain");
+  bad = obs;
+  bad.ball_state = "lost";
+  EXPECT_EQ(refuses(bad), "ball_not_tracked");
+  bad = obs;
+  bad.estop = true;
+  EXPECT_NE(refuses(bad), "kicked");
+
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+  EXPECT_FALSE(bt.tick(obs).kick_foot.empty());
+  obs.now += 0.05;  // one request, then it holds still until the kick is reported
+  const auto next = bt.tick(obs);
+  EXPECT_TRUE(next.kick_foot.empty());
+  EXPECT_DOUBLE_EQ(next.vx, 0.0);
+}
+
 TEST(SoccerBT, SafetyPreemptsAllStatesAndClearsMemory)
 {
   SoccerBTConfig cfg;

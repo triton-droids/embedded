@@ -8,6 +8,7 @@ and safety topics:
   - /walk/kick               (std_msgs/String, one-shot kick request)
   - /mode_manager/request    (std_msgs/String, one-shot mode/kick request)
   - /safety/estop            (std_msgs/Bool, latched TRANSIENT_LOCAL)
+  - /safety/status, /platform/status (is the robot falling? only with estop_damping 'on_fall')
 
 Publishes a single unified, deadline-stamped command stream:
   - /platform/high_level_action (platform_interfaces/HighLevelAction)
@@ -15,25 +16,31 @@ Publishes a single unified, deadline-stamped command stream:
 Safety & freshness invariants:
   - Zero platform SDK imports (strictly generic layer).
   - Fail-closed on /safety/estop: forces zero velocity, clears kicks, and requests
-    MODE_DAMPING regardless of upstream cmd_vel or BT outputs.
+    MODE_DAMPING regardless of upstream cmd_vel or BT outputs. With estop_damping 'on_fall'
+    the platform adapter's own estop mode (kPrepare) holds the robot up instead: MODE_DAMPING
+    follows only once it falls or an operator asks for it, and then until the estop is released.
   - Fail-closed on stale cmd_vel: forces zero velocity when cmd_vel exceeds timeout.
+  - Ages and the publish timer run on the steady clock: the system clock may jump.
   - Monotonic valid_until: upstream GazeTarget.valid_until may be tightened to the
     mux's action deadline, never extended.
 """
 from __future__ import annotations
 
 import math
+import time
 from typing import Optional
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from builtin_interfaces.msg import Time
+from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TwistStamped
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, Float32, String
 
-from platform_interfaces.msg import GazeTarget, HighLevelAction
+from platform_interfaces.msg import GazeTarget, HighLevelAction, PlatformStatus
 
 
 def time_to_ns(stamp: Time) -> int:
@@ -70,6 +77,21 @@ def map_kick_string(raw: str) -> tuple[int, int]:
     return HighLevelAction.KICK_NONE, HighLevelAction.FOOT_AUTO
 
 
+FALL_CHECK = 'humanoid_safety/fall_detection'
+
+
+def fall_detected(msg: DiagnosticArray) -> Optional[bool]:
+    """Whether humanoid_safety sees the robot past its fall angle; None if not in the message.
+
+    An invalid orientation also trips that check, but says nothing about a fall: healthy is False.
+    """
+    for status in msg.status:
+        if status.name == FALL_CHECK:
+            values = {item.key: item.value for item in status.values}
+            return values.get('active') == 'True' and values.get('healthy') == 'True'
+    return None
+
+
 def map_mode_request_string(raw: str) -> tuple[int, tuple[int, int]]:
     """Map /mode_manager/request tokens to (mode_request, (kick_type, kick_foot))."""
     token = raw.strip().lower()
@@ -104,6 +126,7 @@ class ActionMuxNode(Node):
         self.declare_parameter('mode_request_topic', '/mode_manager/request')
         self.declare_parameter('estop_topic', '/safety/estop')
         self.declare_parameter('require_estop_signal', True)
+        self.declare_parameter('estop_damping', 'always')  # 'always' or 'on_fall'
         self.declare_parameter('output_topic', '/platform/high_level_action')
         self.declare_parameter('base_frame', 'base_footprint')
         self.declare_parameter('publish_rate_hz', 20.0)
@@ -115,6 +138,10 @@ class ActionMuxNode(Node):
 
         self._base_frame = str(self.get_parameter('base_frame').value)
         self._require_estop_signal = bool(self.get_parameter('require_estop_signal').value)
+        estop_damping = str(self.get_parameter('estop_damping').value)
+        if estop_damping not in ('always', 'on_fall'):
+            raise ValueError(f"estop_damping must be 'always' or 'on_fall', got {estop_damping!r}")
+        self._damp_on_fall_only = estop_damping == 'on_fall'
         rate_hz = float(self.get_parameter('publish_rate_hz').value)
         self._action_lifetime_ns = int(float(self.get_parameter('action_lifetime_s').value) * 1e9)
         self._cmd_vel_timeout_ns = int(float(self.get_parameter('cmd_vel_timeout_s').value) * 1e9)
@@ -163,7 +190,17 @@ class ActionMuxNode(Node):
             Bool, str(self.get_parameter('estop_topic').value), self._on_estop, qos_estop
         )
 
+        self._fall_subs = [
+            self.create_subscription(DiagnosticArray, '/safety/status', self._on_safety_status,
+                                     QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)),
+            self.create_subscription(PlatformStatus, '/platform/status', self._on_platform_status,
+                                     QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)),
+        ] if self._damp_on_fall_only else []
+
         # Latest cached inputs.
+        self._fall_check = False       # humanoid_safety: past the fall angle.
+        self._platform_fallen = False  # The platform's own fall detection.
+        self._limp = False             # Damping for the rest of this estop.
         # _estop starts as None (unknown) and fails closed when require_estop_signal=True
         # until an explicit /safety/estop=False message arrives.
         self._estop: Optional[bool] = None
@@ -182,9 +219,15 @@ class ActionMuxNode(Node):
         self._pending_mode_rx_ns: int = 0
 
         self.published_count: int = 0
-        self._timer = self.create_timer(1.0 / rate_hz, self._on_tick)
+        self._timer = self.create_timer(1.0 / rate_hz, self._on_tick,
+                                        clock=Clock(clock_type=ClockType.STEADY_TIME))
 
     def _now_ns(self) -> int:
+        """Steady time, for the age of the inputs."""
+        return time.monotonic_ns()
+
+    def _ros_now_ns(self) -> int:
+        """ROS time, for the stamps and deadlines in messages."""
         return int(self.get_clock().now().nanoseconds)
 
     def _is_estopped(self) -> bool:
@@ -196,10 +239,20 @@ class ActionMuxNode(Node):
 
     def _on_estop(self, msg: Bool) -> None:
         self._estop = bool(msg.data)
-        if self._estop:
+        if not self._estop:
+            self._limp = False
+        else:
             self._pending_kick_type = HighLevelAction.KICK_NONE
             self._pending_kick_foot = HighLevelAction.FOOT_AUTO
             self._pending_mode_req = HighLevelAction.MODE_NONE
+
+    def _on_safety_status(self, msg: DiagnosticArray) -> None:
+        fallen = fall_detected(msg)
+        if fallen is not None:
+            self._fall_check = fallen
+
+    def _on_platform_status(self, msg: PlatformStatus) -> None:
+        self._platform_fallen = bool(msg.fallen)
 
     def _on_cmd_vel(self, msg: TwistStamped) -> None:
         vx = float(msg.twist.linear.x)
@@ -231,9 +284,13 @@ class ActionMuxNode(Node):
             self._pending_kick_rx_ns = self._now_ns()
 
     def _on_mode_req(self, msg: String) -> None:
-        if self._is_estopped():
-            return
         mode_req, (kick_type, kick_foot) = map_mode_request_string(msg.data)
+        if self._is_estopped():
+            # Letting go is the one request an estop does not block.
+            if self._estop is True and mode_req in (HighLevelAction.MODE_DAMPING,
+                                                    HighLevelAction.MODE_DISABLE):
+                self._limp = True
+            return
         now_ns = self._now_ns()
         if mode_req != HighLevelAction.MODE_NONE:
             self._pending_mode_req = mode_req
@@ -246,10 +303,11 @@ class ActionMuxNode(Node):
     def build_action(self, now_ns: Optional[int] = None) -> HighLevelAction:
         """Assemble a HighLevelAction snapshot and consume one-shot requests."""
         t_ns = self._now_ns() if now_ns is None else int(now_ns)
-        deadline_ns = t_ns + self._action_lifetime_ns
+        ros_ns = self._ros_now_ns() if now_ns is None else self._ros_now_ns() + t_ns - self._now_ns()
+        deadline_ns = ros_ns + self._action_lifetime_ns
 
         action = HighLevelAction()
-        action.header.stamp = ns_to_time(t_ns)
+        action.header.stamp = ns_to_time(ros_ns)
         action.header.frame_id = self._base_frame
         action.valid_until = ns_to_time(deadline_ns)
 
@@ -261,12 +319,15 @@ class ActionMuxNode(Node):
             action.gaze_valid = False
             action.kick_type = HighLevelAction.KICK_NONE
             action.kick_foot = HighLevelAction.FOOT_AUTO
+            if self._estop is True and (not self._damp_on_fall_only or self._fall_check
+                                        or self._platform_fallen):
+                self._limp = True
             # Only request MODE_DAMPING on confirmed /safety/estop=True;
             # while estop status is still unknown (None at startup), hold zero
             # velocity without forcing a standing robot into limp damping mode.
             action.mode_request = (
                 HighLevelAction.MODE_DAMPING
-                if self._estop is True
+                if self._limp
                 else HighLevelAction.MODE_NONE
             )
             self._pending_kick_type = HighLevelAction.KICK_NONE
@@ -294,7 +355,7 @@ class ActionMuxNode(Node):
             and (t_ns - self._gaze_rx_ns) <= self._gaze_timeout_ns
         ):
             upstream_vu_ns = time_to_ns(self._gaze.valid_until)
-            if upstream_vu_ns == 0 or t_ns <= upstream_vu_ns:
+            if upstream_vu_ns == 0 or ros_ns <= upstream_vu_ns:
                 gaze_msg = GazeTarget()
                 gaze_msg.header = self._gaze.header
                 gaze_msg.valid_until = ns_to_time(

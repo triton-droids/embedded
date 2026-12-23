@@ -56,5 +56,11 @@ class ResetLocalization:
     """Re-initialize localization after a fall through /localization/reset."""
 
 
+@dataclass(frozen=True)
+class RequestPlatformMode:
+    """HighLevelAction.mode_request through action_mux_node: 'walk', 'prepare', 'damping' or 'disable'."""
+    mode: str
+
+
 Action = (SubmitCommand | SelectSource | SwitchModel | Damp | Kick
-          | ResetController | ResetSafety | ResetLocalization)
+          | ResetController | ResetSafety | ResetLocalization | RequestPlatformMode)

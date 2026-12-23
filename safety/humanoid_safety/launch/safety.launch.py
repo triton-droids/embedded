@@ -1,6 +1,8 @@
 """Safety supervisor and ROS network Web/RViz operator/monitoring modes."""
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, SetEnvironmentVariable
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction,
+                            SetEnvironmentVariable)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -33,6 +35,19 @@ def node_scoped(context, node, values):
     return stream.name
 
 
+def supervisor_package(backend):
+    """The package whose safety_node to start: both have the same parameters and topics."""
+    if backend == 'python':
+        return 'humanoid_safety'
+    try:
+        get_package_share_directory('humanoid_safety_cpp')
+    except PackageNotFoundError:
+        if backend == 'cpp':
+            raise
+        return 'humanoid_safety'
+    return 'humanoid_safety_cpp'
+
+
 def mode_nodes(context):
     mode = LaunchConfiguration('mode').perform(context)
     nodes = []
@@ -50,7 +65,9 @@ def mode_nodes(context):
         # supervisor_prefix (e.g. taskset -c 4,5) puts only the supervisor with
         # the control chain; diagnostics and web views keep the launch-prefix.
         supervisor_prefix = LaunchConfiguration('supervisor_prefix').perform(context) or None
-        nodes.append(Node(package='humanoid_safety', executable='safety_node',
+        package = supervisor_package(LaunchConfiguration('safety_backend').perform(context))
+        nodes.append(LogInfo(msg=f'safety supervisor: {package}'))
+        nodes.append(Node(package=package, executable='safety_node',
             name='safety_node', output='screen', prefix=supervisor_prefix,
             ros_arguments=['--log-level', LaunchConfiguration('log_level')],
             parameters=[LaunchConfiguration('safety_config'), node_scoped(context, 'safety_node', overrides)]))
@@ -123,6 +140,8 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='supervisor',
             choices=['supervisor', 'web', 'rviz', 'monitor', 'all'],
             description='supervisor; web/rviz (RViz is visualization-only; Web actions go through control_core); monitor=both views; all=supervisor+views'),
+        DeclareLaunchArgument('safety_backend', default_value='auto', choices=['auto', 'cpp', 'python'],
+            description='safety_node from humanoid_safety_cpp or humanoid_safety; auto: C++ if installed'),
         DeclareLaunchArgument('ros_domain_id', default_value=EnvironmentVariable('ROS_DOMAIN_ID', default_value='0')),
         SetEnvironmentVariable('ROS_DOMAIN_ID', LaunchConfiguration('ros_domain_id')),
         DeclareLaunchArgument('source_topic', default_value='/joint_states'),

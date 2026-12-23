@@ -227,6 +227,71 @@ def test_robot_launch_platform_dispatch():
         _eval_robot_launch({'platform': 'unknown_bot'})
 
 
+def _node_params(actions, ctx, executable) -> dict:
+    from launch_ros.actions import Node
+    from launch_ros.utilities import evaluate_parameters
+
+    node = next(a for a in actions if isinstance(a, Node)
+                and a._Node__node_executable == executable)
+    merged = {}
+    for item in evaluate_parameters(ctx, node._Node__parameters):
+        if isinstance(item, dict):
+            merged.update(item)
+    return merged
+
+
+def test_mode_manager_on_booster_platforms():
+    try:
+        _import_ros_launch()
+        from ament_index_python.packages import get_package_share_directory
+        get_package_share_directory('humanoid_mode_manager')
+        from launch import LaunchContext
+        from launch.actions import DeclareLaunchArgument, GroupAction
+        from launch_ros.actions import Node
+        from launch_ros.utilities import evaluate_parameters
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f'built ROS 2 workspace unavailable: {exc}')
+
+    # /mode_manager/state has one publisher: the adapter only without a mode manager.
+    actions, ctx = _eval_robot_launch({'platform': 'booster_k1'})
+    assert _node_params(actions, ctx, 'booster_adapter_node')['publish_mode_state'] is True
+    assert not any(exe == 'mode_manager' for _, exe in _node_executables(actions, ctx))
+    actions, ctx = _eval_robot_launch({'platform': 'booster_k1', 'mode_manager': 'true'})
+    assert _node_params(actions, ctx, 'booster_adapter_node')['publish_mode_state'] is False
+    params = _node_params(actions, ctx, 'mode_manager')
+    assert params['controller'] == 'platform' and params['dry_run'] is True
+    with pytest.raises(ValueError, match='needs enable_safety'):
+        _eval_robot_launch({'platform': 'booster_k1', 'mode_manager': 'true', 'enable_safety': 'false'})
+
+    # Only a live mode manager stands between the behaviour tree or the operator and the mux.
+    mod = _load_script_module('ball_chase_launch_mode_manager', REPO_ROOT / 'perception'
+                              / 'humanoid_ball_chase' / 'launch' / 'ball_chase.launch.py')
+    for platform, dry_run, topic, through in (
+            ('booster_k1', 'true', '/mode_manager/request', False),
+            ('booster_k1', 'false', '/platform/mode_request', True),
+            ('triton', 'false', '/mode_manager/request', False)):
+        desc = mod.generate_launch_description()  # Parameters keep their first evaluation.
+        ctx = LaunchContext()
+        for ent in desc.entities:
+            if isinstance(ent, DeclareLaunchArgument):
+                ent.visit(ctx)
+        ctx.launch_configurations.update({
+            'platform': platform, 'mode_manager': 'true', 'mode_manager_dry_run': dry_run,
+            'kick': 'true', 'enable_platform_mux': 'true'})
+        mux = _node_params(mod._build_platform_interface_actions(ctx), ctx, 'action_mux_node')
+        assert mux['mode_request_topic'] == topic
+        assert mux['estop_damping'] == 'always'
+        ctx.launch_configurations['booster_estop_mode'] = 'kPrepare'
+        mux = _node_params(mod._build_platform_interface_actions(ctx), ctx, 'action_mux_node')
+        assert mux['estop_damping'] == 'on_fall'
+        tree = next(e for group in desc.entities if isinstance(group, GroupAction)
+                    for e in group.get_sub_entities() if isinstance(e, Node)
+                    and e._Node__node_executable == 'task_bt_node')
+        params = {k: v for d in evaluate_parameters(ctx, tree._Node__parameters) for k, v in d.items()}
+        assert params['publish_mode_requests'] is through
+        assert params['require_mode_manager'] is True
+
+
 def test_booster_launches_succeed_without_any_triton_packages(monkeypatch):
     """Simulate an isolated Booster-only install where Triton packages do not exist."""
     try:
