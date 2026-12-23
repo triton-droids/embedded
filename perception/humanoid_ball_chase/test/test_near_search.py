@@ -16,7 +16,7 @@ K = [212., 0., 272., 0., 212., 224., 0., 0., 1.]
 @pytest.fixture
 def det():
     """A detector whose networks are replaced by a ball (or none) at self.ball."""
-    d = FootballDetector('td-perception-vio-448x544.onnx', near_model_path='td-perception-vio-320x320.onnx',
+    d = FootballDetector('td-perception-vio-544x640.onnx', near_model_path='td-perception-vio-320x320.onnx',
                          clock=lambda: d.now)
     d.now, d.ball, d.calls, d.near_blind = 100.0, (200., 300., 30., 30.), [], False
 
@@ -28,9 +28,10 @@ def det():
         u, v, bw, bh = d.ball
         if near:  # as _detect_near cuts it
             _, lu, lv, *_ = d._last_box
-            u -= min(max(round(lu - 160), 0), 544 - 320)
-            v -= min(max(round(lv - 160), 0), 448 - 320)
-            if not (0 <= u < 320 and 0 <= v < 320):
+            u -= min(max(round(lu - 136), 0), 544 - 272)
+            v -= min(max(round(lv - 136), 0), 448 - 272)
+            assert img.shape == (272, 272, 3)  # enlarged as the whole image is
+            if not (0 <= u < 272 and 0 <= v < 272):
                 return []
         return [(0.9, u, v, bw, bh)]
     d._detect_boxes = boxes
@@ -73,13 +74,13 @@ def test_whole_image_when_near_does_not_fit(det, ball, dt):
 
 def test_a_box_cut_by_the_crop_is_not_used(det):
     det.look()
-    det.ball = (358., 300., 30., 30.)  # the crop ends at 360
-    assert det.look()[:2] == pytest.approx((358., 300.)) and det.calls == ['near', 'full']
+    det.ball = (334., 300., 30., 30.)  # the crop ends at 336
+    assert det.look()[:2] == pytest.approx((334., 300.)) and det.calls == ['near', 'full']
 
 
 def test_resized_models_match_their_record():
     record = json.loads((assets_directory() / 'VIO_RESIZED_SOURCE.json').read_text())
-    for name, size in (('td-perception-vio-448x544.onnx', (448, 544)), ('td-perception-vio-320x320.onnx', (320, 320))):
+    for name, size in (('td-perception-vio-544x640.onnx', (544, 640)), ('td-perception-vio-320x320.onnx', (320, 320))):
         data = (assets_directory() / name).read_bytes()
         assert hashlib.sha256(data).hexdigest() == record[name]['sha256']
         assert FootballDetector(name).input_hw == size

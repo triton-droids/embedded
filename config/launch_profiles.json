@@ -161,7 +161,7 @@
         "enable_leg_odometry": false,
         "enable_vio": false,
         "vision_detector": "football_yolo",
-        "vision_model_path": "td-perception-vio-448x544.onnx",
+        "vision_model_path": "td-perception-vio-544x640.onnx",
         "vision_near_model_path": "td-perception-vio-320x320.onnx",
         "vision_max_rate_hz": 5.0,
         "vision_confidence": 0.45,

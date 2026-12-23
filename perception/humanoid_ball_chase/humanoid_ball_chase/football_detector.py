@@ -321,7 +321,11 @@ class FootballDetector:
         return self._infer(tensor)
 
     def _detect_near(self, rgb):
-        """Boxes around the last ball at full resolution, or None: search the whole image."""
+        """Boxes around the last ball, or None: search the whole image.
+
+        The crop is enlarged as the whole image is: unscaled, the K1 model scored a near ball 0.42
+        instead of 0.92, below a loop of cable.
+        """
         now = self._clock()
         if (self._near_session is None or self._last_box is None
                 or now - self._last_box[0] > self.NEAR_MAX_AGE_S
@@ -329,7 +333,8 @@ class FootballDetector:
             return None
         _, u, v, bw, bh = self._last_box
         h, w = rgb.shape[:2]
-        ch, cw = min(self._near_hw[0], h), min(self._near_hw[1], w)
+        scale = min(self.input_hw[1] / w, self.input_hw[0] / h)
+        ch, cw = min(round(self._near_hw[0] / scale), h), min(round(self._near_hw[1] / scale), w)
         if bw > self.NEAR_MAX_BOX * cw or bh > self.NEAR_MAX_BOX * ch:
             return None
         x0 = min(max(round(u - cw / 2), 0), w - cw)

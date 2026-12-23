@@ -172,9 +172,10 @@ explicit `orange_test` unit-test mode; it is not an automatic fallback.
 `td-perception-vio.onnx` at 0.45, the threshold its source record recommends.
 
 On the K1 the detector runs on the CPU, so its profiles use that model with
-smaller inputs: `td-perception-vio-448x544.onnx`, the camera's own size, and
+smaller inputs: `td-perception-vio-544x640.onnx`, without the padding, and
 `vision_near_model_path` `td-perception-vio-320x320.onnx` for the area around the
-last ball. The whole image is searched once a second, and at once when the ball
+last ball. Both enlarge the image as the 640x640 input does; at the camera's own
+448x544 the model missed near balls. The whole image is searched once a second, and at once when the ball
 is not found near its last place. `vision_max_rate_hz` limits the images searched
 per second, to leave the CPU to other programs. `scripts/resize_yolo_onnx.py`
 makes the smaller models from the 640x640 one: same weights, no training.
