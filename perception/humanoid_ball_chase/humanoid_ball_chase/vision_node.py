@@ -46,7 +46,7 @@ from humanoid_ball_chase.depth_projection import (
     parse_extrinsics_msg,
     try_import_extrinsics_msg,
 )
-from humanoid_ball_chase.sensor_thread import SensorThread
+from humanoid_ball_chase.sensor_thread import SensorThread, take
 from humanoid_ball_chase.tracking.tracker import BallTracker, COASTING, LOST, NO_TRACK, TRACKING
 
 
@@ -387,7 +387,7 @@ class BallChaseVision(Node):
             ignored = str(self.get_parameter("tf_ignored_frames").value).split(",")
             self._sensor_thread = SensorThread(
                 f"{self.get_name()}_sensors", self._tf_buffer, [f.strip() for f in ignored],
-                self._imu_topic, self._on_imu)
+                self._imu_topic, self._on_imu, self._keep_camera_alive)
         elif self._imu_topic:
             self.create_subscription(
                 Imu, self._imu_topic, self._on_imu,
@@ -400,12 +400,26 @@ class BallChaseVision(Node):
 
         # Sensor-data QoS (best effort, depth 2) matches the camera streams.
         sensor_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self._color_subscriber = Subscriber(
-            self, Image, self._rgb_topic, qos_profile=sensor_qos)
-        self._info_subscriber = Subscriber(
-            self, CameraInfo, self._camera_info_topic, qos_profile=sensor_qos)
-        self.create_subscription(
-            CameraInfo, self._depth_camera_info_topic, self._on_depth_camera_info, sensor_qos)
+        # With a limited detection rate the worker takes the newest images itself, instead of
+        # this node waking up for, and decoding, every image of the camera.
+        self._camera_subs = None
+        if (use_sensor_thread and not self._require_depth and not self._restamp_image
+                and float(self.get_parameter("max_detection_rate_hz").value) > 0.0):
+            newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+            self._camera_subs = {
+                topic: self._sensor_thread.node.create_subscription(kind, topic, lambda _: None, newest)
+                for kind, topic in ((Image, self._rgb_topic), (CameraInfo, self._camera_info_topic),
+                                    (Image, self._depth_topic),
+                                    (CameraInfo, self._depth_camera_info_topic)) if topic}
+            self._camera_lock = threading.Lock()
+            self._newest_info: Optional[CameraInfo] = None
+        else:
+            self._color_subscriber = Subscriber(
+                self, Image, self._rgb_topic, qos_profile=sensor_qos)
+            self._info_subscriber = Subscriber(
+                self, CameraInfo, self._camera_info_topic, qos_profile=sensor_qos)
+            self.create_subscription(
+                CameraInfo, self._depth_camera_info_topic, self._on_depth_camera_info, sensor_qos)
         extrinsics_cls = try_import_extrinsics_msg() if self._extrinsics_topic else None
         if extrinsics_cls is not None:
             self.create_subscription(
@@ -426,7 +440,7 @@ class BallChaseVision(Node):
                      self._info_subscriber],
                     queue_size=10)
             self._synchronizer.registerCallback(self._on_frame)
-        else:
+        elif self._camera_subs is None:
             # Optional-depth mode (e.g. Booster K1 stereo / RGB cameras): sync RGB + CameraInfo
             # and pair the newest cached depth frame if fresh; otherwise fall back to mono sizing.
             if self._depth_topic:
@@ -458,6 +472,8 @@ class BallChaseVision(Node):
         self._worker_stop = threading.Event()
         self._worker = threading.Thread(target=self._inference_loop, daemon=True)
         self._worker.start()
+        if self._sensor_thread is not None:
+            self._sensor_thread.start()
 
         self.get_logger().info(
             "BallChaseVision ready: exact RGB/depth/CameraInfo sync; "
@@ -472,6 +488,31 @@ class BallChaseVision(Node):
     def _clock_s(self) -> float:
         """Seconds on the host monotonic clock for receipt ages, timeouts and holds."""
         return time.monotonic()
+
+    def _take_camera(self) -> None:
+        """Take the newest image, with its depth and calibration, as the pending frame."""
+        with self._camera_lock:
+            new = {topic: take(sub) for topic, sub in self._camera_subs.items()}
+            if new.get(self._depth_camera_info_topic) is not None:
+                self._on_depth_camera_info(new[self._depth_camera_info_topic])
+            if new.get(self._depth_topic) is not None:
+                self._on_optional_depth(new[self._depth_topic])
+            if new[self._camera_info_topic] is not None:
+                self._newest_info = new[self._camera_info_topic]
+            color, info = new[self._rgb_topic], self._newest_info
+            if color is None or info is None:
+                return
+            stamps = self._stamp_ns(color.header.stamp), self._stamp_ns(info.header.stamp)
+            if None not in stamps and abs(stamps[0] - stamps[1]) <= max(self._depth_sync_slop_s, 0.05) * 1e9:
+                self._on_rgb_info_frame(color, info)
+
+    def _keep_camera_alive(self) -> None:
+        """While a detection takes long, look for images here: the camera has not stalled."""
+        if self._camera_subs is None:
+            return
+        if (self._last_image_rx is None
+                or self._clock_s() - self._last_image_rx > 0.6 * self._image_timeout):
+            self._take_camera()
 
     def _on_optional_depth(self, msg: Image) -> None:
         with self._lock:
@@ -509,7 +550,16 @@ class BallChaseVision(Node):
             wait = next_start - time.monotonic()
             if wait > 0.0 and self._worker_stop.wait(wait):
                 break
-            self._frame_ready.wait(0.1)
+            if self._camera_subs is not None:
+                try:
+                    self._take_camera()
+                except Exception:
+                    if self.context.ok():
+                        raise
+                    break
+                self._frame_ready.wait(0.01)
+            else:
+                self._frame_ready.wait(0.1)
             with self._pending_lock:
                 pending = self._pending
                 self._pending = None

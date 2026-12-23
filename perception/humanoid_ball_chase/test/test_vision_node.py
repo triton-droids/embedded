@@ -440,3 +440,65 @@ def test_sensor_thread_fills_tf_and_imu_without_the_node_executor():
         sender.destroy_node()
         n.destroy_node()
         rclpy.shutdown()
+
+
+def test_camera_is_polled_at_the_detection_rate_and_its_watchdog_kept():
+    """The worker takes the newest image; a slow detection is no stall, a silent camera is."""
+    import threading
+
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Image
+
+    rclpy.init(args=['--ros-args', '-p', 'detector:=orange_test', '-p', 'sensor_thread:=true',
+                     '-p', 'require_depth:=false', '-p', 'world_model:=false',
+                     '-p', 'max_detection_rate_hz:=5.0', '-p', 'rgb_topic:=/poll/rgb',
+                     '-p', 'camera_info_topic:=/poll/info', '-p', 'depth_topic:=/poll/depth',
+                     '-p', 'depth_camera_info_topic:=/poll/depth_info'])
+    n = BallChaseVision()
+    sender = rclpy.create_node('camera_sender', use_global_arguments=False)
+    stop, seen, delay = threading.Event(), [], [0.0]
+
+    def process(color, depth, info, receipt=None):
+        age = n.get_clock().now().nanoseconds - n._stamp_ns(color.header.stamp)
+        seen.append((time.monotonic(), age * 1e-9, depth is not None))
+        time.sleep(delay[0])
+
+    n._process_frame = process
+    color, depth, info = frame(n)
+    pubs = [(sender.create_publisher(kind, topic, qos_profile_sensor_data), msg) for kind, topic, msg in (
+        (Image, '/poll/rgb', color), (CameraInfo, '/poll/info', info), (Image, '/poll/depth', depth),
+        (CameraInfo, '/poll/depth_info', info))]
+
+    def camera():
+        while not stop.wait(1 / 30):
+            stamp = sender.get_clock().now().to_msg()
+            for pub, msg in reversed(pubs):
+                msg.header.stamp = stamp
+                pub.publish(msg)
+
+    stalled = lambda: time.monotonic() - n._last_image_rx > n._image_timeout
+    thread = threading.Thread(target=camera)
+    thread.start()
+    try:
+        time.sleep(0.7)
+        seen.clear()
+        time.sleep(1.5)
+        assert 6 <= len(seen) <= 9
+        assert np.median([age for _, age, _ in seen]) < 0.08
+        assert all(with_depth for *_, with_depth in seen)
+        delay[0] = 1.2
+        time.sleep(0.3)
+        for _ in range(16):
+            assert not stalled()
+            time.sleep(0.05)
+        delay[0] = 0.0
+        stop.set()
+        thread.join()
+        time.sleep(0.7)
+        assert stalled()
+    finally:
+        stop.set()
+        thread.join()
+        sender.destroy_node()
+        n.destroy_node()
+        rclpy.shutdown()
