@@ -371,3 +371,55 @@ def test_late_odom_transform(wm_node, lag_s, max_lag_s, used):
         with pytest.raises(_FrameRejected):
             hit()
     n._head_publisher.publish.assert_called_once()
+
+
+def test_sensor_thread_fills_tf_and_imu_without_the_node_executor():
+    """Nothing spins the vision node here: /tf, /tf_static and the IMU come from the thread."""
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from rclpy.serialization import serialize_message
+    from rclpy.time import Time
+    from sensor_msgs.msg import Imu
+    from tf2_msgs.msg import TFMessage
+    from humanoid_ball_chase.sensor_thread import SensorThread, only_ignored
+
+    def transform(parent, child, x):
+        t = TransformStamped()
+        t.header.frame_id, t.child_frame_id = parent, child
+        t.header.stamp.sec = 5
+        t.transform.translation.x, t.transform.rotation.w = x, 1.0
+        return t
+
+    rclpy.init(args=['--ros-args', '-p', 'detector:=orange_test', '-p', 'sensor_thread:=true',
+                     '-p', 'tf_ignored_frames:=leaf_a, leaf_b', '-p', 'imu_topic:=/imu_thread_test'])
+    n = BallChaseVision()
+    sender = rclpy.create_node('sensor_thread_sender', use_global_arguments=False)
+    try:
+        thread = n._sensor_thread
+        assert isinstance(thread, SensorThread) and n._tf_listener is None
+        for frames, dropped in ((['leaf_a'], True), (['leaf_a', 'leaf_b'], True),
+                                (['leaf_a', 'base_link'], False), (['leaf_ab'], False), ([], False)):
+            msg = TFMessage(transforms=[transform('parent', f, 1.0) for f in frames])
+            assert only_ignored(serialize_message(msg), thread._ignored) == dropped, frames
+        tf_pub = sender.create_publisher(TFMessage, '/tf', 10)
+        static_pub = sender.create_publisher(
+            TFMessage, '/tf_static', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        imu_pub = sender.create_publisher(Imu, '/imu_thread_test', 10)
+        static_pub.publish(TFMessage(transforms=[transform('base_link', 'cam', 2.0)]))
+        imu = Imu()
+        imu.angular_velocity.z = 1.5
+        end = time.monotonic() + 5.0
+        ready = lambda: (n._tf_buffer.can_transform('odom', 'cam', Time())
+                         and n._current_angular_speed() == pytest.approx(1.5))
+        while not ready() and time.monotonic() < end:
+            tf_pub.publish(TFMessage(transforms=[transform('odom', 'base_link', 1.0)]))
+            tf_pub.publish(TFMessage(transforms=[transform('base_link', 'leaf_a', 1.0)]))
+            imu_pub.publish(imu)
+            time.sleep(0.02)
+        assert ready()
+        found = n._tf_buffer.lookup_transform('odom', 'cam', Time())
+        assert found.transform.translation.x == pytest.approx(3.0)
+        assert not n._tf_buffer.can_transform('odom', 'leaf_a', Time())
+    finally:
+        sender.destroy_node()
+        n.destroy_node()
+        rclpy.shutdown()

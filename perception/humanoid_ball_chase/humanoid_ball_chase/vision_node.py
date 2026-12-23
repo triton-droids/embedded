@@ -46,6 +46,7 @@ from humanoid_ball_chase.depth_projection import (
     parse_extrinsics_msg,
     try_import_extrinsics_msg,
 )
+from humanoid_ball_chase.sensor_thread import SensorThread
 from humanoid_ball_chase.tracking.tracker import BallTracker, COASTING, LOST, NO_TRACK, TRACKING
 
 
@@ -133,6 +134,10 @@ class BallChaseVision(Node):
         # An odom transform up to this much older than the image is used as is, instead of
         # dropping the frame (s). 0: the transform must reach the image stamp.
         self.declare_parameter("odom_tf_max_lag_s", 0.0)
+        # Take /tf and the IMU on a thread of their own (sensor_thread.py), for boards that
+        # publish them at hundreds of hertz. tf_ignored_frames: comma-separated leaf frames.
+        self.declare_parameter("sensor_thread", False)
+        self.declare_parameter("tf_ignored_frames", "")
         self.declare_parameter("rgb_topic", self.RGB_TOPIC)
         self.declare_parameter("depth_topic", "")
         self.declare_parameter("camera_info_topic", self.CAMERA_INFO_TOPIC)
@@ -349,7 +354,9 @@ class BallChaseVision(Node):
         self._last_logged_reason = ""
 
         self._tf_buffer = Buffer()
-        self._tf_listener = TransformListener(self._tf_buffer, self)
+        use_sensor_thread = bool(self.get_parameter("sensor_thread").value)
+        self._tf_listener = None if use_sensor_thread else TransformListener(self._tf_buffer, self)
+        self._sensor_thread: Optional[SensorThread] = None
         self._timer_group = MutuallyExclusiveCallbackGroup()
 
         # A reliable publisher remains compatible with best-effort subscribers
@@ -371,7 +378,12 @@ class BallChaseVision(Node):
         self.create_subscription(Float32, self.BLIND_TOPIC, self._on_blind, 2)
         self._imu_angular_speed = 0.0
         self._imu_received_s = -math.inf
-        if self._imu_topic:
+        if use_sensor_thread:
+            ignored = str(self.get_parameter("tf_ignored_frames").value).split(",")
+            self._sensor_thread = SensorThread(
+                f"{self.get_name()}_sensors", self._tf_buffer, [f.strip() for f in ignored],
+                self._imu_topic, self._on_imu)
+        elif self._imu_topic:
             self.create_subscription(
                 Imu, self._imu_topic, self._on_imu,
                 QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
@@ -1429,6 +1441,9 @@ class BallChaseVision(Node):
 
     def destroy_node(self):
         self.stop()
+        if self._sensor_thread is not None:
+            self._sensor_thread.stop()
+            self._sensor_thread = None
         return super().destroy_node()
 
 
