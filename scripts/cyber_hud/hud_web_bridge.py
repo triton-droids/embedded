@@ -36,6 +36,33 @@ import numpy as np
 
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 
+# Verified physical Booster K1 22-DoF joint order (matches /joint_states and /low_state.motor_state_parallel)
+BOOSTER_K1_JOINTS: tuple[str, ...] = (
+    'aahead_yaw_joint', 'aahead_pitch_joint',
+    'aaleft_shoulder_pitch_joint', 'left_shoulder_roll_joint',
+    'left_elbow_pitch_joint', 'left_elbow_yaw_joint',
+    'aaright_shoulder_pitch_joint', 'right_shoulder_roll_joint',
+    'right_elbow_pitch_joint', 'right_elbow_yaw_joint',
+    'left_hip_pitch_joint', 'left_hip_roll_joint', 'left_hip_yaw_joint',
+    'left_knee_pitch_joint', 'left_ankle_pitch_joint', 'left_ankle_roll_joint',
+    'right_hip_pitch_joint', 'right_hip_roll_joint', 'right_hip_yaw_joint',
+    'right_knee_pitch_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint',
+)
+_BOOSTER_MODE_NAMES: dict[int, str] = {
+    -1: 'kUnknown',
+    0: 'kDamping',
+    1: 'kPrepare',
+    2: 'kWalking',
+    3: 'kCustom',
+    4: 'kSoccer',
+}
+_BOOSTER_FALL_NAMES: dict[int, str] = {
+    0: 'READY',
+    1: 'FALLING',
+    2: 'FALLEN',
+    3: 'GETTING_UP',
+}
+
 
 def _quat_to_rpy(x: float, y: float, z: float, w: float):
     sinr = 2.0 * (w * x + y * z)
@@ -146,7 +173,7 @@ class TelemetryStore:
     def __init__(self, source: str = 'ros2', jpeg_quality: int = 75, max_rgb_width: int = 640):
         self.lock = threading.Lock()
         self.source = source
-        self.jpeg_quality = int(max(30, min(95, jpeg_quality)))
+        self.jpeg_quality = int(max(30, min(100, jpeg_quality)))
         self.max_rgb_width = max(0, int(max_rgb_width))
         self.t_start = time.monotonic()
 
@@ -194,6 +221,12 @@ class TelemetryStore:
         self.joints_eff: dict[str, float] = {}
         self.head_js: dict[str, float] = {}
         self.head_yaw_cmd = 0.0
+        # Optional Booster K1 hardware telemetry (/low_state, /battery_state, /robot_states, /fall_down)
+        self.k1_motors: dict[str, dict] = {}
+        self.k1_low_state_wall: float = 0.0
+        self.k1_battery: dict | None = None
+        self.k1_robot_state: dict | None = None
+        self.k1_fall_down: dict | None = None
 
         # Raw media buffers + lazy encoded caches
         self._rgb_raw = None  # tuple(bytes|np.ndarray, w, h, enc)
@@ -250,11 +283,17 @@ class TelemetryStore:
 
     def update_rgb_jpeg(self, jpeg_bytes: bytes, width: int = 640, height: int = 480):
         with self.lock:
-            self._rgb_raw = None
-            self._rgb_jpeg = jpeg_bytes
-            self._rgb_wh = (int(width), int(height))
             self._rgb_seq += 1
-            self._rgb_jpeg_seq = self._rgb_seq
+            if self.jpeg_quality < 90 and len(jpeg_bytes) > 45000:
+                # Oversized upstream JPEG (e.g. Booster 135 KB stream): lazily re-encode in get_rgb_jpeg()
+                # only when a browser client is connected to slash Wi-Fi MJPEG latency.
+                self._rgb_raw = (jpeg_bytes, int(width), int(height), 'jpeg')
+                self._rgb_jpeg = None
+            else:
+                self._rgb_raw = None
+                self._rgb_jpeg = jpeg_bytes
+                self._rgb_wh = (int(width), int(height))
+                self._rgb_jpeg_seq = self._rgb_seq
             self._bump('rgb')
 
     def update_depth_raw(self, arr_u16: np.ndarray):
@@ -368,6 +407,7 @@ class TelemetryStore:
     def update_ball_3d(self, xyz: list[float]):
         with self.lock:
             self.ball_3d = [round(float(v), 3) for v in xyz[:3]]
+            self._ball_3d_wall = time.monotonic()
             self._bump('ball_3d')
 
     def update_yolo(self, dets: list[dict]):
@@ -378,11 +418,13 @@ class TelemetryStore:
     def update_head_target(self, pt: list[float]):
         with self.lock:
             self.head_target = [round(float(v), 2) for v in pt[:3]]
+            self._head_target_wall = time.monotonic()
             self._bump('head_target')
 
     def update_target_center(self, pt: list[float]):
         with self.lock:
             self.target_center = [round(float(v), 2) for v in pt[:3]]
+            self._target_center_wall = time.monotonic()
             self._bump('target_center')
 
     def update_leg_odom(self, x: float, y: float, z: float, yaw: float):
@@ -433,6 +475,48 @@ class TelemetryStore:
         with self.lock:
             self.head_yaw_cmd = round(float(val), 4)
 
+    def update_k1_low_state(self, motors: dict[str, dict]):
+        with self.lock:
+            self.k1_motors = motors
+            self.k1_low_state_wall = time.monotonic()
+            # Keep joints populated even if only /low_state is active
+            if not self.joints:
+                self.joints = {k: v['q'] for k, v in motors.items() if v.get('q') is not None}
+                self.joints_vel = {k: v['dq'] for k, v in motors.items() if v.get('dq') is not None}
+                self.joints_eff = {k: v['tau_est'] for k, v in motors.items() if v.get('tau_est') is not None}
+            self._bump('low_state')
+
+    def update_k1_battery(self, soc: float, voltage: float, current: float, avg_voltage: float | None = None):
+        with self.lock:
+            self.k1_battery = {
+                'soc': round(float(soc), 1),
+                'voltage': round(float(voltage), 2),
+                'current': round(float(current), 2),
+                'average_voltage': round(float(avg_voltage), 2) if avg_voltage is not None else None,
+                'wall': time.monotonic(),
+            }
+            self._bump('battery')
+
+    def update_k1_robot_state(self, current_mode: int, body_control: int | None = None):
+        with self.lock:
+            self.k1_robot_state = {
+                'current_mode': int(current_mode),
+                'mode_name': _BOOSTER_MODE_NAMES.get(int(current_mode), f'mode_{int(current_mode)}'),
+                'current_body_control': int(body_control) if body_control is not None else None,
+                'wall': time.monotonic(),
+            }
+            self._bump('robot_state')
+
+    def update_k1_fall_down(self, state_code: int, recovery_available: bool):
+        with self.lock:
+            self.k1_fall_down = {
+                'fall_down_state': int(state_code),
+                'state_name': _BOOSTER_FALL_NAMES.get(int(state_code), f'state_{int(state_code)}'),
+                'is_recovery_available': bool(recovery_available),
+                'wall': time.monotonic(),
+            }
+            self._bump('fall_down')
+
     def get_rgb_jpeg(self) -> tuple[int, bytes | None]:
         with self.lock:
             seq = self._rgb_seq
@@ -445,10 +529,17 @@ class TelemetryStore:
             return seq, None
         data, w, h, enc = raw
         arr = np.frombuffer(data, dtype=np.uint8)
-        if enc == 'rgb8' and arr.size == w * h * 3:
+        if enc == 'jpeg':
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is None:
+                return seq, None
+            h, w = img.shape[:2]
+        elif enc == 'rgb8' and arr.size == w * h * 3:
             img = cv2.cvtColor(arr.reshape(h, w, 3), cv2.COLOR_RGB2BGR)
         elif enc == 'bgr8' and arr.size == w * h * 3:
             img = arr.reshape(h, w, 3)
+        elif enc.lower() == 'nv12' and arr.size == w * h * 3 // 2:
+            img = cv2.cvtColor(arr.reshape(h * 3 // 2, w), cv2.COLOR_YUV2BGR_NV12)
         else:
             return seq, None
         stream_w, stream_h = w, h
@@ -561,10 +652,22 @@ class TelemetryStore:
                 'kick_active': (self._rel_t() - self.kick_cmd_t) < 2.2 or bool(self.walk_status.get('kicking')),
                 'walk_status': dict(self.walk_status),
                 'ball_status': dict(self.ball_status),
-                'ball_3d': list(self.ball_3d) if self.ball_3d is not None else None,
+                'ball_3d': (
+                    list(self.ball_3d)
+                    if self.ball_3d is not None and (now - getattr(self, '_ball_3d_wall', 0.0)) < 1.5
+                    else None
+                ),
                 'yolo': list(self.yolo),
-                'head_target': list(self.head_target) if self.head_target is not None else None,
-                'target_center': list(self.target_center) if self.target_center is not None else None,
+                'head_target': (
+                    list(self.head_target)
+                    if self.head_target is not None and (now - getattr(self, '_head_target_wall', 0.0)) < 1.5
+                    else None
+                ),
+                'target_center': (
+                    list(self.target_center)
+                    if self.target_center is not None and (now - getattr(self, '_target_center_wall', 0.0)) < 1.5
+                    else None
+                ),
                 'leg_odom': list(self.leg_odom) if self.leg_odom is not None else None,
                 'gt_odom': list(self.gt_odom) if self.gt_odom is not None else None,
                 'leg_trail': list(self.leg_trail),
@@ -589,10 +692,11 @@ class TelemetryStore:
             }
 
 
-def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: threading.Event):
+def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: threading.Event,
+                      enable_video: bool = True):
     import rclpy
     from diagnostic_msgs.msg import DiagnosticArray
-    from geometry_msgs.msg import PointStamped, TwistStamped
+    from geometry_msgs.msg import PointStamped, PoseWithCovarianceStamped, TwistStamped
     from nav_msgs.msg import OccupancyGrid, Odometry
     from rclpy.node import Node
     from rclpy.parameter import Parameter
@@ -600,7 +704,10 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import CompressedImage, Image, Imu, JointState
     from std_msgs.msg import Bool, Float64, String
-    from vision_msgs.msg import Detection2DArray
+    try:
+        from vision_msgs.msg import Detection2DArray
+    except ImportError:
+        Detection2DArray = None
 
     class HudBridgeNode(Node):
         """Strictly read-only ROS 2 telemetry collector."""
@@ -615,30 +722,36 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
             self._last_js_t = 0.0
             self._last_odom_t = 0.0
             self._last_gt_t = 0.0
+            self._last_low_t = 0.0
 
             latched = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE,
                                  durability=DurabilityPolicy.TRANSIENT_LOCAL)
             rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
 
             self.create_subscription(Clock, '/clock', self._on_clock, qos_profile_sensor_data)
-            # Camera RGB (supports both raw double/single namespace and compressed)
-            self.create_subscription(CompressedImage, '/camera/camera/color/image_raw/compressed',
-                                     self._on_rgb_comp, qos_profile_sensor_data)
-            self.create_subscription(CompressedImage, '/camera/color/image_raw/compressed',
-                                     self._on_rgb_comp, qos_profile_sensor_data)
-            self.create_subscription(Image, '/camera/camera/color/image_raw', self._on_rgb, qos_profile_sensor_data)
-            self.create_subscription(Image, '/camera/color/image_raw', self._on_rgb, qos_profile_sensor_data)
-            # Depth (native unaligned + aligned fallback)
-            self.create_subscription(Image, '/camera/camera/depth/image_rect_raw',
-                                     self._on_depth, qos_profile_sensor_data)
-            self.create_subscription(Image, '/camera/depth/image_rect_raw',
-                                     self._on_depth, qos_profile_sensor_data)
-            self.create_subscription(Image, '/camera/camera/aligned_depth_to_color/image_raw',
-                                     self._on_depth, qos_profile_sensor_data)
-            self.create_subscription(Image, '/camera/aligned_depth_to_color/image_raw',
-                                     self._on_depth, qos_profile_sensor_data)
+            if enable_video:
+                # Camera RGB (supports both raw double/single namespace and compressed)
+                self.create_subscription(CompressedImage, '/camera/camera/color/image_raw/compressed',
+                                         self._on_rgb_comp, qos_profile_sensor_data)
+                self.create_subscription(CompressedImage, '/camera/color/image_raw/compressed',
+                                         self._on_rgb_comp, qos_profile_sensor_data)
+                self.create_subscription(Image, '/camera/camera/color/image_raw', self._on_rgb, qos_profile_sensor_data)
+                self.create_subscription(Image, '/camera/color/image_raw', self._on_rgb, qos_profile_sensor_data)
+                self.create_subscription(Image, '/boostercamera/head/rgb', self._on_rgb, qos_profile_sensor_data)
+                self.create_subscription(Image, '/boostercamera/head/raw/rgb', self._on_rgb, qos_profile_sensor_data)
+                # Depth (native unaligned + aligned fallback + Booster K1 head stereo; BEST_EFFORT only to avoid X5 back-pressure)
+                self.create_subscription(Image, '/camera/camera/depth/image_rect_raw',
+                                         self._on_depth, qos_profile_sensor_data)
+                self.create_subscription(Image, '/camera/depth/image_rect_raw',
+                                         self._on_depth, qos_profile_sensor_data)
+                self.create_subscription(Image, '/camera/camera/aligned_depth_to_color/image_raw',
+                                         self._on_depth, qos_profile_sensor_data)
+                self.create_subscription(Image, '/camera/aligned_depth_to_color/image_raw',
+                                         self._on_depth, qos_profile_sensor_data)
+                self.create_subscription(Image, '/boostercamera/head/depth', self._on_depth, qos_profile_sensor_data)
             # Perception & Ball Tracker
-            self.create_subscription(Detection2DArray, '/isaac_yolo/detections', self._on_yolo, qos_profile_sensor_data)
+            if Detection2DArray is not None:
+                self.create_subscription(Detection2DArray, '/isaac_yolo/detections', self._on_yolo, qos_profile_sensor_data)
             self.create_subscription(PointStamped, '/ball_chase/head_target', self._on_head_target, rel)
             self.create_subscription(PointStamped, '/vision/target_center', self._on_target_center, rel)
             self.create_subscription(PointStamped, '/vision/ball_3d_position', self._on_ball_3d, rel)
@@ -651,10 +764,12 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
             self.create_subscription(Odometry, '/sim/ground_truth/odom', self._on_gt_odom, qos_profile_sensor_data)
             self.create_subscription(Odometry, '/localization/odom', self._on_vio_odom, rel)
             self.create_subscription(Odometry, '/visual_slam/tracking/odometry', self._on_vio_odom, rel)
+            self.create_subscription(PoseWithCovarianceStamped, '/localization/global_pose', self._on_mcl_pose, rel)
             self.create_subscription(String, '/leg_odometry/status', self._on_leg_status, rel)
             self.create_subscription(String, '/localization/leg_odometry/status', self._on_leg_status, rel)
             # Body IMU & Joints
             self.create_subscription(Imu, '/imu/data_raw', self._on_imu, qos_profile_sensor_data)
+            self.create_subscription(Imu, '/imu/data', self._on_imu, qos_profile_sensor_data)
             self.create_subscription(JointState, '/joint_states', self._on_joints, qos_profile_sensor_data)
             self.create_subscription(JointState, '/head/joint_states', self._on_head_joints, qos_profile_sensor_data)
             self.create_subscription(Float64, '/head/servo_target_rad', self._on_head_yaw_cmd, rel)
@@ -668,6 +783,25 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
             self.create_subscription(String, '/mode_manager/state', self._on_mode, latched)
             self.create_subscription(Bool, '/safety/estop', self._on_estop, latched)
             self.create_subscription(DiagnosticArray, '/safety/status', self._on_safety, qos_profile_sensor_data)
+
+            # Optional Booster K1 hardware telemetry (read-only; silently skipped if booster_interface absent)
+            try:
+                import importlib
+                bi_msgs = importlib.import_module('booster_interface.msg')
+                low_cls = getattr(bi_msgs, 'LowState', None)
+                if low_cls is not None:
+                    self.create_subscription(low_cls, '/low_state', self._on_k1_low_state, qos_profile_sensor_data)
+                bat_cls = getattr(bi_msgs, 'BatteryState', None)
+                if bat_cls is not None:
+                    self.create_subscription(bat_cls, '/battery_state', self._on_k1_battery, qos_profile_sensor_data)
+                rs_cls = getattr(bi_msgs, 'RobotStatesMsg', None)
+                if rs_cls is not None:
+                    self.create_subscription(rs_cls, '/robot_states', self._on_k1_robot_states, qos_profile_sensor_data)
+                fd_cls = getattr(bi_msgs, 'FallDownState', None)
+                if fd_cls is not None:
+                    self.create_subscription(fd_cls, '/fall_down', self._on_k1_fall_down, qos_profile_sensor_data)
+            except ImportError:
+                pass
 
         def _on_clock(self, msg):
             store.set_sim_time(msg.clock.sec + msg.clock.nanosec * 1e-9)
@@ -787,6 +921,17 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
             # Convert REP-105 VIO odom (+X fwd, +Y left) to pitch display (+Y fwd, -X left)
             store.update_gt_odom(-p.y, p.x, p.z, yaw)
 
+        def _on_mcl_pose(self, msg):
+            if getattr(self, '_has_sim_gt', False):
+                return
+            now = time.monotonic()
+            if now - self._last_gt_t < 0.055:
+                return
+            self._last_gt_t = now
+            p, q = msg.pose.pose.position, msg.pose.pose.orientation
+            _, _, yaw = _quat_to_rpy(q.x, q.y, q.z, q.w)
+            store.update_gt_odom(-p.y, p.x, p.z, yaw)
+
         def _on_leg_status(self, msg):
             try:
                 store.update_leg_status(json.loads(msg.data))
@@ -819,6 +964,48 @@ def _start_ros_bridge(store: TelemetryStore, use_sim_time: bool, stop_ev: thread
 
         def _on_head_yaw_cmd(self, msg):
             store.update_head_yaw_cmd(msg.data)
+
+        def _on_k1_low_state(self, msg):
+            now = time.monotonic()
+            if now - self._last_low_t < 0.050:
+                return
+            self._last_low_t = now
+            raw_motors = getattr(msg, 'motor_state_parallel', None) or getattr(msg, 'motor_state_serial', None) or []
+            if not raw_motors:
+                return
+            out = {}
+            for idx, m in enumerate(raw_motors):
+                name = BOOSTER_K1_JOINTS[idx] if idx < len(BOOSTER_K1_JOINTS) else f'k1_motor_{idx}'
+                out[name] = {
+                    'idx': idx,
+                    'mode': int(getattr(m, 'mode', 0)),
+                    'q': round(float(getattr(m, 'q', 0.0)), 4),
+                    'dq': round(float(getattr(m, 'dq', 0.0)), 4),
+                    'tau_est': round(float(getattr(m, 'tau_est', 0.0)), 4),
+                    'temperature': float(getattr(m, 'temperature', 0.0)),
+                    'lost': int(getattr(m, 'lost', 0)),
+                }
+            store.update_k1_low_state(out)
+
+        def _on_k1_battery(self, msg):
+            store.update_k1_battery(
+                soc=getattr(msg, 'soc', 0.0),
+                voltage=getattr(msg, 'voltage', 0.0),
+                current=getattr(msg, 'current', 0.0),
+                avg_voltage=getattr(msg, 'average_voltage', None),
+            )
+
+        def _on_k1_robot_states(self, msg):
+            store.update_k1_robot_state(
+                current_mode=getattr(msg, 'current_mode', -1),
+                body_control=getattr(msg, 'current_body_control', None),
+            )
+
+        def _on_k1_fall_down(self, msg):
+            store.update_k1_fall_down(
+                state_code=getattr(msg, 'fall_down_state', 0),
+                recovery_available=getattr(msg, 'is_recovery_available', False),
+            )
 
         def _on_bt(self, msg):
             try:
@@ -1041,34 +1228,99 @@ class MotorProxy:
         return None
 
     def _fallback_status(self) -> dict:
+        now = time.monotonic()
         with self.store.lock:
             joints = dict(self.store.joints)
             vels = dict(self.store.joints_vel)
             effs = dict(self.store.joints_eff)
+            k1_motors = {k: dict(v) for k, v in self.store.k1_motors.items()}
+            k1_low_age = (now - self.store.k1_low_state_wall) if self.store.k1_low_state_wall > 0 else 999.0
+            k1_battery = dict(self.store.k1_battery) if self.store.k1_battery else None
+            k1_robot_state = dict(self.store.k1_robot_state) if self.store.k1_robot_state else None
+            k1_fall_down = dict(self.store.k1_fall_down) if self.store.k1_fall_down else None
             estop = self.store.estop
             safety = dict(self.store.safety)
-            stale_s = (time.monotonic() - self.store.last_rx_wall) if self.store.last_rx_wall > 0 else 999.0
-        online = bool(joints) and stale_s < 1.5
-        motors = [
-            {
-                'joint_name': name,
-                'motor_id': None,
-                'model': 'telemetry-only',
-                'can_interface': None,
-                'online': online,
-                'source_age_ms': round(stale_s * 1000.0, 1) if online else None,
-                'position_rad': pos,
-                'velocity_radps': vels.get(name),
-                'effort_nm': effs.get(name),
-                'temperature_c': None,
-                'temperature_source_age_ms': None,
+            stale_s = (now - self.store.last_rx_wall) if self.store.last_rx_wall > 0 else 999.0
+
+        is_k1 = bool(k1_motors) or any(
+            k in joints for k in ('left_knee_pitch_joint', 'aahead_yaw_joint', 'aaleft_shoulder_pitch_joint')
+        )
+        k1_low_online = bool(k1_motors) and k1_low_age < 1.5
+        online = (bool(joints) and stale_s < 1.5) or k1_low_online
+
+        if is_k1:
+            ordered_names = [n for n in BOOSTER_K1_JOINTS if n in joints or n in k1_motors]
+            for n in list(joints.keys()) + list(k1_motors.keys()):
+                if n not in ordered_names:
+                    ordered_names.append(n)
+            motors = []
+            max_temp_c = None
+            total_lost = 0
+            for idx, name in enumerate(ordered_names):
+                km = k1_motors.get(name)
+                pos = joints.get(name, km['q'] if km else None)
+                vel = vels.get(name, km['dq'] if km else None)
+                tau = km['tau_est'] if km is not None else effs.get(name)
+                temp = km['temperature'] if km is not None else None
+                lost = km['lost'] if km is not None else None
+                mode = km['mode'] if km is not None else None
+                if temp is not None:
+                    max_temp_c = temp if max_temp_c is None else max(max_temp_c, temp)
+                if lost is not None:
+                    total_lost += lost
+                m_age_ms = round((k1_low_age if k1_low_online else stale_s) * 1000.0, 1) if online else None
+                motors.append({
+                    'joint_name': name,
+                    'motor_id': km['idx'] if km is not None else idx,
+                    'model': 'Booster K1',
+                    'can_interface': None,
+                    'online': online,
+                    'source_age_ms': m_age_ms,
+                    'position_rad': pos,
+                    'velocity_radps': vel,
+                    'effort_nm': tau,
+                    'temperature_c': temp,
+                    'temperature_source_age_ms': round(k1_low_age * 1000.0, 1) if k1_low_online else None,
+                    'motor_mode': mode,
+                    'lost_packets': lost,
+                })
+            src_topic = (
+                '/low_state + /joint_states (Booster K1 read-only)'
+                if k1_low_online else '/joint_states (Booster K1 read-only)'
+            )
+            platform_hw = {
+                'platform': 'booster_k1',
+                'low_state_online': k1_low_online,
+                'battery': k1_battery,
+                'robot_state': k1_robot_state,
+                'fall_down': k1_fall_down,
+                'max_temp_c': max_temp_c,
+                'total_lost': total_lost,
             }
-            for name, pos in joints.items()
-        ]
+        else:
+            motors = [
+                {
+                    'joint_name': name,
+                    'motor_id': None,
+                    'model': 'telemetry-only',
+                    'can_interface': None,
+                    'online': online,
+                    'source_age_ms': round(stale_s * 1000.0, 1) if online else None,
+                    'position_rad': pos,
+                    'velocity_radps': vels.get(name),
+                    'effort_nm': effs.get(name),
+                    'temperature_c': None,
+                    'temperature_source_age_ms': None,
+                }
+                for name, pos in joints.items()
+            ]
+            src_topic = '/joint_states (Cyber-HUD read-only fallback)'
+            platform_hw = None
+
         sup_lvl = int(safety.get('level', -1))
         return {
             'domain_id': int(os.environ.get('ROS_DOMAIN_ID', '0') or 0),
-            'source_topic': '/joint_states (Cyber-HUD read-only fallback)',
+            'source_topic': src_topic,
             'connected': online,
             'estop': estop if sup_lvl >= 0 else None,
             'last_reported_estop': estop,
@@ -1076,6 +1328,7 @@ class MotorProxy:
             'supervisor_level': sup_lvl if sup_lvl >= 0 else None,
             'supervisor_message': safety.get('msg', 'waiting'),
             'motors': motors,
+            'platform_hw': platform_hw,
             'config': {'path': '', 'parameters': None, 'error': None},
             'control': {'connected': False, 'home_supported': False, 'zero_supported': False, 'busy': False},
             'bridge_proxy': {
@@ -1302,6 +1555,8 @@ def main():
     ap.add_argument('--jpeg-quality', type=int, default=75, help='Camera JPEG quality 30..95')
     ap.add_argument('--rgb-max-width', type=int, default=640,
                     help='Downscale RGB MJPEG stream to at most this width before JPEG encoding (0=no resize)')
+    ap.add_argument('--no-video', action='store_true',
+                    help='Disable RGB/Depth camera subscriptions and MJPEG streaming to minimize CPU/Wi-Fi load')
     ap.add_argument('--sim-time', action='store_true', help='Use /clock sim time in ROS 2 node')
     ap.add_argument('--motor-url', default='auto', help='Local motor_web_node URL or "auto" (probes 8081/8091/8080)')
     ap.add_argument('--enable-motor-actions', action='store_true',
@@ -1325,7 +1580,7 @@ def main():
     else:
         feeder = threading.Thread(
             target=_start_ros_bridge,
-            args=(store, args.sim_time, stop_ev),
+            args=(store, args.sim_time, stop_ev, not args.no_video),
             daemon=True,
         )
     feeder.start()

@@ -12,12 +12,27 @@
 #include <behaviortree_cpp/decorator_node.h>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
 #include <behaviortree_cpp/xml_parsing.h>
+#include <type_traits>
 #include <unordered_map>
 
 #include "humanoid_task_bt/bt_nodes.hpp"
 
 namespace humanoid_task_bt
 {
+
+namespace
+{
+
+std::unique_ptr<BT::Groot2Publisher> makeGroot2Publisher(BT::Tree& tree, unsigned port)
+{
+  if constexpr (std::is_constructible_v<BT::Groot2Publisher, BT::Tree&, unsigned, const char*>) {
+    return std::make_unique<BT::Groot2Publisher>(tree, port, "127.0.0.1");
+  } else {
+    return std::make_unique<BT::Groot2Publisher>(tree, port);
+  }
+}
+
+}  // namespace
 
 class TickStatusTracker : public BT::StatusChangeLogger
 {
@@ -28,8 +43,21 @@ public:
 
   ~TickStatusTracker() override
   {
-    unsubscribeFromTreeChanges();
+    unsubscribeIfPresent(this, 0);
   }
+
+private:
+  template <typename Self>
+  static auto unsubscribeIfPresent(Self* self, int)
+      -> decltype(self->unsubscribeFromTreeChanges(), void())
+  {
+    self->unsubscribeFromTreeChanges();
+  }
+
+  template <typename Self>
+  static void unsubscribeIfPresent(Self*, ...) {}
+
+public:
 
   void beginTick()
   {
@@ -178,7 +206,7 @@ SoccerBehaviorTree::SoccerBehaviorTree(const std::string& xml_path,
   tree_ = factory_.createTreeFromFile(xml_path);
   status_tracker_ = std::make_unique<TickStatusTracker>(tree_.rootNode());
   if (enable_groot2) {
-    groot2_ = std::make_unique<BT::Groot2Publisher>(tree_, groot2_port, "127.0.0.1");
+    groot2_ = makeGroot2Publisher(tree_, groot2_port);
   }
 }
 
@@ -409,7 +437,7 @@ bool SoccerBehaviorTree::reloadFromXmlText(const std::string& xml_text, std::str
 
   if (enable_groot2_) {
     try {
-      groot2_ = std::make_unique<BT::Groot2Publisher>(tree_, groot2_port_, "127.0.0.1");
+      groot2_ = makeGroot2Publisher(tree_, groot2_port_);
     } catch (const std::exception& e) {
       groot2_.reset();
       if (error_out != nullptr) {

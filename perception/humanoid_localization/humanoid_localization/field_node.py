@@ -183,10 +183,16 @@ class FieldLocalizer(Node):
         self.status_pub = self.create_publisher(String, '/localization/global_status', 2)
         self.features_pub = self.create_publisher(PoseArray, '/localization/field_features', 2)
         self.create_subscription(Odometry, p['odom_topic'], self._on_odom, qos_profile_sensor_data)
-        from vision_msgs.msg import Detection2DArray
         # BEST_EFFORT matches both BEST_EFFORT (ball_detection_node) and RELIABLE (Isaac) publishers.
         best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
-        self.create_subscription(Detection2DArray, p['detections_topic'], self._on_detections, best_effort)
+        try:
+            from vision_msgs.msg import Detection2DArray
+            self.create_subscription(Detection2DArray, p['detections_topic'], self._on_detections, best_effort)
+        except ImportError:
+            self.get_logger().warn(
+                'vision_msgs not installed; field_localizer running without Detection2DArray '
+                '(motion update from odom + optional seg_mask still active)'
+            )
         if bool(p['use_line_seg']) and str(p['seg_mask_topic']).strip():
             self.create_subscription(Image, p['seg_mask_topic'], self._on_seg_mask, best_effort)
         self.create_subscription(Image, p['depth_topic'], self._on_depth, best_effort)

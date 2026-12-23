@@ -192,7 +192,7 @@ public:
   }
 
 private:
-  double nowSec() const
+  double nowSec()
   {
     return get_clock()->now().seconds();
   }

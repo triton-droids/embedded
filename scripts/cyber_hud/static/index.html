@@ -634,6 +634,7 @@
           <div class="panel-body">
             <div class="m-control-state readonly" id="mControlState">READ-ONLY · checking ROS admission…</div>
             <div class="m-help" id="mBackendStatus">Checking motor_web_node admission service…</div>
+            <div id="mTritonBtnGroup">
             <div class="m-btn-row">
               <button class="m-btn primary" id="mEnableBtn" disabled>Selected · Enable</button>
               <button class="m-btn danger" id="mDisableBtn" disabled>Selected · Disable</button>
@@ -654,6 +655,7 @@
               <button class="m-btn primary" id="mReleaseBtn" disabled>Release Gantry (GANTRY → STAND)</button>
             </div>
             <div class="m-help">Every command opens a mandatory review checklist and submits through <code>control_core</code> / <code>mode_manager</code> ROS admission.</div>
+            </div>
           </div>
         </section>
 
@@ -747,6 +749,22 @@
     ['right_shoulder_pitch_joint', 'R_sh_p'], ['right_shoulder_roll_joint', 'R_sh_r'],
     ['right_shoulder_yaw_joint', 'R_sh_y'], ['right_elbow_joint', 'R_elbow'],
   ];
+  const K1_LEG_JOINTS = [
+    ['left_hip_pitch_joint', 'L_hp'], ['left_hip_roll_joint', 'L_hr'], ['left_hip_yaw_joint', 'L_hy'],
+    ['left_knee_pitch_joint', 'L_kn'], ['left_ankle_pitch_joint', 'L_ap'], ['left_ankle_roll_joint', 'L_ar'],
+    ['right_hip_pitch_joint', 'R_hp'], ['right_hip_roll_joint', 'R_hr'], ['right_hip_yaw_joint', 'R_hy'],
+    ['right_knee_pitch_joint', 'R_kn'], ['right_ankle_pitch_joint', 'R_ap'], ['right_ankle_roll_joint', 'R_ar'],
+  ];
+  const K1_ARM_HEAD_JOINTS = [
+    ['aaleft_shoulder_pitch_joint', 'L_sp'], ['left_shoulder_roll_joint', 'L_sr'],
+    ['left_elbow_pitch_joint', 'L_ep'], ['left_elbow_yaw_joint', 'L_ey'],
+    ['aaright_shoulder_pitch_joint', 'R_sp'], ['right_shoulder_roll_joint', 'R_sr'],
+    ['right_elbow_pitch_joint', 'R_ep'], ['right_elbow_yaw_joint', 'R_ey'],
+    ['aahead_yaw_joint', 'H_yaw'], ['aahead_pitch_joint', 'H_pit'],
+  ];
+  function isK1Joints(js) {
+    return !!(js && ('left_knee_pitch_joint' in js || 'aahead_yaw_joint' in js || 'aaleft_shoulder_pitch_joint' in js));
+  }
 
   // 3D Orbit Camera State (Panel 01)
   const cam3d = { yaw: -0.68, pitch: 0.44, dist: 3.1, drag: false, lx: 0, ly: 0 };
@@ -774,8 +792,13 @@
 
   document.getElementById('jointTabBtn').onclick = (e) => {
     showArms = !showArms;
-    e.target.textContent = showArms ? 'Show: 8-DOF Arms' : 'Show: 10-DOF Legs';
-    document.getElementById('jointsTitle').textContent = showArms ? '8-DOF ARM JOINTS (/joint_states)' : '10-DOF LEG JOINTS (/joint_states)';
+    const k1 = isK1Joints(state?.joints);
+    e.target.textContent = showArms
+      ? (k1 ? 'Show: 10-DOF Upper' : 'Show: 8-DOF Arms')
+      : (k1 ? 'Show: 12-DOF Legs' : 'Show: 10-DOF Legs');
+    document.getElementById('jointsTitle').textContent = showArms
+      ? (k1 ? 'K1 10-DOF ARM+HEAD (/joint_states)' : '8-DOF ARM JOINTS (/joint_states)')
+      : (k1 ? 'K1 12-DOF LEG JOINTS (/joint_states)' : '10-DOF LEG JOINTS (/joint_states)');
   };
 
   const stillMode = params.get('still') === '1';
@@ -846,9 +869,36 @@
   // ---------------- Coordinate Conversion (REP-105 odom -> pitch world) ----------------
   function odomToWorld(ox, oy) { return [-oy, ox]; }
 
+  function resolveBallWorld(st, rpos) {
+    const wm = st?.ball_status?.world_model || {};
+    const wmStat = String(wm.status || wm.state || '').toLowerCase();
+    const wmActive = wmStat === 'tracking' || wmStat === 'coasting';
+    const bo = wm.position || wm.ball_odom || wm.position_odom;
+    const lo = st?.leg_odom, go = st?.gt_odom;
+    if (wmActive && Array.isArray(bo) && bo.length >= 2) {
+      if (go && lo) {
+        // Align odom-frame ball offset onto robot's MCL global pose in HUD world (+Y fwd, -X left)
+        const dx = bo[0] - lo[0], dy = bo[1] - lo[1];
+        return [rpos[0] - dy, rpos[1] + dx];
+      }
+      return odomToWorld(bo[0], bo[1]);
+    }
+    if (st?.ball_3d) {
+      const fwdM = st.ball_3d[2], rightM = st.ball_3d[0];
+      if (Math.hypot(fwdM, rightM) > 0.05 && Math.hypot(fwdM, rightM) < 5.5) {
+        const yawW = lo ? lo[3] : (go ? go[3] : 0);
+        return [
+          rpos[0] + rightM * Math.cos(yawW) - fwdM * Math.sin(yawW),
+          rpos[1] + rightM * Math.sin(yawW) + fwdM * Math.cos(yawW),
+        ];
+      }
+    }
+    return null;
+  }
+
   // ---------------- DOM Updates (Header, BT, Cards, FSM, Gates, Joints) ----------------
   function updateDom(st) {
-    const dof = st.is_full_body ? 'FULL-BODY 18-DOF' : 'BIPED 10+2 DOF';
+    const dof = isK1Joints(st.joints) ? 'BOOSTER K1 22-DOF' : (st.is_full_body ? 'FULL-BODY 18-DOF' : 'BIPED 10+2 DOF');
     const src = st.source === 'replay' ? 'REPLAY STREAM' : 'ROS 2 LIVE';
     document.getElementById('subline').textContent =
       `${dof} | ${src} (${sseFps} Hz SSE) | BT.CPP + ROUTE-B STVL SLAM + A* DETOUR + LEG ODOM`;
@@ -1021,7 +1071,7 @@
       ['AVOIDANCE B', true, 'FAIL-CLOSED'],
       ['BT SOCCERMAIN', hlLow !== 'safety', btHl],
       ['WALK / RECOVERY', !isFall && !isRec, walkVal],
-      ['KINEMATICS', true, st.is_full_body ? '18-DOF FULL BODY' : '10+2 DOF BIPED'],
+      ['KINEMATICS', true, isK1Joints(st.joints) ? 'K1 22-DOF FULL BODY' : (st.is_full_body ? '18-DOF FULL BODY' : '10+2 DOF BIPED')],
     ];
     document.getElementById('gatesGrid').innerHTML = gates.map(([name, ok, val]) => {
       const col = ok ? 'var(--emerald)'
@@ -1031,14 +1081,18 @@
     }).join('');
 
     // Panel 06 Joint Bars
-    const jList = showArms ? ARM_JOINTS : LEG_JOINTS;
     const js = st.joints || {};
+    const k1 = isK1Joints(js);
+    const jList = k1 ? (showArms ? K1_ARM_HEAD_JOINTS : K1_LEG_JOINTS) : (showArms ? ARM_JOINTS : LEG_JOINTS);
+    document.getElementById('jointsTitle').textContent = showArms
+      ? (k1 ? 'K1 10-DOF ARM+HEAD (/joint_states)' : '8-DOF ARM JOINTS (/joint_states)')
+      : (k1 ? 'K1 12-DOF LEG JOINTS (/joint_states)' : '10-DOF LEG JOINTS (/joint_states)');
     document.getElementById('jointsList').innerHTML = jList.map(([full, short]) => {
       const v = Number(js[full] || 0);
       const pct = Math.max(-1, Math.min(1, v / 1.5)) * 50;
       const left = pct >= 0 ? 50 : (50 + pct);
       const width = Math.max(1.5, Math.abs(pct));
-      const col = full.startsWith('left') ? 'var(--cyan)' : 'var(--emerald)';
+      const col = full.includes('head') ? 'var(--amber)' : (full.includes('left') ? 'var(--cyan)' : 'var(--emerald)');
       return `<div class="j-row"><span>${short}</span><div class="j-bar-bg"><div class="j-bar-mid"></div><div class="j-bar-fill" style="left:${left}%;width:${width}%;background:${col}"></div></div><span class="j-val">${v >= 0 ? '+' : ''}${v.toFixed(2)}</span></div>`;
     }).join('');
   }
@@ -1142,77 +1196,187 @@
       }
     }
 
-    // Articulated 18-DOF Humanoid Skeleton driven live by IMU + joint_states
+    // Articulated Humanoid Skeleton driven live by IMU + joint_states
     const rYaw = go ? go[3] : (lo ? lo[3] + Math.PI / 2 : 0);
-    const toW = (loc) => {
-      const rot = rotRPY(loc, imu.r || 0, imu.p || 0, rYaw);
-      return [rpos[0] + rot[0], rpos[1] + rot[1], Math.max(0.02, torsoZ + rot[2])];
-    };
-    const pelvis = toW([0, 0, 0]);
-    const chest = toW([0, 0, 0.28]);
-    const head = toW([0, 0, 0.42]);
-    // Legs (simplified FK from real thigh / hip2 / knee joint names)
-    function legChain(side) {
-      const s = side === 'left' ? 1 : -1;
-      const hp = Number(js[`${side}_thigh_joint`] ?? js[`${side}_hip_pitch_joint`] ?? 0);
-      const hr = Number(js[`${side}_hip2_joint`] ?? js[`${side}_hip_roll_joint`] ?? 0);
-      const kn = Number(js[`${side}_knee_joint`] ?? 0);
-      const hipL = [s * 0.11, 0, -0.04];
-      const thigh = [s * 0.11 + Math.sin(hr) * 0.18, Math.sin(hp) * 0.26, -0.04 - Math.cos(hp) * 0.26];
-      const shinA = hp + kn;
-      const foot = [thigh[0], thigh[1] + Math.sin(shinA) * 0.26, thigh[2] - Math.cos(shinA) * 0.26];
-      const pHip = toW(hipL), pKnee = toW(thigh), pFoot = toW(foot);
-      const col = side === 'left' ? '#22d3ee' : '#34d399';
-      line3(pelvis, pHip, '#94a3b8', 3);
-      line3(pHip, pKnee, col, 4.5);
-      line3(pKnee, pFoot, col, 4.2);
-      const pf = proj(pFoot);
-      if (pf) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(pf[0], pf[1], 4, 0, Math.PI * 2); ctx.fill(); }
-    }
-    function armChain(side) {
-      const s = side === 'left' ? 1 : -1;
-      const sp = Number(js[`${side}_shoulder_pitch_joint`] || 0);
-      const sr = Number(js[`${side}_shoulder_roll_joint`] || 0);
-      const el = Number(js[`${side}_elbow_joint`] || -0.3);
-      const shL = [s * 0.19, 0, 0.25];
-      const elb = [s * (0.19 + 0.06 + Math.sin(sr) * 0.14), Math.sin(sp) * 0.20, 0.25 - Math.cos(sp) * 0.20];
-      const hand = [elb[0], elb[1] + Math.sin(sp + el) * 0.18, elb[2] - Math.cos(sp + el) * 0.18];
-      const pSh = toW(shL), pEl = toW(elb), pHa = toW(hand);
-      line3(chest, pSh, '#cbd5e1', 3);
-      line3(pSh, pEl, '#f59e0b', 3.4);
-      line3(pEl, pHa, '#fbbf24', 3.0);
-    }
     // Shadow under robot
     const pShad = proj([rpos[0], rpos[1], 0.01]);
     if (pShad) {
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
       ctx.beginPath(); ctx.ellipse(pShad[0], pShad[1], 24, 11, 0, 0, Math.PI * 2); ctx.fill();
     }
-    legChain('left'); legChain('right');
-    line3(pelvis, chest, '#e2e8f0', 6.5);
-    line3(chest, head, '#e2e8f0', 4.5);
-    if (!st || st.is_full_body) { armChain('left'); armChain('right'); }
-    const pHead = proj(head);
-    if (pHead) {
-      ctx.fillStyle = '#e2e8f0'; ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(pHead[0], pHead[1], Math.max(6, 26 / pHead[2]), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    }
 
-    // Ball in 3D (world +Y is robot forward when rYaw=0; ball_3d is camera optical [right, down, forward])
-    const wm = st?.ball_status?.world_model || {};
-    const bo = wm.position || wm.ball_odom || wm.position_odom;
-    let bWorld = null;
-    if (Array.isArray(bo) && bo.length >= 2) bWorld = odomToWorld(bo[0], bo[1]);
-    else if (st?.ball_3d) {
-      const fwdM = st.ball_3d[2], rightM = st.ball_3d[0];
-      if (Math.hypot(fwdM, rightM) > 0.05 && Math.hypot(fwdM, rightM) < 5.5) {
-        const yawW = go ? go[3] : (lo ? lo[3] : 0);
-        bWorld = [
-          rpos[0] + rightM * Math.cos(yawW) - fwdM * Math.sin(yawW),
-          rpos[1] + rightM * Math.sin(yawW) + fwdM * Math.cos(yawW),
-        ];
+    if (isK1Joints(js)) {
+      // Exact Booster K1 22-DoF Forward Kinematics in REP-103 trunk frame (+X fwd, +Y left, +Z up),
+      // verified against K1_22dof.xml joint origins and axes.
+      const matMul = (A, B) => [
+        [A[0][0]*B[0][0]+A[0][1]*B[1][0]+A[0][2]*B[2][0], A[0][0]*B[0][1]+A[0][1]*B[1][1]+A[0][2]*B[2][1], A[0][0]*B[0][2]+A[0][1]*B[1][2]+A[0][2]*B[2][2]],
+        [A[1][0]*B[0][0]+A[1][1]*B[1][0]+A[1][2]*B[2][0], A[1][0]*B[0][1]+A[1][1]*B[1][1]+A[1][2]*B[2][1], A[1][0]*B[0][2]+A[1][1]*B[1][2]+A[1][2]*B[2][2]],
+        [A[2][0]*B[0][0]+A[2][1]*B[1][0]+A[2][2]*B[2][0], A[2][0]*B[0][1]+A[2][1]*B[1][1]+A[2][2]*B[2][1], A[2][0]*B[0][2]+A[2][1]*B[1][2]+A[2][2]*B[2][2]],
+      ];
+      const matVec = (M, v) => [
+        M[0][0]*v[0] + M[0][1]*v[1] + M[0][2]*v[2],
+        M[1][0]*v[0] + M[1][1]*v[1] + M[1][2]*v[2],
+        M[2][0]*v[0] + M[2][1]*v[1] + M[2][2]*v[2],
+      ];
+      const addV = (a, b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]];
+      const Rx = (a) => { const c = Math.cos(a), s = Math.sin(a); return [[1,0,0],[0,c,-s],[0,s,c]]; };
+      const Ry = (a) => { const c = Math.cos(a), s = Math.sin(a); return [[c,0,s],[0,1,0],[-s,0,c]]; };
+      const Rz = (a) => { const c = Math.cos(a), s = Math.sin(a); return [[c,-s,0],[s,c,0],[0,0,1]]; };
+
+      // Build all keypoints in trunk REP-103 frame first
+      const pts = {};
+      pts.pelvis = [0, 0, -0.05];
+      pts.trunk = [0, 0, 0.08];
+      pts.chest = [0, 0, 0.19];
+      pts.neck = [0.0056, 0, 0.2149];
+      const hyaw = Number(js.aahead_yaw_joint || 0);
+      const hpit = Number(js.aahead_pitch_joint || 0);
+      const Rh1 = Rz(hyaw);
+      const pHeadPitch = addV(pts.neck, matVec(Rh1, [0, 0, 0.033]));
+      const Rh2 = matMul(Rh1, Ry(hpit));
+      pts.head = addV(pHeadPitch, matVec(Rh2, [0.02, 0, 0.085]));
+      pts.gaze = addV(pts.head, matVec(Rh2, [0.14, 0, 0]));
+
+      for (const side of ['left', 'right']) {
+        const s = side === 'left' ? 1 : -1;
+        const hp = Number(js[`${side}_hip_pitch_joint`] || 0);
+        const hr = Number(js[`${side}_hip_roll_joint`] || 0);
+        const hy = Number(js[`${side}_hip_yaw_joint`] || 0);
+        const kn = Number(js[`${side}_knee_pitch_joint`] || 0);
+        const ap = Number(js[`${side}_ankle_pitch_joint`] || 0);
+        const ar = Number(js[`${side}_ankle_roll_joint`] || 0);
+        const hip = [0, s * 0.096, -0.077];
+        const R1 = Ry(hp);
+        const hipR = addV(hip, matVec(R1, [0, 0, -0.026]));
+        const R2 = matMul(R1, Rx(hr));
+        const hipY = addV(hipR, matVec(R2, [0.012, 0, -0.0485]));
+        const R3 = matMul(R2, Rz(hy));
+        const knee = addV(hipY, matVec(R3, [-0.014, 0, -0.117]));
+        const R4 = matMul(R3, Ry(kn));
+        const ankle = addV(knee, matVec(R4, [0, 0, -0.2452]));
+        const R5 = matMul(matMul(R4, Ry(ap)), Rx(ar));
+        const heel = addV(ankle, matVec(R5, [-0.05, 0, -0.035]));
+        const toe = addV(ankle, matVec(R5, [0.11, 0, -0.035]));
+        pts[`${side}_hip`] = hip;
+        pts[`${side}_knee`] = knee;
+        pts[`${side}_ankle`] = ankle;
+        pts[`${side}_heel`] = heel;
+        pts[`${side}_toe`] = toe;
+
+        const sp = Number(js[`aa${side}_shoulder_pitch_joint`] || 0);
+        const sr = Number(js[`${side}_shoulder_roll_joint`] || 0);
+        const ep = Number(js[`${side}_elbow_pitch_joint`] || 0);
+        const ey = Number(js[`${side}_elbow_yaw_joint`] || 0);
+        const sh = [0, s * 0.077, 0.1845];
+        const Ra1 = Ry(sp);
+        const shR = addV(sh, matVec(Ra1, [0.0025, s * 0.068, -0.0135]));
+        const Ra2 = matMul(Ra1, Rx(sr));
+        const elbP = addV(shR, matVec(Ra2, [0, s * 0.0444, 0]));
+        const Ra3 = matMul(Ra2, Ry(ep));
+        const elbY = addV(elbP, matVec(Ra3, [0, s * 0.1215, 0]));
+        const Ra4 = matMul(Ra3, Rz(ey));
+        const hand = addV(elbY, matVec(Ra4, [0, s * 0.16, 0]));
+        pts[`${side}_sh`] = sh;
+        pts[`${side}_elb`] = elbY;
+        pts[`${side}_hand`] = hand;
+      }
+
+      // Rotate trunk REP-103 by IMU (Ry(pitch)*Rx(roll)) then heading yaw into HUD world (+Y fwd, +X right)
+      const headingRep = lo ? lo[3] : (go ? go[3] : 0);
+      const R_att = matMul(Ry(imu.p || 0), Rx(imu.r || 0));
+      const R_world = matMul(Rz(headingRep), R_att);
+      const rotPts = {};
+      let minZ = Infinity;
+      for (const [k, v] of Object.entries(pts)) {
+        const rw = matVec(R_world, v);
+        rotPts[k] = rw;
+        if (k !== 'gaze' && rw[2] < minZ) minZ = rw[2];
+      }
+      const zShift = (go && go[2] > 0.08) ? go[2] : (0.02 - minZ);
+      const wPt = (k) => {
+        const rw = rotPts[k];
+        // Map REP-103 (+X fwd, +Y left) -> HUD world (+Y fwd, -X left)
+        return [rpos[0] - rw[1], rpos[1] + rw[0], Math.max(0.01, rw[2] + zShift)];
+      };
+
+      // Draw K1 legs + feet
+      for (const side of ['left', 'right']) {
+        const col = side === 'left' ? '#22d3ee' : '#34d399';
+        line3(wPt('pelvis'), wPt(`${side}_hip`), '#94a3b8', 3);
+        line3(wPt(`${side}_hip`), wPt(`${side}_knee`), col, 4.5);
+        line3(wPt(`${side}_knee`), wPt(`${side}_ankle`), col, 4.2);
+        line3(wPt(`${side}_heel`), wPt(`${side}_toe`), col, 4.0);
+        const pa = proj(wPt(`${side}_ankle`));
+        if (pa) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(pa[0], pa[1], 3.5, 0, Math.PI * 2); ctx.fill(); }
+      }
+      // Draw K1 torso + head + gaze arrow
+      line3(wPt('pelvis'), wPt('chest'), '#e2e8f0', 6.5);
+      line3(wPt('chest'), wPt('neck'), '#e2e8f0', 4.5);
+      line3(wPt('neck'), wPt('head'), '#e2e8f0', 4.0);
+      line3(wPt('head'), wPt('gaze'), '#38bdf8', 2.4);
+      // Draw K1 arms
+      for (const side of ['left', 'right']) {
+        line3(wPt('chest'), wPt(`${side}_sh`), '#cbd5e1', 3);
+        line3(wPt(`${side}_sh`), wPt(`${side}_elb`), '#f59e0b', 3.4);
+        line3(wPt(`${side}_elb`), wPt(`${side}_hand`), '#fbbf24', 3.0);
+      }
+      const pHead = proj(wPt('head'));
+      if (pHead) {
+        ctx.fillStyle = '#e2e8f0'; ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(pHead[0], pHead[1], Math.max(6, 26 / pHead[2]), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    } else {
+      const toW = (loc) => {
+        const rot = rotRPY(loc, imu.r || 0, imu.p || 0, rYaw);
+        return [rpos[0] + rot[0], rpos[1] + rot[1], Math.max(0.02, torsoZ + rot[2])];
+      };
+      const pelvis = toW([0, 0, 0]);
+      const chest = toW([0, 0, 0.28]);
+      const head = toW([0, 0, 0.42]);
+      // Legs (simplified FK from Triton thigh / hip2 / knee joint names)
+      function legChain(side) {
+        const s = side === 'left' ? 1 : -1;
+        const hp = Number(js[`${side}_thigh_joint`] ?? js[`${side}_hip_pitch_joint`] ?? 0);
+        const hr = Number(js[`${side}_hip2_joint`] ?? js[`${side}_hip_roll_joint`] ?? 0);
+        const kn = Number(js[`${side}_knee_joint`] ?? 0);
+        const hipL = [s * 0.11, 0, -0.04];
+        const thigh = [s * 0.11 + Math.sin(hr) * 0.18, Math.sin(hp) * 0.26, -0.04 - Math.cos(hp) * 0.26];
+        const shinA = hp + kn;
+        const foot = [thigh[0], thigh[1] + Math.sin(shinA) * 0.26, thigh[2] - Math.cos(shinA) * 0.26];
+        const pHip = toW(hipL), pKnee = toW(thigh), pFoot = toW(foot);
+        const col = side === 'left' ? '#22d3ee' : '#34d399';
+        line3(pelvis, pHip, '#94a3b8', 3);
+        line3(pHip, pKnee, col, 4.5);
+        line3(pKnee, pFoot, col, 4.2);
+        const pf = proj(pFoot);
+        if (pf) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(pf[0], pf[1], 4, 0, Math.PI * 2); ctx.fill(); }
+      }
+      function armChain(side) {
+        const s = side === 'left' ? 1 : -1;
+        const sp = Number(js[`${side}_shoulder_pitch_joint`] || 0);
+        const sr = Number(js[`${side}_shoulder_roll_joint`] || 0);
+        const el = Number(js[`${side}_elbow_joint`] || -0.3);
+        const shL = [s * 0.19, 0, 0.25];
+        const elb = [s * (0.19 + 0.06 + Math.sin(sr) * 0.14), Math.sin(sp) * 0.20, 0.25 - Math.cos(sp) * 0.20];
+        const hand = [elb[0], elb[1] + Math.sin(sp + el) * 0.18, elb[2] - Math.cos(sp + el) * 0.18];
+        const pSh = toW(shL), pEl = toW(elb), pHa = toW(hand);
+        line3(chest, pSh, '#cbd5e1', 3);
+        line3(pSh, pEl, '#f59e0b', 3.4);
+        line3(pEl, pHa, '#fbbf24', 3.0);
+      }
+      legChain('left'); legChain('right');
+      line3(pelvis, chest, '#e2e8f0', 6.5);
+      line3(chest, head, '#e2e8f0', 4.5);
+      if (!st || st.is_full_body) { armChain('left'); armChain('right'); }
+      const pHead = proj(head);
+      if (pHead) {
+        ctx.fillStyle = '#e2e8f0'; ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(pHead[0], pHead[1], Math.max(6, 26 / pHead[2]), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
     }
+
+    // Ball in 3D (only render active tracking/coasting WorldModel or fresh ball_3d)
+    const bWorld = resolveBallWorld(st, rpos);
     if (bWorld) {
       const pb = proj([bWorld[0], bWorld[1], 0.11]);
       if (pb) {
@@ -1359,12 +1523,10 @@
     ctx.fillStyle = '#22d3ee';
     ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2); ctx.fill();
 
-    // Ball marker on SLAM tactical map
-    const wmMap = state.ball_status?.world_model || {};
-    const bOdom = wmMap.position || wmMap.ball_odom || wmMap.position_odom;
-    if (Array.isArray(bOdom) && bOdom.length >= 2) {
-      const [bwx, bwy] = odomToWorld(bOdom[0], bOdom[1]);
-      const [bpx, bpy] = toPx(bwx, bwy);
+    // Ball marker on SLAM tactical map (only when actively tracked/coasting or fresh ball_3d)
+    const bMap = resolveBallWorld(state, rWorld);
+    if (bMap) {
+      const [bpx, bpy] = toPx(bMap[0], bMap[1]);
       ctx.fillStyle = '#f59e0b'; ctx.strokeStyle = '#fef3c7'; ctx.lineWidth = 1.8;
       ctx.beginPath(); ctx.arc(bpx, bpy, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
@@ -1398,7 +1560,8 @@
       ctx.save();
       ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.clip();
       ctx.translate(cx, cy); ctx.rotate(-(imu.r || 0));
-      const pOff = Math.max(-rad, Math.min(rad, (imu.p || 0) * rad * 1.1));
+      // REP-103 (+X fwd, +Y left, +Z up): +pitch = nose down -> horizon moves UP (negative canvas Y, more ground visible)
+      const pOff = Math.max(-rad, Math.min(rad, -(imu.p || 0) * rad * 1.1));
       ctx.fillStyle = '#1b3552'; ctx.fillRect(-rad * 2, -rad * 2, rad * 4, rad * 2 + pOff);
       ctx.fillStyle = '#4a3320'; ctx.fillRect(-rad * 2, pOff, rad * 4, rad * 2);
       ctx.strokeStyle = '#fde047'; ctx.lineWidth = 1.5;
@@ -1423,8 +1586,9 @@
       ctx.strokeStyle = '#293a50'; ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
       const hjs = state?.head_js || {};
-      const yaw = Number(hjs.head_yaw_joint || hjs.neck_yaw || state?.head_yaw_cmd || 0);
-      const pit = Number(hjs.head_pitch_joint || hjs.neck_pitch || hjs.head_tilt_joint || 0);
+      const jsAll = state?.joints || {};
+      const yaw = Number(jsAll.aahead_yaw_joint ?? hjs.head_yaw_joint ?? hjs.neck_yaw ?? state?.head_yaw_cmd ?? 0);
+      const pit = Number(jsAll.aahead_pitch_joint ?? hjs.head_pitch_joint ?? hjs.neck_pitch ?? hjs.head_tilt_joint ?? 0);
       const ang = -Math.PI * 0.5 - yaw;
       ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 2.4;
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(ang) * rad * 0.88, cy + Math.sin(ang) * rad * 0.88); ctx.stroke();
@@ -1508,7 +1672,7 @@
     },
   };
 
-  let mMotors = [], mControl = {}, mModeMgr = {}, mBridgeProxy = {}, mEstopReleased = false, mTransportLive = false;
+  let mMotors = [], mControl = {}, mModeMgr = {}, mBridgeProxy = {}, mPlatformHw = null, mEstopReleased = false, mTransportLive = false;
   let mSelected = '', mSubmitting = false, mReviewAction = null, mReviewJoint = '', mReviewAll = false, mCfgSig = '';
   let mColSig = '';
   const mJointHist = new Map();
@@ -1595,14 +1759,26 @@
 
   function mUpdateSelection() {
     const m = mSelectedObj();
+    const isK1Hw = mPlatformHw?.platform === 'booster_k1' || mMotors.some(x => x.model === 'Booster K1' || x.joint_name === 'left_knee_pitch_joint');
     mEl('mJointSelect').value = m ? mSelected : '';
-    mEl('mJointIdentity').textContent = m ? `${m.can_interface ?? 'CAN —'} · ID ${m.motor_id ?? '—'} · ${m.model ?? '—'}` : 'No joint selected';
+    if (!m) {
+      mEl('mJointIdentity').textContent = 'No joint selected';
+    } else if (isK1Hw) {
+      const tempTxt = Number.isFinite(m.temperature_c) ? `${m.temperature_c.toFixed(0)}°C` : '—';
+      const lostTxt = m.lost_packets != null ? `lost ${m.lost_packets}` : 'lost —';
+      mEl('mJointIdentity').textContent = `K1 #${m.motor_id ?? '—'} · ${tempTxt} · ${lostTxt}`;
+    } else {
+      mEl('mJointIdentity').textContent = `${m.can_interface ?? 'CAN —'} · ID ${m.motor_id ?? '—'} · ${m.model ?? '—'}`;
+    }
     mEl('mJointPos').textContent = mFmt(m?.position_rad);
     mEl('mJointVel').textContent = mFmt(m?.velocity_radps);
     mEl('mJointTau').textContent = mFmt(m?.effort_nm);
     mEl('mJointFresh').textContent = !m ? 'Unknown' : (!mTransportLive ? 'Disconnected' : (m.online ? `Live · ${mFmt(m.source_age_ms)} ms` : 'Offline / stale'));
     for (const row of mEl('mMotorRows').children) row.classList.toggle('selected', row.dataset.joint === mSelected);
     mDrawSparkline();
+
+    const btnGroup = mEl('mTritonBtnGroup');
+    if (btnGroup) btnGroup.style.display = (isK1Hw && !mBridgeProxy?.upstream_connected) ? 'none' : '';
 
     const actionsAllowed = Boolean(mBridgeProxy?.actions_enabled) && Boolean(mBridgeProxy?.upstream_connected);
     const sameOrigin = (location.protocol !== 'file:') && (baseUrl === location.origin);
@@ -1611,7 +1787,10 @@
 
     const cs = mEl('mControlState');
     if (cs) {
-      if (ctrlOk && mEstopReleased) {
+      if (isK1Hw && !mBridgeProxy?.upstream_connected) {
+        cs.className = 'm-control-state readonly';
+        cs.textContent = 'BOOSTER K1 READ-ONLY · live hardware telemetry';
+      } else if (ctrlOk && mEstopReleased) {
         cs.className = 'm-control-state ready';
         cs.textContent = 'ADMISSION READY · ROS control_core online';
       } else if (ctrlOk && !mEstopReleased) {
@@ -1629,16 +1808,20 @@
       }
     }
 
-    mEl('mActionsModeTag').textContent = !mBridgeProxy?.upstream_connected
-      ? 'FALLBACK READ-ONLY'
-      : (!mBridgeProxy?.actions_enabled ? 'BRIDGE READ-ONLY' : (!sameOrigin ? 'SAME-ORIGIN ONLY' : 'ADMISSION READY'));
-    mEl('mBackendStatus').textContent = !mBridgeProxy?.upstream_connected
-      ? 'motor_web_node not detected locally; showing read-only /joint_states feedback.'
-      : (!mBridgeProxy?.actions_enabled
-        ? 'Connected to motor_web_node (read-only). Start bridge with --enable-motor-actions to enable commands.'
-        : (!sameOrigin
-          ? 'Cross-origin page: open directly via http://<robot-ip>:8090/ for same-origin motor actions.'
-          : (mControl.connected ? 'ROS control_core admission service connected.' : 'ROS control_core service unavailable.')));
+    mEl('mActionsModeTag').textContent = (isK1Hw && !mBridgeProxy?.upstream_connected)
+      ? 'K1 TELEMETRY'
+      : (!mBridgeProxy?.upstream_connected
+        ? 'FALLBACK READ-ONLY'
+        : (!mBridgeProxy?.actions_enabled ? 'BRIDGE READ-ONLY' : (!sameOrigin ? 'SAME-ORIGIN ONLY' : 'ADMISSION READY')));
+    mEl('mBackendStatus').textContent = (isK1Hw && !mBridgeProxy?.upstream_connected)
+      ? 'Booster K1 motors are controlled by booster_deploy or booster_platform_adapter (not Triton CAN motor_web_node). This panel stays strictly read-only for thermal, torque, and packet-loss monitoring.'
+      : (!mBridgeProxy?.upstream_connected
+        ? 'motor_web_node not detected locally; showing read-only /joint_states feedback.'
+        : (!mBridgeProxy?.actions_enabled
+          ? 'Connected to motor_web_node (read-only). Start bridge with --enable-motor-actions to enable commands.'
+          : (!sameOrigin
+            ? 'Cross-origin page: open directly via http://<robot-ip>:8090/ for same-origin motor actions.'
+            : (mControl.connected ? 'ROS control_core admission service connected.' : 'ROS control_core service unavailable.'))));
 
     mEl('mEnableBtn').disabled = !m || !ctrlOk || mControl.busy || mSubmitting;
     mEl('mDisableBtn').disabled = !m || !ctrlOk || mSubmitting;
@@ -1718,13 +1901,36 @@
   mEl('mReleaseBtn').onclick = () => mOpenReview('release');
 
   function mRender(data) {
-    mRenderConfig(data.config);
+    mPlatformHw = data.platform_hw ?? null;
     mControl = data.control ?? {};
     mModeMgr = data.mode_manager ?? {};
     mBridgeProxy = data.bridge_proxy ?? {};
     mEstopReleased = data.estop === false;
     mMotors = data.motors ?? [];
     mTransportLive = true;
+    const isK1Hw = mPlatformHw?.platform === 'booster_k1' || mMotors.some(x => x.model === 'Booster K1' || x.joint_name === 'left_knee_pitch_joint');
+    mRenderConfig(data.config);
+
+    if (isK1Hw && !mBridgeProxy.upstream_connected) {
+      const bat = mPlatformHw?.battery;
+      const rs = mPlatformHw?.robot_state;
+      const fd = mPlatformHw?.fall_down;
+      const maxT = mPlatformHw?.max_temp_c;
+      const lost = mPlatformHw?.total_lost ?? 0;
+      const batStr = bat ? `${bat.soc}% (${bat.voltage}V, ${bat.current}A)` : 'waiting';
+      const modeStr = rs ? rs.mode_name : 'waiting';
+      const fallStr = fd ? `${fd.state_name}${fd.is_recovery_available ? ' / GetUp OK' : ''}` : 'waiting';
+      const tempStr = Number.isFinite(maxT) ? `${maxT.toFixed(0)}°C` : '—';
+      mEl('mConfigText').textContent = `Booster K1 HW · Battery: ${batStr} · Mode: ${modeStr} · Max Temp: ${tempStr} · Lost: ${lost} · Fall: ${fallStr}`;
+      const hotErr = (Number.isFinite(maxT) && maxT >= 65) || lost > 0 || (bat && bat.soc < 15);
+      const hotWarn = (Number.isFinite(maxT) && maxT >= 55) || (bat && bat.soc < 25);
+      mEl('mConfigBanner').className = 'm-notice' + (hotErr ? ' err' : (hotWarn ? ' warn' : ''));
+      const shell = mEl('mConfigShell');
+      if (shell) shell.style.display = 'none';
+    } else {
+      const shell = mEl('mConfigShell');
+      if (shell) shell.style.display = '';
+    }
 
     for (const m of mMotors) {
       if (Number.isFinite(m.position_rad)) {
@@ -1739,7 +1945,7 @@
     mEl('mConnPill').className = 'pill ' + (data.connected ? 'ok' : 'warn');
     mEl('mSourceTag').textContent = mBridgeProxy.upstream_connected
       ? `motor_web_node (${mBridgeProxy.motor_url})`
-      : 'Cyber-HUD fallback (/joint_states)';
+      : (data.source_topic || 'Cyber-HUD fallback (/joint_states)');
     mEl('mSummary').textContent = `${mMotors.filter(m => m.online).length}/${mMotors.length} online`;
     const lastE = data.last_reported_estop == null ? 'unknown' : (data.last_reported_estop ? 'asserted' : 'released');
     const sup = data.supervisor_online ? `online (lvl ${data.supervisor_level}: ${data.supervisor_message})` : 'unknown / stale';
@@ -1765,10 +1971,12 @@
     // Dynamic columns: hide all-empty hardware columns in fallback mode & add live Pos Bar
     const hasCan = mMotors.some(m => m.can_interface != null);
     const hasId = mMotors.some(m => m.motor_id != null);
-    const hasModel = mMotors.some(m => m.model && m.model !== 'telemetry-only');
+    const hasModel = !isK1Hw && mMotors.some(m => m.model && m.model !== 'telemetry-only');
     const hasVel = mMotors.some(m => Number.isFinite(m.velocity_radps));
     const hasTau = mMotors.some(m => Number.isFinite(m.effort_nm));
     const hasTemp = mMotors.some(m => Number.isFinite(m.temperature_c));
+    const hasMode = mMotors.some(m => m.motor_mode != null);
+    const hasLost = mMotors.some(m => m.lost_packets != null);
     const cols = [{ k: 'joint', h: 'Joint' }];
     if (hasCan) cols.push({ k: 'can', h: 'CAN' });
     if (hasId) cols.push({ k: 'id', h: 'ID' });
@@ -1778,6 +1986,8 @@
     if (hasVel) cols.push({ k: 'vel', h: 'Vel (rad/s)' });
     if (hasTau) cols.push({ k: 'tau', h: 'Torque (Nm)' });
     if (hasTemp) cols.push({ k: 'temp', h: 'Temp (°C)' });
+    if (hasMode) cols.push({ k: 'mode', h: 'Mode' });
+    if (hasLost) cols.push({ k: 'lost', h: 'Lost' });
     cols.push({ k: 'age', h: 'Age (ms)' }, { k: 'state', h: 'State' });
 
     const sig = cols.map(c => c.k).join(',') + '|' + names.join(',');
@@ -1818,15 +2028,23 @@
           const pct = Math.max(-1, Math.min(1, v / 1.5)) * 50;
           fill.style.left = `${pct >= 0 ? 50 : 50 + pct}%`;
           fill.style.width = `${Math.max(2, Math.abs(pct))}%`;
-          fill.style.background = m.joint_name.startsWith('left') ? 'var(--cyan)' : 'var(--emerald)';
+          fill.style.background = m.joint_name.includes('head') ? 'var(--amber)' : (m.joint_name.includes('left') ? 'var(--cyan)' : 'var(--emerald)');
         } else if (c.k === 'can') td.textContent = m.can_interface ?? '—';
         else if (c.k === 'id') td.textContent = m.motor_id ?? '—';
         else if (c.k === 'model') td.textContent = m.model ?? '—';
         else if (c.k === 'pos') td.textContent = mFmt(m.position_rad);
         else if (c.k === 'vel') td.textContent = mFmt(m.velocity_radps);
         else if (c.k === 'tau') td.textContent = mFmt(m.effort_nm);
-        else if (c.k === 'temp') td.textContent = mFmt(m.temperature_c);
-        else if (c.k === 'age') td.textContent = mFmt(m.source_age_ms);
+        else if (c.k === 'temp') {
+          td.textContent = Number.isFinite(m.temperature_c) ? `${m.temperature_c.toFixed(0)}°C` : '—';
+          td.style.color = !Number.isFinite(m.temperature_c) ? '' : (m.temperature_c >= 65 ? 'var(--red)' : (m.temperature_c >= 55 ? 'var(--amber)' : 'var(--emerald)'));
+          td.style.fontWeight = (Number.isFinite(m.temperature_c) && m.temperature_c >= 55) ? '700' : '400';
+        } else if (c.k === 'mode') td.textContent = m.motor_mode ?? '—';
+        else if (c.k === 'lost') {
+          td.textContent = m.lost_packets ?? '—';
+          td.style.color = (m.lost_packets > 0) ? 'var(--red)' : 'var(--muted)';
+          td.style.fontWeight = (m.lost_packets > 0) ? '700' : '400';
+        } else if (c.k === 'age') td.textContent = mFmt(m.source_age_ms);
         else if (c.k === 'state') {
           td.textContent = m.online ? 'Live' : 'Offline';
           td.style.color = m.online ? 'var(--emerald)' : 'var(--muted)';
