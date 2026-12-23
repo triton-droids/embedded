@@ -168,3 +168,21 @@ def test_intercept_horizon_and_plan_adapt_to_robot_pose_and_speed():
     # Rest point helper matches v / c and respects max_dist cap.
     assert wm.rest_point([1.0, 0.0], [0.8, 0.0], 0.4) == pytest.approx([3.0, 0.0])
     assert wm.rest_point([1.0, 0.0], [0.8, 0.0], 0.4, max_dist=1.0) == pytest.approx([2.0, 0.0])
+
+
+def _run_hits(times, **cfg):
+    tracker = BallTracker(wm.tracker_config(**cfg))
+    for t in times:
+        tracker.step(t, [wm.measurement([1.9, 1.3, 0.0], 2.3, 0.8, 0.05, 0.04)])
+    return tracker.status
+
+
+def test_slow_detections_confirm_even_if_the_second_hit_came_late():
+    """K1 dry run, 2026-12-22: detections 0.7 s apart, one lost to a TF error. The track
+    stayed TENTATIVE for the whole run because only the first window counted."""
+    k1 = {'confirm_window': 2.0, 'tentative_timeout': 1.5}
+    late_second_hit = [0.0, 3.0, 3.7, 4.4]
+    assert _run_hits(late_second_hit, **k1) == TRACKING
+    assert _run_hits([0.0, 0.7], **k1) == TRACKING
+    assert _run_hits([0.0], **k1) != TRACKING
+    assert _run_hits([0.0, 3.0, 6.0, 9.0], **k1) != TRACKING  # sparse hits never confirm

@@ -1,9 +1,10 @@
 # Vendored from triton-droids td_perception_camera, td_ball_tracker/td_ball_tracker/tracker.py at cae8fb1
-# ("P-33: ball tracker"). Keep in sync; local changes: none.
+# ("P-33: ball tracker"). Keep in sync; local change: confirmation counts the hits in the last
+# confirm_window, not those since the first hit (a late second hit left the track TENTATIVE forever).
 """Single-ball track manager on top of BallKF (P-33). No ROS.
 
 Lifecycle (status values match td_msgs/BallState):
-    no track ──detection──▶ TENTATIVE ──confirm_hits within confirm_window──▶ TRACKING
+    no track ──detection──▶ TENTATIVE ──confirm_hits in the last confirm_window──▶ TRACKING
     TENTATIVE ──no hit for tentative_timeout──▶ dropped (one-off false positives never surface)
     TRACKING ──frame without an in-gate detection──▶ COASTING ──coast_timeout or σ > max_pos_std──▶ LOST
     COASTING ──in-gate detection──▶ TRACKING
@@ -20,6 +21,7 @@ predicts without mutating, so a late timer tick never pushes the filter past the
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -71,6 +73,7 @@ class BallTracker:
         self.status = NO_TRACK
         self.hits = 0
         self.first_seen = self.last_seen = 0.0
+        self._hit_times: deque[float] = deque(maxlen=max(1, self.cfg.confirm_hits))
         self.visible = False
         self.last_x = np.zeros(4)  # for LOST output
         self.last_P = np.eye(4)
@@ -100,9 +103,10 @@ class BallTracker:
             self.kf.update(best.z, best.R)
             self.hits += 1
             self.last_seen = t
+            self._hit_times.append(t)
             self.visible = True
             if self.status == TENTATIVE:
-                if self.hits >= c.confirm_hits and t - self.first_seen <= c.confirm_window:
+                if self.hits >= c.confirm_hits and t - self._hit_times[0] <= c.confirm_window:
                     self.status = TRACKING
             else:
                 self.status = TRACKING
@@ -126,6 +130,8 @@ class BallTracker:
         self.status = TENTATIVE
         self.hits = 1
         self.first_seen = self.last_seen = t
+        self._hit_times.clear()
+        self._hit_times.append(t)
         self.visible = True
 
     def _age(self, t: float) -> None:

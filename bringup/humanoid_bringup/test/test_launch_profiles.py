@@ -105,9 +105,12 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
     for k1 in (dry, real, first):
         assert k1.args['vision_model_path'] == 'td-perception-vio.onnx'
         assert k1.args['vision_confidence'] == '0.45'
+        # The K1's CPU detects about every 0.7 s: two hits never fit the 0.6 s default.
+        assert (k1.args['vision_confirm_window_s'], k1.args['vision_tentative_timeout_s']) == ('2.0', '1.5')
     for name in ('booster_t1_dry_run', 'booster_t1_real'):  # a different camera: unchanged
         t1 = resolve_profile(name, DEFAULT_JSON)
         assert (t1.args['vision_model_path'], t1.args['vision_confidence']) == ('', '0.3')
+        assert (t1.args['vision_confirm_window_s'], t1.args['vision_tentative_timeout_s']) == ('0.6', '0.4')
 
     t1_real = resolve_profile('booster_t1_real', DEFAULT_JSON)
     assert t1_real.args['enable_vio'] == 'true'
