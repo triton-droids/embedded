@@ -14,7 +14,10 @@ trtexec_bin="${TRTEXEC:-/usr/src/tensorrt/bin/trtexec}"
 trt_version="$(/usr/bin/python3 -c 'import tensorrt; print(tensorrt.__version__)')"
 models=("$@")
 if [[ ${#models[@]} -eq 0 ]]; then
-  for f in "$assets"/*.onnx; do models+=("$(basename "$f" .onnx)"); done
+  for f in "$assets"/*.onnx; do
+    [[ "$f" =~ -[0-9]+x[0-9]+\.onnx$ ]] && continue  # resized for the CPU
+    models+=("$(basename "$f" .onnx)")
+  done
 fi
 for m in "${models[@]}"; do
   onnx="$assets/$m.onnx"; engine="$assets/$m-fp16.engine"

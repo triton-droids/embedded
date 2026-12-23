@@ -3,7 +3,10 @@
 Only class 0 (ball) can supply a target. RGB-D frames and pixel outputs use the
 same optical convention as humanoid_vision. No scene ground truth is consumed.
 
-device='cpu' runs the ONNX with ONNX Runtime on one CPU thread.
+device='cpu' runs the ONNX with ONNX Runtime on one CPU thread. There the input
+need not be 640x640 (scripts/resize_yolo_onnx.py), and with near_model_path a
+second, smaller network searches only around the last ball; the whole image is
+searched once a second, and at once when the ball is not found there.
 device='gpu' runs <model>-fp16.engine next to the ONNX with TensorRT
 (scripts/build_ball_chase_engines.sh builds it on the target Jetson). The
 engine must have been built from this exact ONNX (SHA-256 in its .json record).
@@ -14,8 +17,10 @@ import ctypes
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -229,8 +234,15 @@ class _TensorRTRunner:
 
 
 class FootballDetector:
+    # Searching near the last ball (near_model_path, CPU only): how old that ball may be, how
+    # often the whole image is searched all the same, and its largest width in the crop.
+    NEAR_MAX_AGE_S = 1.0
+    FULL_EVERY_S = 1.0
+    NEAR_MAX_BOX = 0.5
+
     def __init__(self, model_path=None, confidence=0.30, device='cpu',
-                 mono_size_cfg=None, ball_radius_m=None):
+                 mono_size_cfg=None, ball_radius_m=None, near_model_path=None,
+                 clock=time.monotonic):
         cv2.setNumThreads(1)
         from .assets import assets_directory
         if not 0.0 < confidence <= 1.0:
@@ -244,7 +256,11 @@ class FootballDetector:
         options=ort.SessionOptions();options.intra_op_num_threads=1;options.inter_op_num_threads=1
         self.session=ort.InferenceSession(str(path),sess_options=options,providers=['CPUExecutionProvider'])
         model_input=self.session.get_inputs()[0]
-        if model_input.shape != [1,3,640,640]:raise ValueError('Expected 640x640 YOLO11 RGB input')
+        shape=model_input.shape
+        if (len(shape) != 4 or shape[:2] != [1,3] or any(not isinstance(n, int) or n % 32 for n in shape[2:])
+                or (device == 'gpu' and shape[2:] != [640,640])):
+            raise ValueError('Expected a YOLO11 RGB input of 640x640 or, on the CPU, multiples of 32')
+        self.input_hw=tuple(shape[2:])
         names=ast.literal_eval(self.session.get_modelmeta().custom_metadata_map['names'])
         if names.get(0)!='ball':raise ValueError('Model class 0 is not ball')
         self.input_name=model_input.name
@@ -268,6 +284,17 @@ class FootballDetector:
                 self.device='cpu'
                 self.engine_path=None
                 self.fallback_reason=f'{type(exc).__name__}: {exc}'
+        self._near_session=None
+        if near_model_path and self.device == 'cpu':
+            near=Path(near_model_path)
+            if near.name == str(near):
+                near=assets_directory()/near
+            self._near_session=ort.InferenceSession(str(near),sess_options=options,providers=['CPUExecutionProvider'])
+            self._near_hw=tuple(self._near_session.get_inputs()[0].shape[2:])
+        self._clock=clock
+        self._last_box=None   # (time, u, v, bw, bh) of the last ball
+        self._full_at=-math.inf
+        self.last_search='full'
         self.confidence=float(confidence)
         self.last_confidence=0.0
         self.last_partial=False
@@ -287,20 +314,49 @@ class FootballDetector:
         return self.session.run(None,{self.input_name:tensor})[0]
 
     def _infer_image(self, image):
-        """Inference on the letterboxed 640x640x3 uint8 image."""
+        """Inference on the letterboxed uint8 image of the input size."""
         if self.device == 'gpu':
             return self._runner.run_image(image)
         tensor=np.ascontiguousarray(image.transpose(2,0,1)[None],dtype=np.float32)/255
         return self._infer(tensor)
 
-    def _detect_boxes(self, image_bgr_or_rgb):
+    def _detect_near(self, rgb):
+        """Boxes around the last ball at full resolution, or None: search the whole image."""
+        now = self._clock()
+        if (self._near_session is None or self._last_box is None
+                or now - self._last_box[0] > self.NEAR_MAX_AGE_S
+                or now - self._full_at >= self.FULL_EVERY_S):
+            return None
+        _, u, v, bw, bh = self._last_box
+        h, w = rgb.shape[:2]
+        ch, cw = min(self._near_hw[0], h), min(self._near_hw[1], w)
+        if bw > self.NEAR_MAX_BOX * cw or bh > self.NEAR_MAX_BOX * ch:
+            return None
+        x0 = min(max(round(u - cw / 2), 0), w - cw)
+        y0 = min(max(round(v - ch / 2), 0), h - ch)
+        boxes = []
+        for sc, cu, cv, bw, bh in self._detect_boxes(rgb[y0:y0 + ch, x0:x0 + cw], self._near_session, self._near_hw):
+            # Cut by the crop, not by the image: its size and centre are wrong.
+            if ((x0 > 0 and cu - bw / 2 < 2) or (x0 + cw < w and cu + bw / 2 > cw - 2)
+                    or (y0 > 0 and cv - bh / 2 < 2) or (y0 + ch < h and cv + bh / 2 > ch - 2)):
+                continue
+            boxes.append((sc, cu + x0, cv + y0, bw, bh))
+        return boxes or None
+
+    def _detect_boxes(self, image_bgr_or_rgb, session=None, input_hw=None):
         h, w = image_bgr_or_rgb.shape[:2]
-        scale = min(640 / w, 640 / h)
+        ih, iw = input_hw or self.input_hw
+        scale = min(iw / w, ih / h)
         nw, nh = round(w * scale), round(h * scale)
-        left, top = (640 - nw) // 2, (640 - nh) // 2
-        image = np.full((640, 640, 3), 114, np.uint8)
-        image[top:top + nh, left:left + nw] = cv2.resize(image_bgr_or_rgb, (nw, nh))
-        prediction = self._infer_image(image)[0].T
+        left, top = (iw - nw) // 2, (ih - nh) // 2
+        image = np.full((ih, iw, 3), 114, np.uint8)
+        image[top:top + nh, left:left + nw] = (
+            image_bgr_or_rgb if (nh, nw) == (h, w) else cv2.resize(image_bgr_or_rgb, (nw, nh)))
+        if session is None:
+            prediction = self._infer_image(image)[0].T
+        else:
+            tensor = np.ascontiguousarray(image.transpose(2, 0, 1)[None], dtype=np.float32) / 255
+            prediction = session.run(None, {session.get_inputs()[0].name: tensor})[0][0].T
         scores = prediction[:, 4:]
         keep = (scores.argmax(axis=1) == 0) & (scores[:, 0] >= self.confidence)
         rows = prediction[keep]
@@ -334,9 +390,18 @@ class FootballDetector:
         if depth_cal is None and (depth_m is None or depth_m.shape != (h, w)) and not (active_mono is not None and active_mono.enabled):
             return None
         from .roi_zoom import DetectionBox, compute_roi_window, crop_box_to_image, merge_detections_nms
+        found = self._detect_near(rgb)
+        self.last_search = 'near' if found else 'full'
+        if not found:
+            self._full_at = self._clock()
+            found = self._detect_boxes(rgb)
+        if found:
+            self._last_box = (self._clock(), *found[0][1:])
+        else:
+            self._last_box = None
         global_boxes = [
             DetectionBox(class_id='0', score=sc, u=cu, v=cv, bw=bw, bh=bh)
-            for sc, cu, cv, bw, bh in self._detect_boxes(rgb)
+            for sc, cu, cv, bw, bh in found
         ]
         roi_boxes = []
         if roi_zoom_enable and w >= 160 and h >= 120:

@@ -171,6 +171,14 @@ explicit `orange_test` unit-test mode; it is not an automatic fallback.
 `vision_confidence` the threshold. The Booster K1 profiles use
 `td-perception-vio.onnx` at 0.45, the threshold its source record recommends.
 
+On the K1 the detector runs on the CPU, so its profiles use that model with
+smaller inputs: `td-perception-vio-448x544.onnx`, the camera's own size, and
+`vision_near_model_path` `td-perception-vio-320x320.onnx` for the area around the
+last ball. The whole image is searched once a second, and at once when the ball
+is not found near its last place. `vision_max_rate_hz` limits the images searched
+per second, to leave the CPU to other programs. `scripts/resize_yolo_onnx.py`
+makes the smaller models from the 640x640 one: same weights, no training.
+
 The six-class `nubot-yolo.onnx` (same YOLO11n format, class 0 = ball; source in
 `assets/NUBOT_MODEL_SOURCE.json`) is bundled as a non-default alternative:
 `vision_model_path:=$(ros2 pkg prefix humanoid_ball_chase)/share/humanoid_ball_chase/assets/nubot-yolo.onnx`.

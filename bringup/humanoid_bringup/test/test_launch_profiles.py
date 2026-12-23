@@ -103,7 +103,9 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
     assert first.args['booster_topic_prefix'] == '/'
 
     for k1 in (dry, real, first):
-        assert k1.args['vision_model_path'] == 'td-perception-vio.onnx'
+        assert k1.args['vision_model_path'] == 'td-perception-vio-448x544.onnx'
+        assert k1.args['vision_near_model_path'] == 'td-perception-vio-320x320.onnx'
+        assert k1.args['vision_max_rate_hz'] == '5.0'
         assert k1.args['vision_confidence'] == '0.45'
         assert k1.args['booster_odom_tf_max_rate_hz'] == '50.0'
         # About 1 s of image delay: a gain of 1.0 overshoots without the compensation.
@@ -127,6 +129,7 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
         assert (t1.args['vision_confirm_window_s'], t1.args['vision_tentative_timeout_s']) == ('0.6', '0.4')
         assert t1.args['vision_odom_tf_max_lag_s'] == '0.0'
         assert t1.args['vision_sensor_thread'] == 'false'
+        assert (t1.args['vision_near_model_path'], t1.args['vision_max_rate_hz']) == ('', '0.0')
         assert (t1.args['gaze_kp_yaw'], t1.args['gaze_kp_pitch']) == ('1.0', '1.0')
         assert t1.args['gaze_delay_compensation_s'] == '-1.0'
         assert t1.args['booster_odom_tf_max_rate_hz'] == '0.0'

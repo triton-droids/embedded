@@ -145,6 +145,10 @@ class BallChaseVision(Node):
         self.declare_parameter("extrinsics_topic", self.EXTRINSICS_TOPIC)
         self.declare_parameter("depth_sync_slop_s", 0.05)
         self.declare_parameter("roi_hint_topic", self.ROI_HINT_TOPIC)
+        # football_yolo on the CPU: a smaller-input model for the area around the last ball
+        # ('' = always the whole image), and the most images searched per second (0 = no limit).
+        self.declare_parameter("near_model_path", "")
+        self.declare_parameter("max_detection_rate_hz", 0.0)
         self.declare_parameter("roi_zoom_enable", False)
         self.declare_parameter("roi_zoom_scale", 2.0)
         # isaac: keep the instance nearest the previous target; re-pick the nearest one after this gap.
@@ -263,7 +267,8 @@ class BallChaseVision(Node):
                                               confidence=float(self.get_parameter('confidence').value),
                                               device=str(self.get_parameter('device').value),
                                               mono_size_cfg=mono_cfg,
-                                              ball_radius_m=self.ball_radius)
+                                              ball_radius_m=self.ball_radius,
+                                              near_model_path=str(self.get_parameter('near_model_path').value) or None)
             if getattr(self._detector, 'fallback_reason', None):
                 self.get_logger().warning(
                     f'Football detector fell back to CPU ONNXRuntime ({self._detector.fallback_reason})')
@@ -496,13 +501,21 @@ class BallChaseVision(Node):
             self._frame_ready.set()
 
     def _inference_loop(self):
+        rate = float(self.get_parameter("max_detection_rate_hz").value)
+        period = 1.0 / rate if rate > 0.0 else 0.0
+        next_start = 0.0
         while not self._worker_stop.is_set():
+            # Wait before taking the pending frame, so that it is the newest one.
+            wait = next_start - time.monotonic()
+            if wait > 0.0 and self._worker_stop.wait(wait):
+                break
             self._frame_ready.wait(0.1)
             with self._pending_lock:
                 pending = self._pending
                 self._pending = None
                 self._frame_ready.clear()
             if pending is not None and not self._worker_stop.is_set():
+                next_start = time.monotonic() + period
                 self._current_receipt_ros_stamp = pending[4]
                 try:
                     self._process_frame(*pending[:3], receipt=pending[3])
