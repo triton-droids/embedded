@@ -196,6 +196,47 @@ def test_world_model_confirms_then_coasts_through_misses(wm_node):
     assert n._world_command(n._tracker.peek(t),t)[:2]==(0.0,0.0)
 
 
+@pytest.mark.parametrize('step_s', [1478.0, -1478.0])
+def test_ball_is_found_again_after_the_system_clock_is_set(wm_node, step_s):
+    """The K1's camera goes on stamping images with the old time after the clock was set."""
+    from humanoid_ball_chase.clock_step import ClockStep
+    n = wm_node
+    shift = [-step_s]  # The clock as it was before being set to the present time.
+    n._clock_step = ClockStep(lambda: time.time() + shift[0], time.monotonic)
+
+    def camera_frame(behind_s):
+        msgs = frame(n)
+        stamp = msgs[0].header.stamp
+        stamp.sec -= int(behind_s)
+        for msg in msgs:
+            msg.header.stamp = stamp
+        return msgs
+
+    n._control_tick()
+    n._process_frame(*camera_frame(0))
+    assert n._valid
+    n._process_frame(*camera_frame(step_s))  # Old for no known reason.
+    assert not n._valid
+    n._process_frame(*camera_frame(0))
+    assert n._valid
+
+    shift[0] = 0.0
+    n._control_tick()
+    assert not n._valid and n._reason == 'system_clock_set'
+    for _ in range(5):  # The camera has not followed yet.
+        time.sleep(1/6)
+        n._process_frame(*camera_frame(step_s))
+        assert n._valid, n._reason
+    assert n._tracker.status == 1
+    n._control_tick()
+    assert n._valid and 0.0 <= n.get_clock().now().nanoseconds*1e-9 - n._target.stamp_sec < 0.35
+
+    n._process_frame(*camera_frame(0))       # Now it has.
+    assert n._valid
+    n._process_frame(*camera_frame(step_s))  # So the old time is old again.
+    assert not n._valid
+
+
 @pytest.mark.parametrize('fixture', ['node', 'wm_node'])
 def test_camera_stall_stops_before_target_timeout_and_coasting(fixture, request):
     n=request.getfixturevalue(fixture)

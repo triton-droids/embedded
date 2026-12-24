@@ -41,11 +41,13 @@ from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformListener
 
 from humanoid_ball_chase import core, kick, world_model
+from humanoid_ball_chase.clock_step import ClockStep
 from humanoid_ball_chase.depth_projection import (
     DepthColorCalibration,
     parse_extrinsics_msg,
     try_import_extrinsics_msg,
 )
+from humanoid_ball_chase.last_ball import LastBall
 from humanoid_ball_chase.sensor_thread import SensorThread, take
 from humanoid_ball_chase.tracking.tracker import BallTracker, COASTING, LOST, NO_TRACK, TRACKING
 
@@ -215,7 +217,10 @@ class BallChaseVision(Node):
             coast_speed_scale=float(self.get_parameter('coast_speed_scale').value),
             coast_turn_only_std=float(self.get_parameter('coast_turn_only_std_m').value))
         self._friction = tracker_cfg.friction
+        self._tracker_cfg = tracker_cfg
         self._tracker = BallTracker(tracker_cfg)
+        # Simulated time pauses and jumps by design; only the host's own clock is watched.
+        self._clock_step = None if self.get_parameter('use_sim_time').value else ClockStep()
         self._plan = world_model.NONE
         self.kick_enabled = bool(self.get_parameter('kick').value) and self.world_model
         self.shoot_enabled = bool(self.get_parameter('shoot').value)
@@ -237,7 +242,6 @@ class BallChaseVision(Node):
             self._kick_freeze = max(self._kick_freeze, 0.70)
         self._kick_anchor = None
         self._kick_frozen = False
-        from .last_ball import LastBall
         self._last_ball = LastBall()
         if not 0.0 <= self.ball_radius < 0.5 or not self.odom_frame:
             raise ValueError('need 0 <= ball_radius < 0.5 and a non-empty odom_frame')
@@ -489,6 +493,20 @@ class BallChaseVision(Node):
         """Seconds on the host monotonic clock for receipt ages, timeouts and holds."""
         return time.monotonic()
 
+    def _watch_clock(self) -> None:
+        """After the system clock was set, drop what was timed on the old one."""
+        step = self._clock_step.poll() if self._clock_step is not None else 0.0
+        if step == 0.0:
+            return
+        if step < 0.0:
+            # tf2 ignores transforms older than what it holds; static ones survive the clear.
+            self._tf_buffer.clear()
+        with self._lock:
+            self._tracker = BallTracker(self._tracker_cfg)
+            self._last_ball = LastBall()
+            self._invalidate_locked("system_clock_set", False)
+        self.get_logger().warning(f"The system clock was set by {step:+.1f} s; looking for the ball afresh")
+
     def _take_camera(self) -> None:
         """Take the newest image, with its depth and calibration, as the pending frame."""
         with self._camera_lock:
@@ -582,6 +600,7 @@ class BallChaseVision(Node):
         """
         receipt = self._clock_s() if receipt is None else receipt
         receipt_ros_stamp = self._current_receipt_ros_stamp
+        self._watch_clock()
         try:
             if not self._require_depth and depth_msg is not None:
                 if not self._optional_depth_is_compatible(color_msg, depth_msg):
@@ -593,6 +612,13 @@ class BallChaseVision(Node):
                 stamp_ns = self._stamp_ns(stamp_msg)
             else:
                 stamp_msg = color_msg.header.stamp
+                if self._clock_step is not None:
+                    age_s = (self.get_clock().now().nanoseconds - stamp_ns) * 1e-9
+                    behind_s = self._clock_step.correction(
+                        age_s, self.TARGET_TIMEOUT_S, self.FUTURE_TOLERANCE_S)
+                    if behind_s != 0.0:
+                        stamp_ns += int(round(behind_s * 1e9))
+                        stamp_msg = Time(nanoseconds=stamp_ns).to_msg()
             stamp_sec = stamp_ns * 1e-9
             self._check_timing(stamp_sec, receipt)
 
@@ -1340,6 +1366,7 @@ class BallChaseVision(Node):
 
     def _control_tick(self) -> None:
         """Publish one current-stamped command and status at a nominal 20 Hz."""
+        self._watch_clock()
         now = self.get_clock().now()
         now_ros = now.nanoseconds * 1e-9
         now_monotonic = self._clock_s()
