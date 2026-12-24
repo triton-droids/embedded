@@ -118,6 +118,8 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
         assert k1.args['vision_sensor_thread'] == 'true'
         # Same clock as the camera: place the ball with the head's pose when the image was taken.
         assert k1.args['vision_restamp_image'] == 'false'
+        # Fitted together on the robot: either one alone moves the ball by 4-9 cm.
+        assert (k1.args['booster_camera_pitch_up_deg'], k1.args['vision_box_scale']) == ('2.4', '1.042')
     head = resolve_profile('booster_k1_head_only', DEFAULT_JSON)
     assert head.args['booster_head_only'] == 'true'
     assert head.args['booster_dry_run'] == 'false'
@@ -133,6 +135,7 @@ def test_booster_k1_profiles_disable_cuvslam_and_match_head_camera():
         assert (t1.args['gaze_kp_yaw'], t1.args['gaze_kp_pitch']) == ('1.0', '1.0')
         assert t1.args['gaze_delay_compensation_s'] == '-1.0'
         assert t1.args['booster_odom_tf_max_rate_hz'] == '0.0'
+        assert (t1.args['booster_camera_pitch_up_deg'], t1.args['vision_box_scale']) == ('0.0', '1.0')
 
     t1_real = resolve_profile('booster_t1_real', DEFAULT_JSON)
     assert t1_real.args['enable_vio'] == 'true'

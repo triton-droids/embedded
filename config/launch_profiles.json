@@ -186,6 +186,8 @@
         "gaze_camera_info_topic": "/boostercamera/head/raw/rgb/camera_info",
         "vision_ball_diameter_m": 0.19,
         "vision_ball_radius_m": 0.095,
+        "booster_camera_pitch_up_deg": 2.4,
+        "vision_box_scale": 1.042,
         "vio_attitude_source": "vo",
         "vio_rig_frame": "camera_link",
         "vio_vo_topic": "/visual_slam/tracking/odometry"
@@ -196,6 +198,8 @@
       "extends": "booster_k1_dry_run",
       "args": {
         "platform": "booster_t1",
+        "booster_camera_pitch_up_deg": 0.0,
+        "vision_box_scale": 1.0,
         "mode_manager": false,
         "booster_topic_prefix": "",
         "vision_model_path": "",
@@ -293,6 +297,8 @@
       "extends": "booster_k1_real",
       "args": {
         "platform": "booster_t1",
+        "booster_camera_pitch_up_deg": 0.0,
+        "vision_box_scale": 1.0,
         "mode_manager": false,
         "booster_topic_prefix": "",
         "enable_vio": true,

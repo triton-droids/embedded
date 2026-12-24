@@ -227,6 +227,36 @@ def test_robot_launch_platform_dispatch():
         _eval_robot_launch({'platform': 'unknown_bot'})
 
 
+def test_k1_camera_pitch_correction_puts_the_measured_balls_on_the_floor():
+    try:
+        _import_ros_launch()
+    except ImportError:
+        pytest.skip('ros2 launch system not installed')
+    import math
+    from launch.utilities import perform_substitutions
+    from launch_ros.actions import Node
+
+    def roll(args):
+        actions, ctx = _eval_robot_launch({'platform': 'booster_k1', **args})
+        node = next(a for a in actions if isinstance(a, Node)
+                    and a._Node__node_executable == 'static_transform_publisher')
+        words = [perform_substitutions(ctx, c) for c in node.cmd]
+        return float(words[words.index('--roll') + 1])
+
+    assert roll({}) == 0.0
+    tilt = roll({'booster_camera_pitch_up_deg': '2.4'})
+    assert tilt == pytest.approx(math.radians(2.4), abs=1e-5)
+    # Standing K1, 0.22 m ball, head level: tape distance, then the uncorrected position [m] in
+    # base_link. Camera at (0.064, 0.341), soles 0.55 below base_link, body leaning back 0.93 deg.
+    for tape, ahead, up in ((1.10, 1.117, -0.539), (1.38, 1.382, -0.554), (2.00, 2.050, -0.592)):
+        forward, down = (ahead - 0.064) / 1.042, (0.341 - up) / 1.042
+        # The roll about the optical x axis (right), with y down and z ahead.
+        x = 0.064 + forward * math.cos(tilt) + down * math.sin(tilt)
+        z = 0.341 - (down * math.cos(tilt) - forward * math.sin(tilt))
+        assert x == pytest.approx(tape, abs=0.03)
+        assert z == pytest.approx(-0.55 - tape * math.tan(math.radians(0.93)) + 0.11, abs=0.02)
+
+
 def _node_params(actions, ctx, executable) -> dict:
     from launch_ros.actions import Node
     from launch_ros.utilities import evaluate_parameters

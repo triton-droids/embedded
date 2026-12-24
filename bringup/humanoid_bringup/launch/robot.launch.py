@@ -1,4 +1,5 @@
 """Bring up the physical-robot control, safety and optional head stack."""
+import math
 import os
 from typing import List
 
@@ -106,9 +107,12 @@ def _booster_stack(context, platform):
     if platform == 'booster_k1':
         # The K1 firmware stamps raw/rgb `default_cam`, a frame missing from its /tf. It is the
         # left stereo lens (measured baseline 0.070 m = 2 x this link's URDF y offset, 0.035 m).
+        # Optical axes (x right, y down, z ahead): a positive roll tilts the view up.
+        pitch_up = math.radians(float(arg('booster_camera_pitch_up_deg').perform(context)))
         stack.append(Node(
             package='tf2_ros', executable='static_transform_publisher', name='k1_camera_frame_tf',
-            arguments=['--frame-id', 'head_booster_stereo_rgb_link', '--child-frame-id', 'default_cam'],
+            arguments=['--frame-id', 'head_booster_stereo_rgb_link', '--child-frame-id', 'default_cam',
+                       '--roll', f'{pitch_up:.6f}'],
         ))
     if enable_safety:
         booster_safety_cfg = arg('booster_safety_config_file').perform(context).strip()
@@ -444,6 +448,7 @@ def generate_launch_description():
         ('booster_imu_topic', 'rt/imu/data', 'Booster native IMU topic name'),
         ('booster_odom_topic', 'rt/odom', 'Booster native odometry topic name'),
         ('booster_odom_tf_max_rate_hz', '0.0', 'Max odom TF broadcast rate from native /odom (<= 0: every message, ~450 Hz on the K1)'),
+        ('booster_camera_pitch_up_deg', '0.0', 'K1 only: how far the head camera really looks above its URDF pose [deg]'),
         ('booster_head_only', 'false', 'Forward only RotateHead to the Booster SDK: the legs are never commanded, not even on e-stop'),
         ('booster_safety_config_file', '', 'Optional safety YAML override for Booster (defaults to safety_booster.yaml)'),
         ('enable_safety', 'true', 'Start generic humanoid_safety supervisor on Booster platforms'),
