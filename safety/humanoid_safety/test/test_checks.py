@@ -148,6 +148,30 @@ def test_glitch_check_can_be_disabled():
     assert check.evaluate(0.01).active is True
 
 
+def test_diagonal_tilt_counts_as_a_whole():
+    # The K1 held over by hand (2026-12-24): only 52 deg over did roll alone pass 40.
+    check = FallDetectionCheck(confirm_samples=1)
+    check.observe_imu(observation(0.0, roll_deg=28.0, pitch_deg=27.0))  # 38.1 deg in all
+    assert check.evaluate(0.0).active is False
+    for sign in (1.0, -1.0):
+        check.observe_imu(observation(0.0, roll_deg=30.0 * sign, pitch_deg=30.0))  # 41.4 deg
+        result = check.evaluate(0.0)
+        assert result.active is True and result.clearable is False
+        assert "tilt=41.4deg" in result.reason
+    check.observe_imu(observation(0.0, roll_deg=25.0, pitch_deg=25.0))  # 34.8 deg: not upright yet
+    assert check.evaluate(0.0).clearable is False
+    check.observe_imu(observation(0.0, roll_deg=20.0, pitch_deg=20.0))
+    assert check.evaluate(0.0).clearable is True
+
+
+def test_total_tilt_never_narrows_a_wider_axis():
+    check = FallDetectionCheck(confirm_samples=1, roll_limit_deg=30.0, pitch_limit_deg=60.0)
+    check.observe_imu(observation(0.0, roll_deg=5.0, pitch_deg=55.0))
+    assert check.evaluate(0.0).active is False
+    check.observe_imu(observation(0.0, roll_deg=31.0))
+    assert check.evaluate(0.0).active is True
+
+
 def test_stuck_imu_trips_after_identical_samples_and_latches():
     supervisor = SafetySupervisor([ImuStuckCheck(stuck_samples=5)])
     for i in range(4):

@@ -95,9 +95,17 @@ void ImuFreshnessCheck::observe(const ImuObservation& observation)
   }
 }
 
+// Angle between the body's vertical and gravity: at least the larger of |roll| and |pitch|.
+static double totalTilt(const ImuObservation& o)
+{
+  return std::acos(std::cos(o.roll_rad) * std::cos(o.pitch_rad));
+}
+
 FallDetectionCheck::FallDetectionCheck(const FallParams& p)
 : roll_limit_(p.roll_limit_deg * kDegToRad), pitch_limit_(p.pitch_limit_deg * kDegToRad),
   reset_roll_(p.reset_roll_deg * kDegToRad), reset_pitch_(p.reset_pitch_deg * kDegToRad),
+  tilt_limit_(std::max(roll_limit_, pitch_limit_)),
+  reset_tilt_(std::max(reset_roll_, reset_pitch_)),
   glitch_jump_(p.glitch_jump_deg * kDegToRad),
   glitch_max_gyro_(std::max(0.0, p.glitch_max_gyro_rad_s)),
   confirm_samples_(std::max(1, p.confirm_samples)),
@@ -133,7 +141,7 @@ void FallDetectionCheck::observe(const ImuObservation& observation)
     return;
   }
   const bool over = std::abs(observation.roll_rad) > roll_limit_ ||
-    std::abs(observation.pitch_rad) > pitch_limit_;
+    std::abs(observation.pitch_rad) > pitch_limit_ || totalTilt(observation) > tilt_limit_;
   if (over && isGlitch(observation)) {
     ++glitches_;  // Neither counted nor clearing the existing count.
     return;
@@ -153,10 +161,12 @@ CheckResult FallDetectionCheck::evaluate(double)
   if (!latest_->valid) {
     return {name, true, false, false, "invalid IMU orientation quaternion"};
   }
+  const double tilt = totalTilt(*latest_);
   const bool clearable = std::abs(latest_->roll_rad) <= reset_roll_ &&
-    std::abs(latest_->pitch_rad) <= reset_pitch_;
+    std::abs(latest_->pitch_rad) <= reset_pitch_ && tilt <= reset_tilt_;
   std::string reason = "roll=" + number(latest_->roll_rad * kRadToDeg, 1, true) +
     "deg pitch=" + number(latest_->pitch_rad * kRadToDeg, 1, true) +
+    "deg tilt=" + number(tilt * kRadToDeg, 1, false) +
     "deg count=" + count(over_limit_, confirm_samples_);
   if (glitches_ > 0) {
     reason += " ignored_glitches=" + std::to_string(glitches_);

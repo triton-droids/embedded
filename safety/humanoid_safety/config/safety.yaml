@@ -11,6 +11,7 @@ safety_node:
     status_rate_hz: 1.0
 
     fall_detection_enabled: true
+    # Also trips when the total tilt of roll and pitch passes the larger of the two.
     fall_roll_deg: 40.0
     fall_pitch_deg: 40.0
     fall_confirm_samples: 3
