@@ -146,6 +146,13 @@ def _stvl_config_path() -> str:
         os.path.dirname(os.path.realpath(__file__)), '..', 'config', 'stvl_local_costmap.yaml'))
 
 
+def _obstacle_camera_params(context):
+    """Camera topics the profile sets for vision; unset ones keep the nodes' RealSense defaults."""
+    topics = {name: LaunchConfiguration(f'vision_{name}').perform(context).strip()
+              for name in ('depth_topic', 'camera_info_topic', 'depth_camera_info_topic')}
+    return {name: topic for name, topic in topics.items() if topic}
+
+
 def _build_depth_obstacle_actions(context):
     """Start depth ball-mask preprocessing and (when selected) local Nav2 STVL."""
     avoidance = LaunchConfiguration('avoidance').perform(context).strip().lower()
@@ -169,6 +176,7 @@ def _build_depth_obstacle_actions(context):
                 'align_depth': LaunchConfiguration('align_depth').perform(context).strip().lower() == 'true',
                 'publish_cloud': backend != 'python',
                 'publish_local_costmap': backend == 'python',
+                **_obstacle_camera_params(context),
             }],
         )
     ]
@@ -213,6 +221,7 @@ def _build_avoidance_actions(context):
             'odom_topic': '/odom',
             'odom_frame': 'odom',
             'align_depth': LaunchConfiguration('align_depth').perform(context).strip().lower() == 'true',
+            **_obstacle_camera_params(context),
         }],
     )]
 

@@ -87,6 +87,7 @@ def test_ball_chase_launch_depth_obstacle_backends():
     from launch import LaunchContext
     from launch.actions import DeclareLaunchArgument
     from launch_ros.actions import Node
+    from launch_ros.utilities import evaluate_parameters
 
     module = _load_ball_chase_launch()
     desc = module.generate_launch_description()
@@ -161,6 +162,23 @@ def test_ball_chase_launch_depth_obstacle_backends():
     assert len(actions) == 1
     assert _render(actions[0]._Node__package, ctx) == 'humanoid_ball_chase'
     assert _render(actions[0]._Node__node_executable, ctx) == 'ball_chase_avoidance'
+
+    # The K1's camera topics reach both nodes; without them the nodes keep their own defaults.
+    k1_topics = {
+        'vision_depth_topic': '/boostercamera/head/depth',
+        'vision_camera_info_topic': '/boostercamera/head/raw/rgb/camera_info',
+        'vision_depth_camera_info_topic': '/boostercamera/head/depth/camera_info',
+    }
+    names = [key.removeprefix('vision_') for key in k1_topics]
+    for evaluate in (eval_depth_actions, eval_avoidance_actions):
+        for backend in ('cpp', 'python'):
+            route_b = {'avoidance': 'B', 'stvl_backend': 'python', 'avoidance_backend': backend}
+            actions, ctx = evaluate({**route_b, **k1_topics})
+            params = evaluate_parameters(ctx, actions[0]._Node__parameters)[0]
+            assert [params[name] for name in names] == list(k1_topics.values())
+            actions, ctx = evaluate(route_b)
+            params = evaluate_parameters(ctx, actions[0]._Node__parameters)[0]
+            assert not set(names) & set(params)
 
     with pytest.raises(ValueError, match='avoidance_backend'):
         module._resolve_avoidance_backend('invalid')
