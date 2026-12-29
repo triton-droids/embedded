@@ -8,7 +8,17 @@ from typing import Optional
 from .base import CheckResult, FreshnessCheck, ImuObservation, SafetyCheck
 
 
+def total_tilt(roll_rad: float, pitch_rad: float) -> float:
+    """Angle between the body's vertical and gravity: at least the larger of |roll| and |pitch|."""
+    return math.acos(math.cos(roll_rad) * math.cos(pitch_rad))
+
+
 class FallDetectionCheck(SafetyCheck):
+    """Trip on roll, on pitch, or on their total: a diagonal fall is 54 deg over at 40 and 40.
+
+    The total's limit is the larger of the two axes' limits, so it never narrows either axis.
+    """
+
     name = "fall_detection"
 
     def __init__(
@@ -27,6 +37,8 @@ class FallDetectionCheck(SafetyCheck):
         self.pitch_limit_rad = math.radians(float(pitch_limit_deg))
         self.reset_roll_rad = math.radians(float(reset_roll_deg))
         self.reset_pitch_rad = math.radians(float(reset_pitch_deg))
+        self.tilt_limit_rad = max(self.roll_limit_rad, self.pitch_limit_rad)
+        self.reset_tilt_rad = max(self.reset_roll_rad, self.reset_pitch_rad)
         self.confirm_samples = max(1, int(confirm_samples))
         # Gyro cross-check: a large tilt jump between samples with no matching
         # gyro rate is physically impossible, so treat it as a sensor glitch.
@@ -69,6 +81,7 @@ class FallDetectionCheck(SafetyCheck):
         over_limit = (
             abs(observation.roll_rad) > self.roll_limit_rad
             or abs(observation.pitch_rad) > self.pitch_limit_rad
+            or total_tilt(observation.roll_rad, observation.pitch_rad) > self.tilt_limit_rad
         )
         if over_limit and self._is_glitch(observation):
             # Ignore the sample: neither count it nor clear the existing count.
@@ -95,12 +108,14 @@ class FallDetectionCheck(SafetyCheck):
 
         roll_deg = math.degrees(self._latest.roll_rad)
         pitch_deg = math.degrees(self._latest.pitch_rad)
+        tilt = total_tilt(self._latest.roll_rad, self._latest.pitch_rad)
         clearable = (
             abs(self._latest.roll_rad) <= self.reset_roll_rad
             and abs(self._latest.pitch_rad) <= self.reset_pitch_rad
+            and tilt <= self.reset_tilt_rad
         )
         reason = (
-            f"roll={roll_deg:+.1f}deg pitch={pitch_deg:+.1f}deg "
+            f"roll={roll_deg:+.1f}deg pitch={pitch_deg:+.1f}deg tilt={math.degrees(tilt):.1f}deg "
             f"count={self._consecutive_over_limit}/{self.confirm_samples}"
         )
         if self._consecutive_glitches:

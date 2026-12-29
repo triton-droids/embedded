@@ -117,6 +117,7 @@ struct FallParams
   int glitch_max_samples{10};
 };
 
+// Trips on roll, on pitch, or on their total: a diagonal fall is 54 deg over at 40 and 40.
 class FallDetectionCheck : public SafetyCheck
 {
 public:
@@ -129,7 +130,9 @@ public:
 private:
   bool isGlitch(const ImuObservation& observation) const;
 
-  double roll_limit_, pitch_limit_, reset_roll_, reset_pitch_, glitch_jump_, glitch_max_gyro_;
+  double roll_limit_, pitch_limit_, reset_roll_, reset_pitch_;
+  double tilt_limit_, reset_tilt_;  // the larger of the two axes' limits
+  double glitch_jump_, glitch_max_gyro_;
   int confirm_samples_, glitch_max_samples_;
   int over_limit_{0}, glitches_{0};
   bool active_{false};
