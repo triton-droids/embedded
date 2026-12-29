@@ -94,7 +94,13 @@ read_pkg_list() {
 }
 
 PKGS=()
-BASE_PATHS=()
+UNIVERSAL_DIR="$REPO_ROOT/humanoid_universal"
+if [[ ! -f "$UNIVERSAL_DIR/platforms/universal_packages.txt" ]]; then
+  echo "ERROR: humanoid_universal submodule not initialized." >&2
+  echo "       Run: git submodule update --init humanoid_universal" >&2
+  exit 2
+fi
+BASE_PATHS=("$UNIVERSAL_DIR")
 add_pkgs() {
   while IFS= read -r pkg; do
     [[ -n "$pkg" ]] && PKGS+=("$pkg")
@@ -120,16 +126,16 @@ ISOLATED_NAME=""
 case "$TARGET" in
   universal)
     ISOLATED_NAME="universal"
-    add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
+    add_pkgs "$UNIVERSAL_DIR/platforms/universal_packages.txt"
     ;;
   triton)
     ISOLATED_NAME="triton"
-    add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
+    add_pkgs "$UNIVERSAL_DIR/platforms/universal_packages.txt"
     add_pkgs "$REPO_ROOT/platforms/triton/packages.txt"
     ;;
   booster|booster_k1|booster_t1)
     ISOLATED_NAME="booster"
-    add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
+    add_pkgs "$UNIVERSAL_DIR/platforms/universal_packages.txt"
     if ! add_booster_pkgs; then
       echo "ERROR: booster_platform_adapter not found in the sibling robocup-simulations checkout." >&2
       echo "       Check BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros and rerun." >&2
@@ -138,7 +144,7 @@ case "$TARGET" in
     ;;
   all)
     SHARED_MODE=true
-    add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
+    add_pkgs "$UNIVERSAL_DIR/platforms/universal_packages.txt"
     for manifest in "$REPO_ROOT"/platforms/*/packages.txt; do
       [[ -f "$manifest" ]] && add_pkgs "$manifest"
     done

@@ -1,1 +1,0 @@
-"""Humanoid safety supervisor package."""

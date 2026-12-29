@@ -18,7 +18,11 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / 'bringup' / 'humanoid_bringup'))
+UNIVERSAL_ROOT = REPO_ROOT / 'humanoid_universal'
+if (UNIVERSAL_ROOT / 'bringup' / 'humanoid_bringup').is_dir():
+    sys.path.insert(0, str(UNIVERSAL_ROOT / 'bringup' / 'humanoid_bringup'))
+else:
+    sys.path.insert(0, str(REPO_ROOT / 'bringup' / 'humanoid_bringup'))
 
 from humanoid_bringup.launch_profiles import (  # noqa: E402
     list_profiles, resolve_platform_profile, resolve_profile,

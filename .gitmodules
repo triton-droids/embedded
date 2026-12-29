@@ -1,0 +1,4 @@
+[submodule "humanoid_universal"]
+	path = humanoid_universal
+	url = https://github.com/triton-droids/humanoid_universal
+	branch = main
