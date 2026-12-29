@@ -343,7 +343,8 @@ def test_action_mux_keeps_the_robot_up_in_an_estop_until_it_falls():
 
 # ------------------------------------------------------------------ Live E2E: gaze_tracker_node -> action_mux_node -> booster_adapter_node
 def test_e2e_gaze_tracker_to_action_mux_to_booster_adapter():
-    gaze_bin = REPO_ROOT / 'install' / 'humanoid_vision' / 'lib' / 'humanoid_vision' / 'gaze_tracker_node'
+    gaze_bin = Path(os.environ.get('GAZE_TRACKER_BIN', REPO_ROOT / 'install' / 'humanoid_vision' / 'lib'
+                                   / 'humanoid_vision' / 'gaze_tracker_node'))
     if not gaze_bin.is_file():
         pytest.skip(f'gaze_tracker_node binary not built yet: {gaze_bin}')
     booster_mod = pytest.importorskip('booster_platform_adapter.adapter_node')

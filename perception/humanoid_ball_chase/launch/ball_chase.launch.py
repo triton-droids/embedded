@@ -378,6 +378,40 @@ def _mode_manager_live(context):
             and value('mode_manager_dry_run') == 'false')
 
 
+def _build_vision_actions(context, vision_params):
+    platform = LaunchConfiguration('platform').perform(context).strip().lower()
+    package = LaunchConfiguration('vision_package').perform(context)
+    if package == 'booster_k1_vision' or (platform == 'booster_k1' and package == 'auto'):
+        try:
+            share = get_package_share_directory('booster_k1_vision')
+        except PackageNotFoundError:
+            if package != 'auto':
+                raise
+        else:
+            params = LaunchConfiguration('vision_params_file').perform(context).strip()
+            if not params:
+                params_path = str(Path(share) / 'config' / 'k1_vision_lab_int8.yaml')
+            elif '/' not in params and not Path(params).is_file():
+                params_path = str(Path(share) / 'config' / params)
+            else:
+                params_path = params
+            return [IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(str(Path(share) / 'launch' / 'k1_vision.launch.py')),
+                launch_arguments={
+                    'params_file': params_path,
+                    'enable_gaze_tracking': 'false',
+                }.items())]
+
+    remappings = []
+    if IfCondition(LaunchConfiguration('use_bt')).evaluate(context):
+        remappings = [('/ball_chase/cmd_vel', '/ball_chase/legacy_cmd_vel'),
+                      ('/walk/kick', '/ball_chase/legacy_kick')]
+    elif LaunchConfiguration('avoidance').perform(context) != 'off':
+        remappings = [('/ball_chase/cmd_vel', '/ball_chase/cmd_vel_direct')]
+    return [Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
+                 parameters=vision_params, remappings=remappings)]
+
+
 def generate_launch_description():
     arg = LaunchConfiguration
     head_target = PythonExpression([
@@ -472,6 +506,7 @@ def generate_launch_description():
         ('enable_leg_odometry', 'true'), ('enable_pitch_tracking', 'true'),
         ('shoot', 'false'), ('shoot_goal_frame', 'world'),
         ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'), ('kick_walk_in', 'false'),
+        ('vision_params_file', ''), ('enable_game_compliance', 'false'),
         ('vision_target_timeout_s', '1.0'), ('vision_detector', 'football_yolo'),
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
         ('vision_model_path', ''), ('vision_confidence', '0.30'), ('align_depth', 'false'),
@@ -544,21 +579,9 @@ def generate_launch_description():
                               "(0.65 if '", arg('platform'), "' == 'booster_t1' else 0.63))"
                           ]), value_type=float),
                           'align_depth': ParameterValue(arg('align_depth'), value_type=bool)}]),
-        Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
-             condition=IfCondition(PythonExpression([
-                 "'", arg('use_bt'), "'.lower() not in ('true', '1') and '", arg('avoidance'), "' == 'off'"
-             ])),
-             parameters=vision_params),
-        Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
-             condition=IfCondition(PythonExpression([
-                 "'", arg('use_bt'), "'.lower() not in ('true', '1') and '", arg('avoidance'), "' != 'off'"
-             ])),
-             parameters=vision_params,
-             remappings=[('/ball_chase/cmd_vel', '/ball_chase/cmd_vel_direct')]),
-        Node(package='humanoid_ball_chase', executable='ball_chase_vision', output='screen',
-             condition=IfCondition(arg('use_bt')), parameters=vision_params,
-             remappings=[('/ball_chase/cmd_vel', '/ball_chase/legacy_cmd_vel'),
-                         ('/walk/kick', '/ball_chase/legacy_kick')]),
+        OpaqueFunction(function=_build_vision_actions, kwargs={'vision_params': vision_params}),
+        Node(package='humanoid_robocup_game', executable='robocup_game_node', output='screen',
+             condition=IfCondition(arg('enable_game_compliance'))),
         Node(package='humanoid_task_bt', executable='task_bt_node', name='task_bt_node',
              condition=IfCondition(arg('use_bt')), output='screen', parameters=[{
                  'cmd_vel_topic': PythonExpression([
@@ -624,6 +647,9 @@ def generate_launch_description():
         [DeclareLaunchArgument(name, default_value=value) for name, value in robot_defaults]
         + [DeclareLaunchArgument(name, default_value=value) for name, value in perception_defaults]
         + [DeclareLaunchArgument(
+               'vision_package', default_value='auto',
+               choices=['auto', 'humanoid_ball_chase', 'booster_k1_vision']),
+           DeclareLaunchArgument(
                'avoidance', default_value='off',
                choices=['off', 'A', 'B', 'stvl'],
                description='Robot obstacle avoidance mode: off (legacy), A (YOLO tracks), '

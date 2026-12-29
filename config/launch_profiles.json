@@ -1,5 +1,23 @@
 {
   "default_profile": "soccer_dry_run",
+  "platform_defaults": {
+    "triton": {
+      "real": "soccer_real",
+      "dry_run": "soccer_dry_run",
+      "base": "robot_base"
+    },
+    "booster_k1": {
+      "real": "booster_k1_real",
+      "dry_run": "booster_k1_dry_run",
+      "rl_soccer": "booster_k1_rl_soccer",
+      "base": "booster_k1_base"
+    },
+    "booster_t1": {
+      "real": "booster_t1_real",
+      "dry_run": "booster_t1_dry_run",
+      "base": "booster_t1_base"
+    }
+  },
   "profiles": {
     "robot_base": {
       "description": "Real-robot base control, safety supervisor, and Motor/Safety Web UI (no soccer BT or vision).",

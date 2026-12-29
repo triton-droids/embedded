@@ -69,6 +69,23 @@ def list_profiles(config_path: str | Path | None = None) -> dict[str, str]:
     }
 
 
+def resolve_platform_profile(
+    platform: str,
+    mode: str = 'real',
+    config_path: str | Path | None = None,
+    overrides: Mapping[str, Any] | None = None,
+) -> ResolvedProfile:
+    """Resolve a platform and mode through the same inheritance as named profiles."""
+    doc = load_profiles_document(config_path)
+    defaults = doc.get('platform_defaults', {})
+    if platform not in defaults:
+        raise ValueError(f'Unknown platform "{platform}". Available: {", ".join(sorted(defaults))}')
+    modes = defaults[platform]
+    if mode not in modes:
+        raise ValueError(f'Unsupported mode "{mode}" for {platform}. Available: {", ".join(sorted(modes))}')
+    return _resolve_profile(doc, modes[mode], overrides)
+
+
 def resolve_profile(
     profile_name: str | None = None,
     config_path: str | Path | None = None,
@@ -78,7 +95,14 @@ def resolve_profile(
 
     Precedence: `overrides` > child profile `args` > parent profile `args`.
     """
-    doc = load_profiles_document(config_path)
+    return _resolve_profile(load_profiles_document(config_path), profile_name, overrides)
+
+
+def _resolve_profile(
+    doc: dict[str, Any],
+    profile_name: str | None,
+    overrides: Mapping[str, Any] | None,
+) -> ResolvedProfile:
     profiles = doc['profiles']
     name = (profile_name or doc.get('default_profile') or '').strip()
     if not name:

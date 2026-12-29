@@ -16,9 +16,8 @@
 #   scripts/build_platform.sh booster --dry-run   # Print colcon command without executing
 #   scripts/build_platform.sh booster -- --cmake-args -DCMAKE_BUILD_TYPE=Release
 #
-# The Booster packages (booster_sdk_client, booster_platform_adapter) live in
-# triton-droids/robocup-simulations under booster/ros/. The booster targets need
-# BOOSTER_ROS_DIR pointing there; colcon then searches it next to this repository.
+# Booster packages are discovered in ../robocup-simulations/booster/ros.
+# Set BOOSTER_ROS_DIR to override this location.
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,7 +31,7 @@ Targets:
   triton               Build universal + Triton platform packages (build/triton, install/triton)
   booster|booster_k1|booster_t1
                        Build universal + Booster platform packages (build/booster, install/booster);
-                       needs BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros
+                       auto-detects the sibling checkout unless BOOSTER_ROS_DIR is set
   all                  Build universal + all platforms (top-level build/, install/)
 
 Options:
@@ -102,6 +101,21 @@ add_pkgs() {
   done < <(read_pkg_list "$1")
 }
 
+add_booster_pkgs() {
+  local ros_dir="${BOOSTER_ROS_DIR:-$REPO_ROOT/../robocup-simulations/booster/ros}"
+  if [[ ! -d "$ros_dir/booster_platform_adapter" ]]; then
+    return 1
+  fi
+  if [[ -z "${BOOSTER_ROS_DIR:-}" ]]; then
+    ros_dir="$(cd -- "$ros_dir" && pwd)"
+  fi
+  BASE_PATHS+=("$ros_dir")
+  PKGS+=(booster_sdk_client booster_platform_adapter)
+  if [[ "$TARGET" != booster_t1 && -d "$ros_dir/booster_k1_vision" ]]; then
+    PKGS+=(booster_k1_vision)
+  fi
+}
+
 ISOLATED_NAME=""
 case "$TARGET" in
   universal)
@@ -115,14 +129,12 @@ case "$TARGET" in
     ;;
   booster|booster_k1|booster_t1)
     ISOLATED_NAME="booster"
-    if [[ -z "${BOOSTER_ROS_DIR:-}" || ! -d "${BOOSTER_ROS_DIR}/booster_platform_adapter" ]]; then
-      echo "ERROR: the Booster packages live in triton-droids/robocup-simulations (booster/ros/)." >&2
-      echo "       Set BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros and rerun." >&2
+    add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
+    if ! add_booster_pkgs; then
+      echo "ERROR: booster_platform_adapter not found in the sibling robocup-simulations checkout." >&2
+      echo "       Check BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros and rerun." >&2
       exit 2
     fi
-    add_pkgs "$REPO_ROOT/platforms/universal_packages.txt"
-    PKGS+=(booster_sdk_client booster_platform_adapter)
-    BASE_PATHS+=("$BOOSTER_ROS_DIR")
     ;;
   all)
     SHARED_MODE=true
@@ -130,10 +142,7 @@ case "$TARGET" in
     for manifest in "$REPO_ROOT"/platforms/*/packages.txt; do
       [[ -f "$manifest" ]] && add_pkgs "$manifest"
     done
-    if [[ -n "${BOOSTER_ROS_DIR:-}" && -d "${BOOSTER_ROS_DIR}/booster_platform_adapter" ]]; then
-      PKGS+=(booster_sdk_client booster_platform_adapter)
-      BASE_PATHS+=("$BOOSTER_ROS_DIR")
-    fi
+    add_booster_pkgs || true
     ;;
   *)
     echo "ERROR: unknown target '$TARGET'" >&2

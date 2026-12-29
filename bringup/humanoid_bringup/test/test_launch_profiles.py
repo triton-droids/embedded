@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from humanoid_bringup.launch_profiles import (
     format_launch_value,
     list_profiles,
     load_profiles_document,
+    resolve_platform_profile,
     resolve_profile,
 )
 
@@ -161,3 +163,45 @@ def test_k1_rl_soccer_kicks_with_booster_deploy_only():
     assert args['kick'] == args['kick_walk_in'] == 'true'
     for name in ('booster_k1_first_boot', 'booster_k1_head_only', 'booster_k1_real', 'soccer_real'):
         assert resolve_profile(name, DEFAULT_JSON).args.get('kick_walk_in', 'false') == 'false', name
+
+
+@pytest.mark.parametrize('platform,mode,name', [
+    ('triton', 'real', 'soccer_real'),
+    ('triton', 'dry_run', 'soccer_dry_run'),
+    ('triton', 'base', 'robot_base'),
+    ('booster_k1', 'real', 'booster_k1_real'),
+    ('booster_k1', 'dry_run', 'booster_k1_dry_run'),
+    ('booster_k1', 'rl_soccer', 'booster_k1_rl_soccer'),
+    ('booster_k1', 'base', 'booster_k1_base'),
+    ('booster_t1', 'real', 'booster_t1_real'),
+    ('booster_t1', 'dry_run', 'booster_t1_dry_run'),
+    ('booster_t1', 'base', 'booster_t1_base'),
+])
+def test_platform_route_matches_named_profile(platform, mode, name):
+    overrides = {'localhost_only': False}
+    resolved = resolve_platform_profile(platform, mode, DEFAULT_JSON, overrides)
+    assert resolved == resolve_profile(name, DEFAULT_JSON, overrides)
+    assert resolved.args['localhost_only'] == 'false'
+
+
+@pytest.mark.parametrize('platform', ['triton', 'booster_k1', 'booster_t1'])
+def test_platform_cli_defaults_to_real(platform):
+    script = str(REPO_ROOT / 'scripts/launch_profile.py')
+    args = ['--dry-run', 'kick=true', 'localhost_only:=0']
+    routed = subprocess.check_output([script, '--platform', platform, *args], text=True)
+    name = resolve_platform_profile(platform, config_path=DEFAULT_JSON).name
+    assert routed == subprocess.check_output([script, name, *args], text=True)
+    assert 'kick:=true' in routed and 'localhost_only:=0' in routed
+
+
+def test_platform_cli_mode_and_errors():
+    script = str(REPO_ROOT / 'scripts/launch_profile.py')
+    cmd = subprocess.check_output(
+        [script, '--platform', 'booster_k1', '--mode', 'rl_soccer', '--dry-run'], text=True)
+    assert 'booster_head_only:=true' in cmd and 'kick_walk_in:=true' in cmd
+    with pytest.raises(ValueError, match='Unknown platform'):
+        resolve_platform_profile('unknown', config_path=DEFAULT_JSON)
+    with pytest.raises(ValueError, match='Unsupported mode'):
+        resolve_platform_profile('booster_t1', 'rl_soccer', DEFAULT_JSON)
+    result = subprocess.run([script, '--platform', 'unknown', '--dry-run'], capture_output=True, text=True)
+    assert result.returncode == 2 and 'unknown' in result.stderr

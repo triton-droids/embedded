@@ -47,3 +47,15 @@ def test_platform_interfaces_python_messages():
     assert status.platform_name == 'triton'
     assert status.state == PlatformStatus.STATE_WALK
     assert status.ready_for_commands is True
+
+
+def test_game_compliance():
+    from platform_interfaces.msg import GameCompliance as Game
+
+    msg = Game(game_state=Game.STATE_SET, play_mode=Game.PLAY_MODE_SET_HOLD)
+    assert msg.game_state == msg.play_mode == 2
+    assert not any((msg.motion_allowed, msg.kick_allowed, msg.head_allowed,
+                    msg.getup_allowed, msg.allow_team_tx))
+    assert msg.valid_until.sec == msg.loc_reset_event == 0
+    assert Game.SET_PLAY_CORNER_KICK == 6
+    assert Game.LOC_RESET_PENALTY_REENTRY == 2

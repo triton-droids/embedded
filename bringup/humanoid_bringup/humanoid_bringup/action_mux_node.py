@@ -40,7 +40,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, Float32, String
 
-from platform_interfaces.msg import GazeTarget, HighLevelAction, PlatformStatus
+from platform_interfaces.msg import GameCompliance, GazeTarget, HighLevelAction, PlatformStatus
 
 
 def time_to_ns(stamp: Time) -> int:
@@ -136,6 +136,16 @@ class ActionMuxNode(Node):
         self.declare_parameter('fallback_yaw_timeout_s', 0.30)
         self.declare_parameter('request_timeout_s', 0.50)
 
+        self._game_enabled = self.declare_parameter('enable_game_compliance', False).value
+        game_topic = self.declare_parameter('game_compliance_topic', '/game/compliance').value
+        timeout = self.declare_parameter('game_compliance_timeout_s', 1.0).value
+        self._game_required = self.declare_parameter('require_game_compliance_signal', True).value
+        self._game_timeout_ns = int(timeout * 1e9)
+        self._game: Optional[GameCompliance] = None
+        self._game_rx_ns = 0
+        if self._game_enabled and self._game_timeout_ns <= 0:
+            raise ValueError('game_compliance_timeout_s must be positive')
+
         self._base_frame = str(self.get_parameter('base_frame').value)
         self._require_estop_signal = bool(self.get_parameter('require_estop_signal').value)
         estop_damping = str(self.get_parameter('estop_damping').value)
@@ -189,6 +199,11 @@ class ActionMuxNode(Node):
         self._estop_sub = self.create_subscription(
             Bool, str(self.get_parameter('estop_topic').value), self._on_estop, qos_estop
         )
+        self._game_sub = (
+            self.create_subscription(GameCompliance, game_topic, self._on_game_compliance, qos_estop)
+            if self._game_enabled
+            else None
+        )
 
         self._fall_subs = [
             self.create_subscription(DiagnosticArray, '/safety/status', self._on_safety_status,
@@ -236,6 +251,39 @@ class ActionMuxNode(Node):
         if self._estop is None and self._require_estop_signal:
             return True
         return False
+
+    def _on_game_compliance(self, msg: GameCompliance) -> None:
+        self._game = msg
+        self._game_rx_ns = self._now_ns()
+
+    def _apply_game_gate(self, action: HighLevelAction, now_ns: int, ros_ns: int) -> None:
+        game = self._game
+        if game is None and not self._game_required:
+            return
+        expiry = time_to_ns(game.valid_until) if game is not None else 0
+        age = now_ns - self._game_rx_ns
+        if game is None or age > self._game_timeout_ns or (expiry and expiry < ros_ns):
+            # A fresh stop must still reach the adapter after the old permission expires.
+            game = GameCompliance()
+        else:
+            deadline = min(time_to_ns(action.valid_until), ros_ns + self._game_timeout_ns - age)
+            deadline = tighten_valid_until_ns(expiry, deadline)
+            action.valid_until = ns_to_time(deadline)
+            if action.gaze_valid:
+                action.gaze.valid_until = ns_to_time(
+                    tighten_valid_until_ns(time_to_ns(action.gaze.valid_until), deadline)
+                )
+        if not game.motion_allowed:
+            action.vx = action.vy = action.wz = 0.0
+            if action.mode_request == HighLevelAction.MODE_WALK:
+                action.mode_request = HighLevelAction.MODE_NONE
+        if not game.kick_allowed:
+            action.kick_type = HighLevelAction.KICK_NONE
+            action.kick_foot = HighLevelAction.FOOT_AUTO
+        if not game.head_allowed:
+            action.gaze_valid = False
+        if not game.getup_allowed and action.mode_request == HighLevelAction.MODE_GETUP:
+            action.mode_request = HighLevelAction.MODE_NONE
 
     def _on_estop(self, msg: Bool) -> None:
         self._estop = bool(msg.data)
@@ -403,6 +451,9 @@ class ActionMuxNode(Node):
             action.mode_request = self._pending_mode_req
         self._pending_mode_req = HighLevelAction.MODE_NONE
 
+        # Consume blocked one-shots too. The estop path already returned above.
+        if self._game_enabled:
+            self._apply_game_gate(action, t_ns, ros_ns)
         return action
 
     def _on_tick(self) -> None:

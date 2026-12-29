@@ -14,6 +14,7 @@ find_package(geometry_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/GazeTarget.msg"
   "msg/HighLevelAction.msg"
+  "msg/GameCompliance.msg"
   "msg/PlatformStatus.msg"
   DEPENDENCIES std_msgs builtin_interfaces geometry_msgs
 )

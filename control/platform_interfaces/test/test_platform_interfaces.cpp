@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "platform_interfaces/msg/game_compliance.hpp"
 #include "platform_interfaces/msg/gaze_target.hpp"
 #include "platform_interfaces/msg/high_level_action.hpp"
 #include "platform_interfaces/msg/platform_status.hpp"
@@ -74,4 +75,14 @@ TEST(PlatformInterfacesTest, PlatformStatusFieldsAndConstants)
   EXPECT_TRUE(status.ready_for_commands);
   EXPECT_FALSE(status.fallen);
   EXPECT_FLOAT_EQ(status.battery_percentage, 85.0F);
+}
+
+TEST(PlatformInterfacesTest, GameComplianceDefaultsDeny)
+{
+  using Game = platform_interfaces::msg::GameCompliance;
+  Game msg;
+  EXPECT_FALSE(msg.motion_allowed || msg.kick_allowed || msg.allow_team_tx);
+  EXPECT_EQ(msg.loc_reset_event, Game::LOC_RESET_NONE);
+  EXPECT_EQ(Game::STATE_UNKNOWN, 255U);
+  EXPECT_EQ(Game::PLAY_MODE_PENALTY_SHOOTOUT, 10U);
 }

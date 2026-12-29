@@ -40,6 +40,7 @@ FORBIDDEN_TOKENS: tuple[str, ...] = (
 
 # Files and directories belonging to the cross-platform generic layer.
 GENERIC_SOURCE_PATHS: tuple[str, ...] = (
+    'control/humanoid_robocup_game/humanoid_robocup_game',
     'control/humanoid_task_bt/src',
     'control/humanoid_task_bt/include',
     'control/humanoid_task_bt/scripts',
@@ -78,6 +79,7 @@ GENERIC_SOURCE_PATHS: tuple[str, ...] = (
 # Universal packages whose package.xml must remain free of platform-specific deps.
 GENERIC_PACKAGE_XMLS: tuple[str, ...] = (
     'control/platform_interfaces/package.xml',
+    'control/humanoid_robocup_game/package.xml',
     'control/humanoid_task_bt/package.xml',
     'control/humanoid_mode_manager/package.xml',
     'perception/humanoid_ball_chase/package.xml',

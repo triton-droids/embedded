@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 
@@ -240,7 +242,11 @@ def test_k1_camera_pitch_correction_puts_the_measured_balls_on_the_floor():
         actions, ctx = _eval_robot_launch({'platform': 'booster_k1', **args})
         node = next(a for a in actions if isinstance(a, Node)
                     and a._Node__node_executable == 'static_transform_publisher')
-        words = [perform_substitutions(ctx, c) for c in node.cmd]
+        # Node.cmd also contains ROS remaps that Jazzy only resolves at process start.
+        words = [
+            perform_substitutions(ctx, c) if isinstance(c, list) else str(c)
+            for c in node._Node__arguments
+        ]
         return float(words[words.index('--roll') + 1])
 
     assert roll({}) == 0.0
@@ -481,21 +487,35 @@ def test_universal_and_platform_package_manifests_partition_workspace():
 
 
 def test_build_platform_script_dry_run_selection(tmp_path, monkeypatch):
-    import subprocess
-
-    script = REPO_ROOT / 'scripts' / 'build_platform.sh'
+    root = tmp_path / 'repo'
+    script = root / 'scripts' / 'build_platform.sh'
+    script.parent.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / 'scripts' / 'build_platform.sh', script)
+    shutil.copytree(REPO_ROOT / 'platforms', root / 'platforms')
 
     # Booster targets need the robocup-simulations booster/ros directory.
     monkeypatch.delenv('BOOSTER_ROS_DIR', raising=False)
     missing = subprocess.run([str(script), 'booster', '--dry-run'], capture_output=True, text=True)
     assert missing.returncode == 2
     assert 'robocup-simulations' in missing.stderr
+    sibling = tmp_path / 'robocup-simulations/booster/ros'
+    (sibling / 'booster_platform_adapter').mkdir(parents=True)
+    (sibling / 'booster_k1_vision').mkdir()
+    for target in ('booster_k1', 'booster', 'booster_t1', 'all'):
+        cmd = subprocess.check_output([str(script), target, '--dry-run'], text=True)
+        assert f'--base-paths {root} {sibling}' in cmd
+        packages = cmd.split('--packages-select ')[1].split()
+        assert {'humanoid_robocup_game', 'booster_sdk_client', 'booster_platform_adapter'} <= set(packages)
+        assert packages.count('booster_k1_vision') == (0 if target == 'booster_t1' else 1)
+        assert cmd.count('colcon build') == 1
+
     booster_ros = tmp_path / 'booster' / 'ros'
     (booster_ros / 'booster_platform_adapter').mkdir(parents=True)
     monkeypatch.setenv('BOOSTER_ROS_DIR', str(booster_ros))
 
     booster_cmd = subprocess.check_output([str(script), 'booster', '--dry-run'], text=True).strip()
-    assert f'--base-paths {REPO_ROOT} {booster_ros}' in booster_cmd
+    assert f'--base-paths {root} {booster_ros}' in booster_cmd
+    assert 'booster_k1_vision' not in booster_cmd
     assert 'booster_sdk_client' in booster_cmd
     assert '--build-base build/booster' in booster_cmd
     assert '--install-base install/booster' in booster_cmd
@@ -531,3 +551,64 @@ def test_build_platform_script_dry_run_selection(tmp_path, monkeypatch):
     assert 'booster_platform_adapter' not in univ_cmd
 
 
+
+
+@pytest.mark.parametrize('platform,package,installed,expected', [
+    ('triton', 'auto', True, 'legacy'),
+    ('booster_t1', 'auto', True, 'legacy'),
+    ('booster_k1', 'humanoid_ball_chase', True, 'legacy'),
+    ('booster_k1', 'auto', False, 'legacy'),
+    ('booster_k1', 'auto', True, 'k1'),
+    ('booster_k1', 'booster_k1_vision', True, 'k1'),
+    ('booster_k1', 'booster_k1_vision', False, 'error'),
+])
+def test_ball_chase_vision_routing(monkeypatch, tmp_path, platform, package, installed, expected):
+    pytest.importorskip('launch_ros')
+    launch = _import_ros_launch()
+    from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+
+    mod = _load_script_module(
+        'ball_chase_vision_routing',
+        REPO_ROOT / 'perception/humanoid_ball_chase/launch/ball_chase.launch.py')
+    ctx = launch.LaunchContext()
+    desc = mod.generate_launch_description()
+    for entity in desc.entities:
+        if isinstance(entity, DeclareLaunchArgument):
+            entity.visit(ctx)
+    assert ctx.launch_configurations['vision_package'] == 'auto'
+    assert ctx.launch_configurations['vision_params_file'] == ''
+    assert ctx.launch_configurations['enable_game_compliance'] == 'false'
+    from launch.actions import GroupAction
+    group = next(entity for entity in desc.entities if isinstance(entity, GroupAction))
+    game = next(action for action in group.get_sub_entities()
+                if _node_executables([action], ctx) == {('humanoid_robocup_game', 'robocup_game_node')})
+    assert not game.condition.evaluate(ctx)
+    ctx.launch_configurations['enable_game_compliance'] = 'true'
+    assert game.condition.evaluate(ctx)
+    ctx.launch_configurations.update(platform=platform, vision_package=package)
+
+    def lookup(name):
+        assert name == 'booster_k1_vision'
+        if not installed:
+            raise mod.PackageNotFoundError(name)
+        return str(tmp_path)
+
+    monkeypatch.setattr(mod, 'get_package_share_directory', lookup)
+    if expected == 'error':
+        with pytest.raises(mod.PackageNotFoundError):
+            mod._build_vision_actions(ctx, [])
+        return
+
+    actions = mod._build_vision_actions(ctx, [])
+    assert len(actions) == 1
+    if expected == 'legacy':
+        assert _node_executables(actions, ctx) == {('humanoid_ball_chase', 'ball_chase_vision')}
+    else:
+        assert isinstance(actions[0], IncludeLaunchDescription)
+        assert dict(actions[0].launch_arguments) == {
+            'params_file': str(tmp_path / 'config' / 'k1_vision_lab_int8.yaml'),
+            'enable_gaze_tracking': 'false',
+        }
+        ctx.launch_configurations['vision_params_file'] = '/custom/vision.yaml'
+        custom = mod._build_vision_actions(ctx, [])[0]
+        assert dict(custom.launch_arguments)['params_file'] == '/custom/vision.yaml'
