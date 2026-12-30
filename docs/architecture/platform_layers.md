@@ -57,9 +57,9 @@
 
 ### 1.2 `universal` + 按平台独立构建（无需拆分长期分支）
 
-全仓 ROS 2 / CMake 包按归属登记在以下声明式清单中（覆盖全部 15 个工作空间包，由 `test_platform_architecture.py` 强制校验无遗漏、无重复）：
+全仓 ROS 2 / CMake 包按归属登记在以下声明式清单中（覆盖全部 17 个工作空间包，由 `platforms/triton/test/test_triton_platform.py` 强制校验无遗漏、无重复）：
 
-- `platforms/universal_packages.txt`：跨平台通用包（`platform_interfaces`、`humanoid_task_bt`、`humanoid_obstacle_cpp`、`humanoid_vision`、`humanoid_localization[_cpp]`、`humanoid_ball_chase`、`humanoid_mode_manager`、`humanoid_safety[_cpp]`、`humanoid_bringup`）
+- `humanoid_universal/platforms/universal_packages.txt`：跨平台通用包（`platform_interfaces`、`humanoid_task_bt`、`humanoid_obstacle_cpp`、`humanoid_vision`、`humanoid_localization[_cpp]`、`humanoid_ball_chase`、`humanoid_mode_manager`、`humanoid_safety[_cpp]`、`humanoid_bringup`、`humanoid_robocup_game`）
 - `platforms/triton/packages.txt`：Triton 专用包（`control_core`、`motor_control_interfaces`、`motor_control_hybrid`、`humanoid_leg_description`、`humanoid_full_body_description`）
 - Booster K1/T1 专用包（`booster_sdk_client`、`booster_platform_adapter`）不在本仓库：它们位于 [triton-droids/robocup-simulations](https://github.com/triton-droids/robocup-simulations) 的 `booster/ros/`，与其余 K1 代码放在一起。`build_platform.sh booster` 需设置 `BOOSTER_ROS_DIR=<robocup-simulations>/booster/ros`，colcon 会同时搜索该目录。
 
