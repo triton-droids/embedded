@@ -2,7 +2,7 @@
 
 本文档定义**通用层（感知 / 决策 / 工具）**与**平台适配层（Triton / Booster K1 & T1 / 未来 Unitree G1）**之间的固定 ROS 2 接口契约，包括话题、消息类型、TF 坐标系、单位、超时语义、平台能力描述文件（`platform_caps.yaml`）以及现有代码的渐进迁移路线。
 
-> **本次范围说明**：本阶段已完成新接口包 `control/platform_interfaces` 的消息定义与编译验证，**暂不修改现有节点去切换新消息**，确保默认启动与行为零回归。各节点的迁移步骤见第 6 节。
+> **本次范围说明**：本阶段已完成新接口包 `humanoid_universal/control/platform_interfaces` 的消息定义与编译验证，**暂不修改现有节点去切换新消息**，确保默认启动与行为零回归。各节点的迁移步骤见第 6 节。
 
 ---
 
@@ -73,7 +73,7 @@
 
 ---
 
-## 4. 新增消息定义（`control/platform_interfaces`）
+## 4. 新增消息定义（`humanoid_universal/control/platform_interfaces`）
 
 ### 4.1 `GazeTarget.msg`
 

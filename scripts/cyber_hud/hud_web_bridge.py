@@ -1187,7 +1187,7 @@ def _start_replay_feeder(store: TelemetryStore, cap_dir: Path, start_s: float, s
 
 
 class MotorProxy:
-    """Bounded local proxy for safety/humanoid_safety motor_web_node.
+    """Bounded local proxy for humanoid_universal/safety/humanoid_safety motor_web_node.
 
     Read-only status is proxied from local motor_web_node (with a read-only
     fallback synthesized from TelemetryStore /joint_states when motor_web_node

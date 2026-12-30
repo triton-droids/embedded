@@ -1,8 +1,8 @@
 # Consolidated Triton RealSense D435 camera parameters.
 # Previously scattered across:
-#   - perception/humanoid_ball_chase/launch/isaac_yolo.launch.py
-#   - perception/humanoid_vision/launch/head_tracking.launch.py
-#   - perception/humanoid_localization/launch/vio_d435.launch.py
+#   - humanoid_universal/perception/humanoid_ball_chase/launch/isaac_yolo.launch.py
+#   - humanoid_universal/perception/humanoid_vision/launch/head_tracking.launch.py
+#   - humanoid_universal/perception/humanoid_localization/launch/vio_d435.launch.py
 #   - scripts/run_real_perception.sh
 #   - scripts/run_head_vio_ball.sh
 #   - config/launch_profiles.json (head_tracking)

@@ -12,9 +12,9 @@
 - [Launch shortcuts](../launch/README.md)
 - [Development container](devcontainer.md)
 - [Remote RViz and fake-motor visualization](remote_rviz.md)
-- [Safety, Web monitoring and ROS visualization](../safety/humanoid_safety/README.md)
-- [Ball chase: camera, football detection, Isaac ROS detector, A*](../perception/humanoid_ball_chase/README.md)
-- [Localization: body IMU + cuVSLAM stereo VO](../perception/humanoid_localization/README.md)
+- [Safety, Web monitoring and ROS visualization](../humanoid_universal/safety/humanoid_safety/README.md)
+- [Ball chase: camera, football detection, Isaac ROS detector, A*](../humanoid_universal/perception/humanoid_ball_chase/README.md)
+- [Localization: body IMU + cuVSLAM stereo VO](../humanoid_universal/perception/humanoid_localization/README.md)
 
 ## Shared control and models
 

@@ -1,5 +1,5 @@
 # Triton-specific BehaviorTree motion & soccer range overrides.
-# Extracted from control/humanoid_task_bt/config/soccer_bt.yaml (which keeps
+# Extracted from humanoid_universal/control/humanoid_task_bt/config/soccer_bt.yaml (which keeps
 # identical defaults so existing launches remain 100% unchanged).
 task_bt_node:
   ros__parameters:

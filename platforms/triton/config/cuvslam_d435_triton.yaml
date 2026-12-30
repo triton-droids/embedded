@@ -1,5 +1,5 @@
 # Triton RealSense D435 + Pico LSM6DSO (208 Hz) cuVSLAM overlay reference.
-# Mirrors perception/humanoid_localization/config/cuvslam_d435.yaml (used by
+# Mirrors humanoid_universal/perception/humanoid_localization/config/cuvslam_d435.yaml (used by
 # the Isaac ROS perception container) so Triton's VIO sensor parameters are
 # documented alongside other Triton configs under platforms/triton/config/.
 visual_slam_node:

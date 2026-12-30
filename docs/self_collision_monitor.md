@@ -86,7 +86,7 @@ Markers come from the `measured` check only, because RViz shows one robot state.
 `publish_markers` is true, with any backend.
 
 The backend needs `ros-humble-pinocchio` (or the Jazzy equivalent), which also
-installs the Coal collision library: `rosdep install --from-paths safety/humanoid_safety`.
+installs the Coal collision library: `rosdep install --from-paths humanoid_universal/safety/humanoid_safety`.
 
 ## Backends and benchmarking
 

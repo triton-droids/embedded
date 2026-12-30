@@ -26,7 +26,7 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAKE_U8_SCRIPT = REPO_ROOT / 'scripts' / 'make_u8_input_onnx.py'
-DEFAULT_ONNX = REPO_ROOT / 'perception' / 'humanoid_ball_chase' / 'assets' / 'td-perception-vio.onnx'
+DEFAULT_ONNX = REPO_ROOT / 'humanoid_universal' / 'perception' / 'humanoid_ball_chase' / 'assets' / 'td-perception-vio.onnx'
 
 # Must equal restore_onnx.NAMES (duplicated so the smoke path never imports torch).
 DET_NAMES = ['ball', 'goalpost', 'robot', 'L-Intersection', 'T-Intersection', 'X-Intersection', 'penalty-mark']

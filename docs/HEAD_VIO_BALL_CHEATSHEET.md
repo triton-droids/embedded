@@ -29,7 +29,7 @@ colcon build --symlink-install --executor sequential \
 
 # Run all localization + 3D EKF + causal tracker unit tests
 source install/setup.bash
-pytest -q perception/humanoid_localization/test
+pytest -q humanoid_universal/perception/humanoid_localization/test
 
 # Run standalone Web UI backend unit tests (optional)
 python3 -m unittest discover -s scripts/sts3215_bench/sts3215_web -p 'test_*.py' -v
@@ -148,7 +148,7 @@ ros2 run humanoid_vision ball_detection_node --ros-args \
 ```bash
 # Optional: fuse 180-deg flip into ONNX GPU preprocessing (zero CPU cv::rotate!)
 python3 scripts/make_u8_input_onnx.py \
-  perception/humanoid_ball_chase/assets/td-perception-vio.onnx \
+  humanoid_universal/perception/humanoid_ball_chase/assets/td-perception-vio.onnx \
   .deps/tensorrt/td-perception-vio-u8-rot180.onnx --rotate-180
 
 cd .deps/tensorrt

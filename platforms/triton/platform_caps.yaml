@@ -1,9 +1,9 @@
 # Platform capability manifest for Triton (custom humanoid robot).
 # Values are extracted directly from existing configs in this repository:
-#   - control/humanoid_task_bt/config/soccer_bt.yaml
-#   - perception/humanoid_obstacle_cpp/src/avoidance_node.cpp
+#   - humanoid_universal/control/humanoid_task_bt/config/soccer_bt.yaml
+#   - humanoid_universal/perception/humanoid_obstacle_cpp/src/avoidance_node.cpp
 #   - config/launch_profiles.json (soccer_real)
-#   - perception/humanoid_ball_chase/launch/isaac_yolo.launch.py
+#   - humanoid_universal/perception/humanoid_ball_chase/launch/isaac_yolo.launch.py
 #   - control/motor_control_hybrid/config/motors.yaml
 
 schema_version: 1

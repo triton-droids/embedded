@@ -14,7 +14,7 @@ on a real (or deterministic textured) image.
 
 Usage::
 
-    restore_onnx.py --onnx perception/humanoid_ball_chase/assets/td-perception-vio.onnx \
+    restore_onnx.py --onnx humanoid_universal/perception/humanoid_ball_chase/assets/td-perception-vio.onnx \
         [--verify-image frame.jpg] [--save-pt restored.pt]
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ BOX_RTOL, BOX_ATOL = 1e-4, 1e-2
 CLS_ATOL = 1e-4
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ONNX = REPO_ROOT / 'perception' / 'humanoid_ball_chase' / 'assets' / 'td-perception-vio.onnx'
+DEFAULT_ONNX = REPO_ROOT / 'humanoid_universal' / 'perception' / 'humanoid_ball_chase' / 'assets' / 'td-perception-vio.onnx'
 
 
 class ParityError(AssertionError):

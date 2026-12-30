@@ -1,5 +1,5 @@
 # Triton-specific hardware safety parameters (RobStride CAN / motor / joint checks).
-# Mirrors the hardware-specific section of safety/humanoid_safety/config/safety.yaml
+# Mirrors the hardware-specific section of humanoid_universal/safety/humanoid_safety/config/safety.yaml
 # while leaving generic IMU/fall/latch defaults in humanoid_safety untouched.
 safety_node:
   ros__parameters:

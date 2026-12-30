@@ -55,7 +55,7 @@ python3 tools/dual_head_seg/train.py --data DATA --val-fraction 0.1 --epochs 40 
     --device cuda:0 --out runs/dual_head_seg [--verify-image real_frame.jpg]
 ```
 
-* The detector is restored from `perception/humanoid_ball_chase/assets/td-perception-vio.onnx`
+* The detector is restored from `humanoid_universal/perception/humanoid_ball_chase/assets/td-perception-vio.onnx`
   (or `--pt`), frozen (`requires_grad_(False)` + `eval()`; `dual.train()` never flips it back).
 * Loss: weighted CE `[0.5, 1.0, 5.0]` + soft Dice, both at 640×640 after bilinear upsampling
   of the stride-4 logits, `ignore_index=255` (letterbox pad, rotation border, unknown colours).

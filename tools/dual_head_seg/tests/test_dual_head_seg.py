@@ -24,7 +24,7 @@ cv2 = pytest.importorskip('cv2')
 
 PKG_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = PKG_DIR.parents[1]
-VIO_ONNX = REPO_ROOT / 'perception' / 'humanoid_ball_chase' / 'assets' / 'td-perception-vio.onnx'
+VIO_ONNX = REPO_ROOT / 'humanoid_universal' / 'perception' / 'humanoid_ball_chase' / 'assets' / 'td-perception-vio.onnx'
 MAKE_U8 = REPO_ROOT / 'scripts' / 'make_u8_input_onnx.py'
 if str(PKG_DIR) not in sys.path:
     sys.path.insert(0, str(PKG_DIR))

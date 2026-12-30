@@ -2,7 +2,7 @@
 
 This document retains algorithm/build details from the original robot stack.
 Physical RealSense/MCU startup sections are historical; this checkout uses
-[simulated camera tracking](../perception/humanoid_vision/TRACKING.md), with physical
+[simulated camera tracking](../humanoid_universal/perception/humanoid_vision/TRACKING.md), with physical
 launch recipes archived in `hardware/`.
 
 Before using these commands, open a terminal inside your checkout and set its
@@ -26,7 +26,7 @@ tested before a RoboCup ball model is installed.
 ## Current Package Layout
 
 ```text
-perception/humanoid_vision/
+humanoid_universal/perception/humanoid_vision/
 ├── algorithm/
 │   ├── include/humanoid_vision/
 │   │   ├── types.hpp
@@ -335,7 +335,7 @@ Run reference-image checks and a warm benchmark on the host:
 ```bash
 build/humanoid_vision/test_yolo_face \
   .deps/tensorrt/yolov8n-face-fp16.engine \
-  perception/humanoid_vision/algorithm/test/data/lena.jpg /tmp/face-cuda.jpg \
+  humanoid_universal/perception/humanoid_vision/algorithm/test/data/lena.jpg /tmp/face-cuda.jpg \
   --cuda --reference-face --benchmark
 ```
 

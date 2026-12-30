@@ -18,7 +18,7 @@ export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-1}"
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI="file://$REPO_DIR/config/dds/cyclonedds_local.xml"
-export PYTHONPATH="$REPO_DIR/bringup/humanoid_bringup:${PYTHONPATH:-}"
+export PYTHONPATH="$REPO_DIR/humanoid_universal/bringup/humanoid_bringup:${PYTHONPATH:-}"
 
 PICO_PORT="${PICO_PORT:-}"
 if [[ -z "$PICO_PORT" ]]; then

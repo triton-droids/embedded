@@ -53,9 +53,9 @@ Commands below run from the repository root unless stated otherwise.
 | [`control/motor_control_interfaces`](../../control/motor_control_interfaces) | Shared `MotorCommand` message definition. |
 | [`control/motor_control_hybrid`](../../control/motor_control_hybrid) | ONNX policy, C++ command scheduler, CAN transport, and fake motors. |
 | [`libraries/control_core`](../../libraries/control_core) | ROS-independent per-joint command selection and hold-last storage used by the scheduler. |
-| [`safety/humanoid_safety`](../../safety/humanoid_safety) | Latched safety supervisor, read-only Web/ROS monitoring, and advisory self-collision checks. |
+| [`humanoid_universal/safety/humanoid_safety`](../../humanoid_universal/safety/humanoid_safety) | Latched safety supervisor, read-only Web/ROS monitoring, and advisory self-collision checks. |
 | [`simulation/humanoid_sim`](../../simulation/humanoid_sim) | MuJoCo simulation with C++ command forwarding, Web and safety; replaces CAN, IMU/head MCUs and camera. |
-| [`humanoid_vision`](../../perception/humanoid_vision) | Detection, optional depth projection, image viewing, and host-side head tracking. |
+| [`humanoid_vision`](../../humanoid_universal/perception/humanoid_vision) | Detection, optional depth projection, image viewing, and host-side head tracking. |
 | [`hardware/imu_process`](../imu_process) | Body/head MCU firmware, serial IMU package, fusion utilities, fall detector, and acceptance probe. |
 | [`humanoid_leg_description`](../../description/humanoid_leg_description), [`hardware/humanoid_arm_description`](../humanoid_arm_description) | URDFs, meshes, and display launch files. |
 | [`launch`](../../launch) | Workspace-level system, head-tracking, and display entry points. |
@@ -142,10 +142,10 @@ currently registered in the production scheduler.
 
 | Node | Responsibility | Publishes | Subscribes |
 |---|---|---|---|
-| [`safety_node`](../../safety/humanoid_safety/humanoid_safety/safety_node.py) | Checks IMU orientation and source/receipt freshness on a steady-clock timer; latches estop on a confirmed fall or IMU timeout. Provides `/safety/reset` (`std_srvs/srv/Trigger`). | `/safety/estop`, `/safety/status` | `/imu/data_raw` |
-| [`motor_web_node`](../../safety/humanoid_safety/humanoid_safety/motor_web_node.py) | Serves read-only motor telemetry over HTTP, default `127.0.0.1:8080`. Tracks state age, temperature, estop, and supervisor health. | No application topics | `/joint_states`, `/motor_telemetry`, `/safety/estop`, `/safety/status` |
-| [`joint_state_monitor_node`](../../safety/humanoid_safety/humanoid_safety/joint_state_monitor_node.py) | Validates and relays JointState messages while preserving source timestamps. | Configurable `output_topic` | Configurable `source_topic` |
-| [`self_collision_monitor_node`](../../safety/humanoid_safety/humanoid_safety/self_collision/monitor_node.py) | Checks measured poses, target poses, and a sampled path between them; publishes advisory distances/collisions at 20 Hz by default. | `/safety/self_collision`, optional `/safety/self_collision/markers` | `/joint_states`, `/policy/target_angles` |
+| [`safety_node`](../../humanoid_universal/safety/humanoid_safety/humanoid_safety/safety_node.py) | Checks IMU orientation and source/receipt freshness on a steady-clock timer; latches estop on a confirmed fall or IMU timeout. Provides `/safety/reset` (`std_srvs/srv/Trigger`). | `/safety/estop`, `/safety/status` | `/imu/data_raw` |
+| [`motor_web_node`](../../humanoid_universal/safety/humanoid_safety/humanoid_safety/motor_web_node.py) | Serves read-only motor telemetry over HTTP, default `127.0.0.1:8080`. Tracks state age, temperature, estop, and supervisor health. | No application topics | `/joint_states`, `/motor_telemetry`, `/safety/estop`, `/safety/status` |
+| [`joint_state_monitor_node`](../../humanoid_universal/safety/humanoid_safety/humanoid_safety/joint_state_monitor_node.py) | Validates and relays JointState messages while preserving source timestamps. | Configurable `output_topic` | Configurable `source_topic` |
+| [`self_collision_monitor_node`](../../humanoid_universal/safety/humanoid_safety/humanoid_safety/self_collision/monitor_node.py) | Checks measured poses, target poses, and a sampled path between them; publishes advisory distances/collisions at 20 Hz by default. | `/safety/self_collision`, optional `/safety/self_collision/markers` | `/joint_states`, `/policy/target_angles` |
 
 The relay's standalone defaults are `/policy/joint_states` to `/joint_states`.
 The safety launch instead defaults to `/joint_states` to
@@ -162,9 +162,9 @@ latch does not itself enable motors.
 
 | Node | Responsibility | Publishes | Subscribes |
 |---|---|---|---|
-| [`ball_detection_node`](../../perception/humanoid_vision/src/ball_detection_node.cpp) | Runs dual-pass global + 3D-prior/horizon ROI YOLO with NMS merge, and publishes pixel center plus an optional depth-derived 3D point (native depth + TF projection by default, or legacy aligned depth). | `/vision/target_center`, `/vision/ball_3d_position`, `/vision/ball_detections`, `/vision/scene_objects` | `/camera/camera/color/image_raw`, `/camera/camera/depth/image_rect_raw` (or aligned), `/camera/camera/color/camera_info`, `/camera/camera/depth/camera_info`, `/vision/ball_roi_hint` |
-| [`track_node`](../../perception/humanoid_vision/src/track_node.cpp) | Converts pixel-center error and camera intrinsics into a single yaw or pitch angle command. Applies deadband, speed/acceleration limits, angle limits, and freshness checks. | `/head/servo_target_rad` | `/vision/target_center`, `/camera/camera/color/camera_info` |
-| [`image_viewer_node`](../../perception/humanoid_vision/src/image_viewer_node.cpp) | Displays cached color and aligned-depth images for camera diagnostics. | No application topics | Configurable color/depth topics, defaulting to the camera image topics above |
+| [`ball_detection_node`](../../humanoid_universal/perception/humanoid_vision/src/ball_detection_node.cpp) | Runs dual-pass global + 3D-prior/horizon ROI YOLO with NMS merge, and publishes pixel center plus an optional depth-derived 3D point (native depth + TF projection by default, or legacy aligned depth). | `/vision/target_center`, `/vision/ball_3d_position`, `/vision/ball_detections`, `/vision/scene_objects` | `/camera/camera/color/image_raw`, `/camera/camera/depth/image_rect_raw` (or aligned), `/camera/camera/color/camera_info`, `/camera/camera/depth/camera_info`, `/vision/ball_roi_hint` |
+| [`track_node`](../../humanoid_universal/perception/humanoid_vision/src/track_node.cpp) | Converts pixel-center error and camera intrinsics into a single yaw or pitch angle command. Applies deadband, speed/acceleration limits, angle limits, and freshness checks. | `/head/servo_target_rad` | `/vision/target_center`, `/camera/camera/color/camera_info` |
+| [`image_viewer_node`](../../humanoid_universal/perception/humanoid_vision/src/image_viewer_node.cpp) | Displays cached color and aligned-depth images for camera diagnostics. | No application topics | Configurable color/depth topics, defaulting to the camera image topics above |
 | [`body_imu_mcu`](../imu_process/policy_imu/policy_imu_microros/policy_imu_microros.ino) | Body BNO085 micro-ROS firmware; publishes IMU samples on a 10 ms timer and status on a 1 s timer. | `/imu/data_raw`, `/imu/status` | No application topics |
 | [`head_mcu`](../imu_process/head_mcu/humanoid_vision_microros/humanoid_vision_microros.ino) | Head micro-ROS firmware; publishes raw IMU telemetry and maps servo angles to PCA9685 channel 8 PWM. Releases PWM on command timeout. | `/head/imu`, `/head/mcu_status` | `/head/servo_target_rad` |
 | [`body_imu_probe`](../imu_process/policy_imu/policy_imu_microros/check_body_imu.py) | Read-only acceptance helper for IMU timing, units, orientation validity, and optional stationary/upright checks. | No application topics | Configurable IMU topic, default `/imu/data_raw`; `/imu/status` |
@@ -544,10 +544,10 @@ Retained MoveIt entry points are listed under [Legacy](#legacy).
 - [Policy and visualization workflow](activate_tracking_system.md)
 - [Control watchdogs](../../docs/control_watchdogs.md)
 - [RobStride manual review and abstract-command design](robstride_abstract_command_design.md)
-- [Safety supervisor and read-only monitoring](../../safety/humanoid_safety/README.md)
+- [Safety supervisor and read-only monitoring](../../humanoid_universal/safety/humanoid_safety/README.md)
 - [Self-collision monitoring](../../docs/self_collision_monitor.md)
 - [MuJoCo simulation](../../simulation/humanoid_sim/README.md)
-- [Head tracking controls and tests](../../perception/humanoid_vision/TRACKING.md)
+- [Head tracking controls and tests](../../humanoid_universal/perception/humanoid_vision/TRACKING.md)
 - [Head MCU interface](../imu_process/head_mcu/README.md)
 - [Body IMU firmware and acceptance checks](../imu_process/policy_imu/policy_imu_microros/README.md)
 - [IMU source layout and shared helpers](../imu_process/README.md)
