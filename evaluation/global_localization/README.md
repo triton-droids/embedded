@@ -1,8 +1,8 @@
 # 场上全局定位：仿真评估
 
-`field_localizer`（`perception/humanoid_localization`）用 YOLO 检测到的场地特征（L/T/X 交点、罚球点、
+`field_localizer`（`humanoid_universal/perception/humanoid_localization`）用 YOLO 检测到的场地特征（L/T/X 交点、罚球点、
 门柱）给 VIO 加绝对修正。设计见
-[`docs/global_localization_design.md`](../../perception/humanoid_localization/docs/global_localization_design.md)。
+[`docs/global_localization_design.md`](../../humanoid_universal/perception/humanoid_localization/docs/global_localization_design.md)。
 `/localization/odom` 没有改；新节点发布 `/localization/global_pose`（场地坐标）和 TF `field → world`。
 
 ## 结论
@@ -134,7 +134,7 @@
   `videos/` 不提交（见 `.gitignore`），可用下面的命令重新生成：
 
 ```bash
-PYTHONPATH=perception/humanoid_localization python3 evaluation/global_localization/scripts/render_topdown.py evaluation/global_localization/results/drift3 --speed 8 --title "drift 3 deg/min"
+PYTHONPATH=humanoid_universal/perception/humanoid_localization python3 evaluation/global_localization/scripts/render_topdown.py evaluation/global_localization/results/drift3 --speed 8 --title "drift 3 deg/min"
 ```
 
 ## 复现
@@ -156,7 +156,7 @@ LEGS=40 KIDNAP="420 2.0 0.0" evaluation/global_localization/scripts/field_trial.
 第二个参数是评估的仿真时长（秒），结果写到 `~/field_runs/<名字>`。离线基准：
 
 ```bash
-PYTHONPATH=perception/humanoid_localization python3 evaluation/global_localization/scripts/offline_benchmark.py
+PYTHONPATH=humanoid_universal/perception/humanoid_localization python3 evaluation/global_localization/scripts/offline_benchmark.py
 ```
 
 ## 没做到和下一步

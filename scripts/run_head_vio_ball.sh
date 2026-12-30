@@ -61,6 +61,9 @@ if [[ -z "${ENGINE_ROTATES_180:-}" ]]; then
   fi
 fi
 ROI_ZOOM_ENABLE="${ROI_ZOOM_ENABLE:-true}"
+ROI_CROP_WIDTH="${ROI_CROP_WIDTH:-480}"
+ROI_CROP_HEIGHT="${ROI_CROP_HEIGHT:-360}"
+ROI_HORIZON_V_RATIO="${ROI_HORIZON_V_RATIO:-0.60}"
 MAX_COAST_S="${MAX_COAST_S:-0.30}"
 LOG_DIR="${LOG_DIR:-/tmp}"
 
@@ -94,6 +97,9 @@ if [[ "$ENABLE_YOLO" == "true" ]]; then
     -p rotate_180:="$CAMERA_UPSIDE_DOWN" \
     -p engine_rotates_180:="$ENGINE_ROTATES_180" \
     -p roi_zoom_enable:="$ROI_ZOOM_ENABLE" \
+    -p roi_crop_width:="$ROI_CROP_WIDTH" \
+    -p roi_crop_height:="$ROI_CROP_HEIGHT" \
+    -p roi_horizon_v_ratio:="$ROI_HORIZON_V_RATIO" \
     -p align_depth:="$ALIGN_DEPTH" \
     -p tracker.max_coast_s:="$MAX_COAST_S" \
     -p show_image:=false \

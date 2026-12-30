@@ -8,13 +8,16 @@
 # engine whose record does not match its ONNX.
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-assets="$repo_dir/perception/humanoid_ball_chase/assets"
+assets="$repo_dir/humanoid_universal/perception/humanoid_ball_chase/assets"
 trtexec_bin="${TRTEXEC:-/usr/src/tensorrt/bin/trtexec}"
 [[ -x "$trtexec_bin" ]] || { echo "trtexec not found ($trtexec_bin); set TRTEXEC" >&2; exit 1; }
 trt_version="$(/usr/bin/python3 -c 'import tensorrt; print(tensorrt.__version__)')"
 models=("$@")
 if [[ ${#models[@]} -eq 0 ]]; then
-  for f in "$assets"/*.onnx; do models+=("$(basename "$f" .onnx)"); done
+  for f in "$assets"/*.onnx; do
+    [[ "$f" =~ -[0-9]+x[0-9]+\.onnx$ ]] && continue  # resized for the CPU
+    models+=("$(basename "$f" .onnx)")
+  done
 fi
 for m in "${models[@]}"; do
   onnx="$assets/$m.onnx"; engine="$assets/$m-fp16.engine"

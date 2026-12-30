@@ -6,7 +6,7 @@ increment with a 2 % scale error, per-step noise and an optional one-way heading
 drift; the camera model is field_sim.CameraModel (head scans +-60 deg at 30 deg
 pitch, or looks down at 75 deg while dribbling). Prints one JSON object per scenario.
 
-  PYTHONPATH=perception/humanoid_localization python3 evaluation/global_localization/scripts/offline_benchmark.py
+  PYTHONPATH=humanoid_universal/perception/humanoid_localization python3 evaluation/global_localization/scripts/offline_benchmark.py
 """
 import json
 import math

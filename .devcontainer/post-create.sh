@@ -6,11 +6,13 @@ repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
 source /opt/ros/humble/setup.bash
 
+git submodule update --init humanoid_universal
+
 # The image drops apt lists; rosdep's apt installs need them.
 sudo apt-get update
 rosdep update
 rosdep install -y -r --ignore-src --rosdistro humble \
-  --from-paths bringup control safety perception \
+  --from-paths control humanoid_universal \
   description/humanoid_leg_description \
   || echo "Warning: some rosdep keys failed to install; see above." >&2
 

@@ -32,10 +32,13 @@ command -v docker >/dev/null || { echo "Docker is required." >&2; exit 1; }
 if [[ "$mode" == build ]]; then
   : "${ISAAC_ROS_BASE_IMAGE:?Set ISAAC_ROS_BASE_IMAGE to an Isaac ROS 4.6 JetPack 7.2 Jazzy development image; see README.md}"
   exec docker build --build-arg "BASE_IMAGE=$ISAAC_ROS_BASE_IMAGE" \
-    -t "$image" -f "$repo_dir/perception/humanoid_localization/docker/Dockerfile.cuvslam" \
-    "$repo_dir/perception/humanoid_localization/docker"
+    -t "$image" -f "$repo_dir/humanoid_universal/perception/humanoid_localization/docker/Dockerfile.cuvslam" \
+    "$repo_dir/humanoid_universal/perception/humanoid_localization/docker"
 fi
 docker image inspect "$image" >/dev/null 2>&1 || { echo "Run '$0 build' first" >&2; exit 1; }
+# The launch files in the container expect the universal layer at /workspaces/humanoid.
+[[ -d "$repo_dir/humanoid_universal/perception" ]] || {
+  echo "Run 'git submodule update --init humanoid_universal' first" >&2; exit 1; }
 localhost_only="${ROS_LOCALHOST_ONLY:-1}"
 name="${ISAAC_CONTAINER_NAME:-humanoid_cuvslam}"
 launch="${ISAAC_LAUNCH:-/workspaces/humanoid/perception/humanoid_ball_chase/launch/isaac_yolo.launch.py}"
@@ -51,7 +54,8 @@ fi
 exec docker run --rm --name "$name" --runtime nvidia "${cpuset[@]}" "${usb_args[@]}" \
   --network host --ipc host --pid host \
   -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all \
-  -v "$repo_dir":/workspaces/humanoid:ro \
+  -v "$repo_dir/humanoid_universal":/workspaces/humanoid:ro \
+  -v "$repo_dir/config":/workspaces/humanoid/config:ro \
   -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" -e ROS_LOCALHOST_ONLY="$localhost_only" \
   -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
   -e CYCLONEDDS_URI="file:///workspaces/humanoid/config/dds/cyclonedds_local.xml" \

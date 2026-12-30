@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Top-down view of a field_trial.sh run: truth, VIO alone and field_localizer, on the field.
 
-  PYTHONPATH=perception/humanoid_localization python3 render_topdown.py RUN_DIR [OUT.mp4] [--speed 4] [--title T]
+  PYTHONPATH=humanoid_universal/perception/humanoid_localization python3 render_topdown.py RUN_DIR [OUT.mp4] [--speed 4] [--title T]
 
 Reads RUN_DIR/field_errors.csv (field frame) and RUN_DIR/vio_errors.csv (sim world,
 converted with the scene:=field placement: centre mark at world (0, 2), field +x
